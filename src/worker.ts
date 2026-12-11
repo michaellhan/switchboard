@@ -179,6 +179,9 @@ for (const id of Object.keys(extras(routingCfg()))) DRIVERS[id] = withSpend(id, 
 // --- task execution --------------------------------------------------------
 const running = new Map<number, Promise<void>>();
 
+/** Said to an agent whose turn was stopped for a message: without it Claude reads the stopped tool call as refused. */
+const CUT_OFF = '(Your last step was cut off so this message could reach you. Nothing was declined. Take the message into account, redo the step that was cut off if you still need it, and carry on with the task.)';
+
 class Run {
   t: Task;
   log: { kind: string; text: string; at: number }[] = [];
@@ -307,7 +310,7 @@ async function converse(r: Run, o: { vendor: string; model: string; billing: str
       session = res.sessionId ?? session;
       const out = { ...res, sessionId: session };
       if (r.ac.signal.aborted) return out;
-      if (r.redirect) { prompt = session ? r.redirect : `${o.prompt}\n\n${r.redirect}`; continue; }
+      if (r.redirect) { prompt = session ? `${CUT_OFF}\n\n${r.redirect}` : `${o.prompt}\n\n${r.redirect}`; continue; }
       if (!res.ok || !r.queue.length) return out;
       r.ev('result', res.text.slice(0, 4000));
       prompt = r.queue.splice(0).join('\n\n');
