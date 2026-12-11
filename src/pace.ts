@@ -64,7 +64,7 @@ export function judgeWindow(s: Snapshot, cfg: any, now: number): WindowVerdict {
   if (left < p.surplus_hours * 3600 && 1 - used > p.surplus_min_left) {
     return { ...base, state: 'surplus', headroom, stale: false, why: `${Math.round((1 - used) * 100)}% left and resets in ${(left / 3600).toFixed(1)}h: use it or lose it` };
   }
-  const state: State = headroom < p.red_below ? 'red' : headroom < p.amber_below ? 'amber' : 'green';
+  const state: State = headroom < (wc.red_below ?? p.red_below) ? 'red' : headroom < (wc.amber_below ?? p.amber_below) ? 'amber' : 'green';
   return {
     ...base, state, headroom, stale: false,
     why: `${Math.round(used * 100)}% used, ${Math.round(elapsed * 100)}% of window elapsed, reserve ${Math.round((wc.reserve ?? 0) * 100)}%`,

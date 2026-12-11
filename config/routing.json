@@ -1,48 +1,218 @@
 {
   "_doc": "Model names are data. Edit here when vendors rename models; the daemon checks nothing is hardcoded in src/.",
   "models": {
-    "claude": { "fast": "sonnet", "default": "opus", "deep": "fable" },
-    "codex": { "fast": "gpt-6.2-sol", "bulk": "gpt-6-luna", "deep": "gpt-6.2-astra" },
-    "agy": { "fast": "hydrogen", "default": "neon" }
+    "claude": {
+      "fast": "sonnet",
+      "default": "opus",
+      "deep": "fable"
+    },
+    "codex": {
+      "fast": "gpt-6.2-sol",
+      "bulk": "gpt-6-luna",
+      "deep": "gpt-6.2-astra"
+    },
+    "agy": {
+      "fast": "hydrogen",
+      "default": "neon"
+    }
   },
   "windows": {
     "_doc": "pace: headroom = elapsed - used - reserve. absolute: thresholds on used only (short windows refill soon).",
-    "claude.five_hour": { "mode": "absolute", "amber": 0.75, "red": 0.92 },
-    "claude.seven_day": { "mode": "pace", "reserve": 0.2 },
-    "codex.primary": { "mode": "absolute", "amber": 0.75, "red": 0.92 },
-    "codex.secondary": { "mode": "pace", "reserve": 0.05 },
-    "agy.five_hour": { "mode": "absolute", "amber": 0.75, "red": 0.92 },
-    "agy.weekly": { "mode": "pace", "reserve": 0.05 }
+    "claude.five_hour": {
+      "mode": "absolute",
+      "amber": 0.75,
+      "red": 0.92
+    },
+    "claude.seven_day": {
+      "mode": "pace",
+      "reserve": 0.2
+    },
+    "codex.primary": {
+      "mode": "absolute",
+      "amber": 0.75,
+      "red": 0.92
+    },
+    "codex.secondary": {
+      "mode": "pace",
+      "reserve": 0.05,
+      "red_below": -0.4
+    },
+    "agy.five_hour": {
+      "mode": "absolute",
+      "amber": 0.75,
+      "red": 0.92
+    },
+    "agy.weekly": {
+      "mode": "pace",
+      "reserve": 0.05,
+      "red_below": -0.4
+    },
+    "_red_below_doc": "per-window override: secondary vendors go red only when far ahead of weekly pace, so they stay usable for tasks and reviews"
   },
-  "pace": { "amber_below": 0, "red_below": -0.1, "hard_red_used": 0.98, "surplus_hours": 24, "surplus_min_left": 0.25 },
-  "unknown_state": { "claude": "green", "codex": "amber", "agy": "amber" },
-  "fallback_order": ["claude", "codex", "agy"],
+  "pace": {
+    "amber_below": 0,
+    "red_below": -0.1,
+    "hard_red_used": 0.98,
+    "surplus_hours": 24,
+    "surplus_min_left": 0.25
+  },
+  "unknown_state": {
+    "claude": "green",
+    "codex": "amber",
+    "agy": "amber"
+  },
+  "fallback_order": [
+    "claude",
+    "codex",
+    "agy"
+  ],
   "deep_requires": "green",
   "routes": {
-    "quick_edit": { "green": "claude.fast", "amber": "codex.fast", "red": "codex.fast" },
-    "feature": { "green": "claude.default", "amber": "claude.default", "red": "codex.fast" },
-    "long_build": { "green": "claude.deep", "amber": "claude.default", "red": "codex.deep" },
-    "ui": { "green": "claude.default", "amber": "agy.default", "red": "agy.fast" },
-    "ui_browser": { "override": "agy.default", "green": "claude.default", "amber": "agy.default", "red": "agy.fast" },
-    "bulk": { "override": "codex.bulk", "green": "claude.fast", "amber": "codex.bulk", "red": "codex.bulk" },
-    "math": { "override": "codex.deep", "review": "claude.default", "green": "claude.default", "amber": "codex.deep", "red": "codex.deep" },
-    "data": { "green": "claude.default", "amber": "agy.default", "red": "agy.fast" },
-    "review": { "green": "claude.default", "amber": "codex.fast", "red": "codex.fast" },
-    "ios": { "green": "claude.default", "amber": "codex.fast", "red": "codex.fast" },
-    "research": { "green": "claude.deep", "amber": "claude.default", "red": "agy.default" }
+    "quick_edit": {
+      "green": "claude.fast",
+      "amber": "codex.fast",
+      "red": "codex.fast"
+    },
+    "feature": {
+      "green": "claude.default",
+      "amber": "claude.default",
+      "red": "codex.fast"
+    },
+    "long_build": {
+      "green": "claude.deep",
+      "amber": "claude.default",
+      "red": "codex.deep"
+    },
+    "ui": {
+      "green": "claude.default",
+      "amber": "agy.default",
+      "red": "agy.fast"
+    },
+    "ui_browser": {
+      "override": "agy.default",
+      "green": "claude.default",
+      "amber": "agy.default",
+      "red": "agy.fast"
+    },
+    "bulk": {
+      "override": "codex.bulk",
+      "green": "claude.fast",
+      "amber": "codex.bulk",
+      "red": "codex.bulk"
+    },
+    "math": {
+      "override": "codex.deep",
+      "review": "claude.default",
+      "green": "claude.default",
+      "amber": "codex.deep",
+      "red": "codex.deep"
+    },
+    "data": {
+      "green": "claude.default",
+      "amber": "agy.default",
+      "red": "agy.fast"
+    },
+    "review": {
+      "green": "claude.default",
+      "amber": "codex.fast",
+      "red": "codex.fast"
+    },
+    "ios": {
+      "green": "claude.default",
+      "amber": "codex.fast",
+      "red": "codex.fast"
+    },
+    "research": {
+      "green": "claude.deep",
+      "amber": "claude.default",
+      "red": "agy.default"
+    }
   },
   "classify": {
     "_doc": "Keyword heuristics for free-text tasks; first match wins. Phase 2 swaps in a cheap-model classifier.",
-    "ui_browser": ["in the browser", "screenshot", "visually check", "click through"],
-    "math": ["solver", "equilibrium", "proof", "probability", "algorithm", "optimi", "kalshi model", "ev "],
-    "ios": ["swift", "ios", "xcode", "iphone", "swiftui"],
-    "ui": ["css", "layout", "page", "frontend", "design", "button", "nav", "landing", "ui "],
-    "bulk": ["every file", "all files", "sweep", "bulk", "rename across", "write tests for all"],
-    "review": ["review", "audit", "look over"],
-    "research": ["research", "compare", "investigate", "find out"],
-    "data": ["pandas", "dataset", "csv", "ffmpeg", "pipeline", "backtest", "whisper", "model training"],
-    "long_build": ["build a", "from scratch", "rewrite", "migrate", "new project"],
-    "quick_edit": ["typo", "rename", "small", "quick", "tweak", "bump", "one-line", "fix the"]
+    "ui_browser": [
+      "in the browser",
+      "screenshot",
+      "visually check",
+      "click through"
+    ],
+    "math": [
+      "solver",
+      "equilibrium",
+      "proof",
+      "probability",
+      "algorithm",
+      "optimi",
+      "kalshi model",
+      "ev "
+    ],
+    "ios": [
+      "swift",
+      "ios",
+      "xcode",
+      "iphone",
+      "swiftui"
+    ],
+    "ui": [
+      "css",
+      "layout",
+      "page",
+      "frontend",
+      "design",
+      "button",
+      "nav",
+      "landing",
+      "ui "
+    ],
+    "bulk": [
+      "every file",
+      "all files",
+      "sweep",
+      "bulk",
+      "rename across",
+      "write tests for all"
+    ],
+    "review": [
+      "review",
+      "audit",
+      "look over"
+    ],
+    "research": [
+      "research",
+      "compare",
+      "investigate",
+      "find out"
+    ],
+    "data": [
+      "pandas",
+      "dataset",
+      "csv",
+      "ffmpeg",
+      "pipeline",
+      "backtest",
+      "whisper",
+      "model training"
+    ],
+    "long_build": [
+      "build a",
+      "from scratch",
+      "rewrite",
+      "migrate",
+      "new project"
+    ],
+    "quick_edit": [
+      "typo",
+      "rename",
+      "small",
+      "quick",
+      "tweak",
+      "bump",
+      "one-line",
+      "fix the"
+    ]
   },
-  "overflow": { "monthly_cap_usd": 50, "enabled": false }
+  "overflow": {
+    "monthly_cap_usd": 50,
+    "enabled": false
+  }
 }
