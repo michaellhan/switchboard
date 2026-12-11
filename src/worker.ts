@@ -416,8 +416,14 @@ function limits() {
   return { max_running: 2, max_load_per_core: 0.7, min_free_mem_pct: 20, ...(l.default ?? {}), ...(l[HOST] ?? {}) };
 }
 
+let lastQuota = 0;
 async function tick() {
   if (now() - caps.at > 600) await refreshCaps();
+  // The daemon can only read quota for vendors signed in on its own Mac; report Codex's from here.
+  if (caps.vendors.includes('codex') && now() - lastQuota > 300) {
+    lastQuota = now();
+    codexClient.poll().catch(() => {}); // snapshots go to the daemon through the client's callback
+  }
   const lim = limits();
   const load = loadavg()[0] / cpus().length;
   const mem = freeMemPct();
