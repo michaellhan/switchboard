@@ -1,0 +1,81 @@
+# switchboard: design
+
+One person, three subscriptions (Claude Max/Ultra, ChatGPT Plus, Google AI Pro), two 16 GB Macs. switchboard
+decides which agent does each task based on how much of each subscription is left and which model is best at
+the task, and keeps the three agents' rules in step. Research behind every choice: [research.md](research.md).
+
+## Ground rules
+
+- **Official binaries only, on the user's own logins.** Claude through unmodified `claude -p`; Codex through
+  `codex app-server`; Google through `agy -p` (Gemini CLI no longer serves AI Pro). switchboard never reads,
+  copies or proxies an OAuth token. Claude's quota comes from the status-line hook Claude Code itself calls.
+- **Model names are data** (`config/routing.json`), never code. Vendors rename models monthly.
+- **The mini does the work; the MacBook stays light.** Daemon on the mini, bound to localhost and its Tailscale
+  address only. Agents' builds and tests go through `heavy`/`calm` like everything else on these Macs.
+- **Deploy = `git push`.** The mini's repo-sync fast-forwards the clone; the daemon notices HEAD moved and
+  exits; launchd restarts it on the new code.
+
+## Pieces
+
+| Piece | Where | What |
+|---|---|---|
+| `src/server.ts` | mini (launchd `local.switchboard`) | HTTP API + web UI on :7788, quota pollers, self-restart on deploy, periodic brain-sync |
+| `src/pace.ts` | | Scores each quota window green / amber / red / surplus |
+| `src/router.ts` | | Task class → vendor + model + second-vendor reviewer + fallbacks |
+| `src/readers/*` | | Claude status-line parser, Codex app-server client, `agy /usage` parser |
+| `bin/sb-statusline` | both Macs (Claude Code statusLine) | Forwards `rate_limits` to the daemon in a detached child, then runs the old status line (budget-auto) |
+| `bin/brain-sync` | both Macs | `~/.claude/CLAUDE.md` → `~/.codex/AGENTS.md`, `~/.gemini/GEMINI.md` |
+| `bin/install-client` | both Macs | Installs the status-line hook, chaining whatever was there |
+| `web/index.html` | | Phone/desktop dashboard: quota gauges with a pace marker, "who should do this?", routing table |
+
+## Scoring quota
+
+Per window: weekly windows are judged on **pace**: `headroom = elapsed fraction − used fraction − reserve`
+(reserve 20% for Claude, protecting interactive desktop sessions, which spend most of the Claude quota).
+Green ≥ 0, amber 0 to −10%, red below −10% or ≥ 98% used. **Surplus**: under 24 h to reset with more than 25%
+left; the balance is about to expire, so work is promoted to Claude's deep model. 5-hour windows refill within
+hours, so they're judged on absolute use (amber ≥ 75%, red ≥ 92%). A vendor's state is its worst window.
+No reading yet: Claude counts as green, Codex/Antigravity as amber (`unknown_state`).
+
+## Routing
+
+Claude's state picks the column (green/amber/red) in `routes`; a route may also have an `override`, a vendor
+that wins for that task class whatever Claude's state (math → GPT-6.2 Astra; bulk sweeps → GPT-6 Luna; browser-
+verified UI → Antigravity Neon). Any candidate whose vendor is red is skipped; then the other columns; then
+`fallback_order`. Claude's deep model (Fable) is only used while Claude is green or surplus. If every
+subscription is red, the task goes to API overflow when enabled and the month's $50 isn't spent, else it waits
+for the first reset. Reviewer: always a different vendor from the implementer (`review` in a route sets the
+preference). Free-text tasks are classified by keywords for now.
+
+## API
+
+- `GET /api/state`: vendor verdicts, latest snapshots, routing for every class, overflow ledger, reader health
+- `GET /api/route?task=...&class=...`: one decision with reasons
+- `POST /api/quota/claude`: status-line body (`{rate_limits: ...}`), header `x-sb-host`
+- `POST /api/refresh`: poll Codex and Antigravity now
+- `GET /api/history/<vendor>/<window>`: 8 days of readings, for tuning thresholds
+- `GET /api/raw/agy-usage`: last raw `agy /usage` text (its format is undocumented)
+
+Optional `SB_TOKEN` (in `~/.switchboard/daemon.env` on the mini and `token` in each client.json) guards POSTs.
+
+## Phases
+
+1. **Done in v0.1:** quota collection from all three vendors, pace scoring, routing table and API, dashboard,
+   status-line feed, rules sync, launchd deploy on the mini.
+2. **Drivers + queue:** submit a task from the phone; the daemon runs it in a git worktree on the chosen
+   vendor (`claude -p` stream-json, app-server threads, `agy -p` stream-json), streams output, phone approvals,
+   diff view, 3–4 agents at most, `heavy` for builds, treat mem-guard-paused (`T`) processes as waiting.
+3. **Review + handoff + overflow:** second-vendor review with file/line/repro required per finding; handoff to
+   the next vendor on a rate-limit error; API overflow with a hard $50 ledger; model-list validation at
+   startup; log measured quota cost per task class and tune thresholds.
+4. **Memory:** cass MCP over all local transcripts; ChatGPT `conversations.json` importer into SQLite FTS5 +
+   sqlite-vec; one `brain` MCP for all three agents. MCP/skills sync (rulesync or extend brain-sync).
+
+## Known unknowns
+
+- `agy /usage` text format: the parser is loose and keeps raw text; tighten once real output is seen.
+- Whether the plan is now "Ultra" (no 5-hour window, separate weekly Fable bucket). The status line only
+  reports `five_hour` and `seven_day`; the Fable bucket is not visible, so Fable is gated on overall Claude state.
+- Antigravity's global rules path: `~/.gemini/GEMINI.md` is assumed; verify agy picks it up.
+- Anthropic hasn't said whether a 24/7 personal daemon running `claude -p` is fine; phase 2 keeps Claude
+  runs user-initiated, and the driver can switch to API billing by config.

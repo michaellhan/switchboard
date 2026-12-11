@@ -1,0 +1,72 @@
+// SQLite (built into Node) for quota snapshots and the overflow spend ledger.
+import { DatabaseSync } from 'node:sqlite';
+import { mkdirSync } from 'node:fs';
+import { dirname } from 'node:path';
+import type { Snapshot, Vendor } from './pace.ts';
+
+export class Store {
+  db: DatabaseSync;
+  constructor(path: string) {
+    if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
+    this.db = new DatabaseSync(path);
+    this.db.exec(`
+      PRAGMA journal_mode = WAL;
+      CREATE TABLE IF NOT EXISTS snapshots (
+        id INTEGER PRIMARY KEY, vendor TEXT NOT NULL, window TEXT NOT NULL, used_pct REAL NOT NULL,
+        resets_at INTEGER, duration_mins INTEGER, observed_at INTEGER NOT NULL, source TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS snap_vw ON snapshots(vendor, window, observed_at);
+      CREATE TABLE IF NOT EXISTS spend (
+        id INTEGER PRIMARY KEY, at INTEGER NOT NULL, vendor TEXT NOT NULL, usd REAL NOT NULL, note TEXT);
+      CREATE TABLE IF NOT EXISTS raw (
+        source TEXT PRIMARY KEY, at INTEGER NOT NULL, body TEXT NOT NULL);
+    `);
+  }
+
+  addSnapshot(s: Snapshot) {
+    // Skip exact repeats so frequent status-line posts don't bloat the table.
+    const last = this.db.prepare(
+      'SELECT used_pct, resets_at FROM snapshots WHERE vendor=? AND window=? ORDER BY observed_at DESC LIMIT 1',
+    ).get(s.vendor, s.window) as any;
+    if (last && last.used_pct === s.usedPct && last.resets_at === s.resetsAt) {
+      this.db.prepare('UPDATE snapshots SET observed_at=?, source=? WHERE id=(SELECT id FROM snapshots WHERE vendor=? AND window=? ORDER BY observed_at DESC LIMIT 1)')
+        .run(s.observedAt, s.source, s.vendor, s.window);
+      return;
+    }
+    this.db.prepare(
+      'INSERT INTO snapshots (vendor, window, used_pct, resets_at, duration_mins, observed_at, source) VALUES (?,?,?,?,?,?,?)',
+    ).run(s.vendor, s.window, s.usedPct, s.resetsAt, s.durationMins, s.observedAt, s.source);
+  }
+
+  latest(): Snapshot[] {
+    const rows = this.db.prepare(`
+      SELECT s.* FROM snapshots s JOIN (
+        SELECT vendor, window, MAX(observed_at) m FROM snapshots GROUP BY vendor, window
+      ) l ON s.vendor=l.vendor AND s.window=l.window AND s.observed_at=l.m`).all() as any[];
+    return rows.map((r) => ({
+      vendor: r.vendor as Vendor, window: r.window, usedPct: r.used_pct, resetsAt: r.resets_at,
+      durationMins: r.duration_mins, observedAt: r.observed_at, source: r.source,
+    }));
+  }
+
+  history(vendor: string, window: string, since: number) {
+    return this.db.prepare(
+      'SELECT used_pct, resets_at, observed_at FROM snapshots WHERE vendor=? AND window=? AND observed_at>=? ORDER BY observed_at',
+    ).all(vendor, window, since);
+  }
+
+  setRaw(source: string, body: string, at: number) {
+    this.db.prepare('INSERT INTO raw (source, at, body) VALUES (?,?,?) ON CONFLICT(source) DO UPDATE SET at=excluded.at, body=excluded.body')
+      .run(source, at, body);
+  }
+
+  getRaw(source: string) {
+    return this.db.prepare('SELECT at, body FROM raw WHERE source=?').get(source) as { at: number; body: string } | undefined;
+  }
+
+  spentThisMonth(now: number): number {
+    const d = new Date(now * 1000);
+    const start = Math.floor(new Date(d.getFullYear(), d.getMonth(), 1).getTime() / 1000);
+    const r = this.db.prepare('SELECT COALESCE(SUM(usd),0) t FROM spend WHERE at>=?').get(start) as any;
+    return r.t;
+  }
+}

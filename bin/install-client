@@ -1,0 +1,69 @@
+#!/usr/bin/python3 -I
+"""Point this Mac's Claude Code status line at sb-statusline, keeping the old status line as its chained output.
+
+  install-client --url http://100.101.212.102:7788 --host macbook
+  install-client --uninstall      restore the previous statusLine
+"""
+import argparse, json, os, shutil, time
+
+HOME = os.path.expanduser("~")
+SETTINGS = os.path.join(HOME, ".claude", "settings.json")
+CFG_DIR = os.path.join(HOME, ".switchboard")
+CFG = os.path.join(CFG_DIR, "client.json")
+HOOK = os.path.join(os.path.dirname(os.path.realpath(__file__)), "sb-statusline")
+
+
+def load(path):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return {}
+
+
+def write_json(path, obj):
+    tmp = path + ".tmp-sb"
+    with open(tmp, "w") as f:
+        json.dump(obj, f, indent=2)
+        f.write("\n")
+    os.replace(tmp, path)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--url", default="http://127.0.0.1:7788")
+    ap.add_argument("--host", default=os.uname().nodename.split(".")[0])
+    ap.add_argument("--uninstall", action="store_true")
+    a = ap.parse_args()
+
+    os.makedirs(CFG_DIR, exist_ok=True)
+    settings = load(SETTINGS)
+    cfg = load(CFG)
+    if os.path.exists(SETTINGS):
+        shutil.copy2(SETTINGS, f"{SETTINGS}.bak-sb-{time.strftime('%Y%m%d-%H%M%S')}")
+
+    if a.uninstall:
+        prev = cfg.get("chain")
+        if prev:
+            settings["statusLine"] = {"type": "command", "command": prev, "padding": 0}
+        else:
+            settings.pop("statusLine", None)
+        write_json(SETTINGS, settings)
+        print("restored previous statusLine")
+        return
+
+    current = (settings.get("statusLine") or {}).get("command", "")
+    mine = f"/usr/bin/python3 -I {HOOK}"
+    if current and HOOK not in current:
+        cfg["chain"] = current  # keep the old status line (e.g. budget-auto) running behind ours
+    cfg.update({"url": a.url, "host": a.host})
+    cfg.setdefault("token", "")
+    write_json(CFG, cfg)
+    settings["statusLine"] = {"type": "command", "command": mine, "padding": 0}
+    os.makedirs(os.path.dirname(SETTINGS), exist_ok=True)
+    write_json(SETTINGS, settings)
+    print(f"statusLine -> {mine}\nchained: {cfg.get('chain') or '(none)'}\nreports to {a.url} as {a.host}")
+
+
+if __name__ == "__main__":
+    main()

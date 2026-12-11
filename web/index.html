@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f1115">
+<link rel="manifest" href="/manifest.webmanifest">
+<title>switchboard</title>
+<style>
+  :root {
+    --bg: #0f1115; --panel: #171a21; --line: #262b35; --text: #e7e9ee; --dim: #8a92a3;
+    --green: #3fb27f; --amber: #d9a441; --red: #e0605a; --surplus: #6aa6ff; --unknown: #6b7280;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.45 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif; }
+  main { max-width: 860px; margin: 0 auto; padding: max(16px, env(safe-area-inset-top)) 16px 40px; }
+  header { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
+  h1 { font-size: 20px; margin: 0; letter-spacing: -0.01em; }
+  h2 { font-size: 13px; font-weight: 600; color: var(--dim); text-transform: uppercase; letter-spacing: 0.06em; margin: 28px 0 10px; }
+  .dim { color: var(--dim); font-size: 13px; }
+  button { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 7px 12px; font: inherit; font-size: 14px; cursor: pointer; }
+  button:active { transform: translateY(1px); }
+  .vendors { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px; }
+  .card h3 { margin: 0 0 10px; font-size: 16px; display: flex; justify-content: space-between; align-items: center; }
+  .pill { font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: 999px; color: #0f1115; }
+  .s-green { background: var(--green); } .s-amber { background: var(--amber); } .s-red { background: var(--red); }
+  .s-surplus { background: var(--surplus); } .s-unknown { background: var(--unknown); color: var(--text); }
+  .win { margin: 10px 0 0; }
+  .win .row { display: flex; justify-content: space-between; font-size: 13px; }
+  .bar { position: relative; height: 8px; background: #0b0d11; border-radius: 4px; margin-top: 5px; overflow: hidden; }
+  .bar .used { position: absolute; inset: 0 auto 0 0; border-radius: 4px; }
+  .bar .pace { position: absolute; top: -2px; bottom: -2px; width: 2px; background: var(--text); opacity: 0.7; }
+  .why { font-size: 12px; color: var(--dim); margin-top: 4px; }
+  .reader { font-size: 12px; margin-top: 10px; color: var(--dim); }
+  .reader.bad { color: var(--red); }
+  form { display: flex; gap: 8px; }
+  input { flex: 1; min-width: 0; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 9px 12px; font: inherit; }
+  .result { margin-top: 10px; }
+  .pick { font-size: 17px; font-weight: 600; }
+  ul.reasons { margin: 6px 0 0; padding-left: 18px; color: var(--dim); font-size: 13px; }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  td, th { text-align: left; padding: 7px 6px; border-bottom: 1px solid var(--line); }
+  th { color: var(--dim); font-weight: 500; font-size: 12px; }
+  .v-claude { color: #e8a87c; } .v-codex { color: #8fd3c1; } .v-agy { color: #9db8ff; }
+  .api { font-size: 11px; color: var(--amber); margin-left: 4px; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>switchboard</h1>
+    <div><span class="dim" id="updated"></span> <button id="refresh">Refresh</button></div>
+  </header>
+
+  <section class="vendors" id="vendors"></section>
+
+  <h2>Who should do this?</h2>
+  <form id="ask">
+    <input id="task" placeholder="e.g. fix the nav overlap on the website" autocomplete="off">
+    <button>Route</button>
+  </form>
+  <div class="result" id="result"></div>
+
+  <h2>Current routing</h2>
+  <table>
+    <thead><tr><th>Task class</th><th>Implementer</th><th>Reviewer</th></tr></thead>
+    <tbody id="routes"></tbody>
+  </table>
+  <p class="dim" id="overflow"></p>
+</main>
+<script>
+const NAMES = { claude: 'Claude', codex: 'Codex', agy: 'Antigravity' };
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const color = (s) => `var(--${s})`;
+
+function ago(t, now) {
+  const d = now - t;
+  if (d < 90) return 'just now';
+  if (d < 5400) return `${Math.round(d / 60)} min ago`;
+  return `${Math.round(d / 3600)} h ago`;
+}
+function until(t, now) {
+  if (!t) return '';
+  const d = t - now;
+  if (d <= 0) return 'reset';
+  if (d < 5400) return `resets in ${Math.round(d / 60)} min`;
+  if (d < 172800) return `resets in ${(d / 3600).toFixed(1)} h`;
+  return `resets in ${(d / 86400).toFixed(1)} d`;
+}
+const pick = (p) => p ? `<span class="v-${p.vendor}">${NAMES[p.vendor]} · ${esc(p.model)}</span>${p.billing === 'api' ? '<span class="api">API</span>' : ''}` : '<span class="dim">queue</span>';
+
+function render(s) {
+  const snaps = s.snapshots;
+  document.getElementById('vendors').innerHTML = Object.values(s.vendors).map((v) => {
+    const wins = v.windows.map((w) => {
+      const snap = snaps.find((x) => `${x.vendor}.${x.window}` === w.key) || {};
+      const dur = (snap.durationMins || (w.key.includes('five') || w.key.endsWith('primary') ? 300 : 10080)) * 60;
+      const elapsed = w.resetsAt ? Math.min(1, Math.max(0, 1 - (w.resetsAt - s.now) / dur)) : null;
+      return `<div class="win">
+        <div class="row"><span>${esc(w.key.split('.')[1].replace('_', ' '))}</span><span>${Math.round(w.usedPct)}% used · ${until(w.resetsAt, s.now)}</span></div>
+        <div class="bar"><div class="used" style="width:${Math.min(100, w.usedPct)}%;background:${color(w.state)}"></div>
+        ${elapsed != null ? `<div class="pace" style="left:${elapsed * 100}%" title="time elapsed"></div>` : ''}</div>
+        <div class="why">${esc(w.why)}</div></div>`;
+    }).join('') || '<div class="why">No readings yet.</div>';
+    const r = s.readers[v.vendor];
+    const latest = snaps.filter((x) => x.vendor === v.vendor).sort((a, b) => b.observedAt - a.observedAt)[0];
+    const reader = r ? `<div class="reader ${r.ok ? '' : 'bad'}">${esc(r.msg)}</div>` : '';
+    return `<div class="card"><h3>${NAMES[v.vendor]} <span class="pill s-${v.state}">${v.state}</span></h3>${wins}
+      ${latest ? `<div class="reader">read ${ago(latest.observedAt, s.now)} via ${esc(latest.source)}</div>` : ''}${reader}</div>`;
+  }).join('');
+  document.getElementById('routes').innerHTML = Object.entries(s.routes).map(([c, d]) =>
+    `<tr><td>${esc(c.replace('_', ' '))}</td><td>${pick(d.pick)}</td><td>${d.reviewer ? pick(d.reviewer) : ''}</td></tr>`).join('');
+  document.getElementById('overflow').textContent =
+    `API overflow ${s.overflow.enabled ? 'on' : 'off'}: $${s.overflow.spent.toFixed(2)} spent this month, $${s.overflow.left.toFixed(2)} left.`;
+  document.getElementById('updated').textContent = new Date(s.now * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+}
+
+async function load() {
+  const r = await fetch('/api/state');
+  render(await r.json());
+}
+document.getElementById('refresh').onclick = async (e) => {
+  e.target.disabled = true;
+  try { await fetch('/api/refresh', { method: 'POST' }); await load(); } finally { e.target.disabled = false; }
+};
+document.getElementById('ask').onsubmit = async (e) => {
+  e.preventDefault();
+  const task = document.getElementById('task').value.trim();
+  if (!task) return;
+  const d = await (await fetch('/api/route?task=' + encodeURIComponent(task))).json();
+  document.getElementById('result').innerHTML = `<div class="card">
+    <div class="pick">${pick(d.pick)}</div>
+    <div class="dim">${esc(d.taskClass.replace('_', ' '))}${d.reviewer ? ' · reviewed by ' + pick(d.reviewer) : ''}</div>
+    <ul class="reasons">${d.reasons.map((r) => `<li>${esc(r)}</li>`).join('')}</ul></div>`;
+};
+load();
+setInterval(load, 60000);
+</script>
+</body>
+</html>

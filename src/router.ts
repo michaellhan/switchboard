@@ -1,0 +1,120 @@
+// Picks vendor + model for a task from the routing table and the current quota verdicts.
+import type { State, Vendor, VendorVerdict } from './pace.ts';
+
+export interface Pick {
+  vendor: Vendor;
+  tier: string;
+  model: string;
+  billing: 'subscription' | 'api';
+}
+
+export interface Decision {
+  taskClass: string;
+  classifiedBy: 'given' | 'keywords' | 'default';
+  pick: Pick | null;
+  reviewer: Pick | null;
+  fallbacks: Pick[];
+  reasons: string[];
+}
+
+const usable = (s: State) => s === 'green' || s === 'surplus' || s === 'amber' || s === 'unknown';
+
+export function classify(task: string, cfg: any): { cls: string; by: Decision['classifiedBy'] } {
+  const t = ` ${task.toLowerCase()} `;
+  for (const [cls, words] of Object.entries(cfg.classify)) {
+    if (cls.startsWith('_')) continue;
+    if ((words as string[]).some((w) => t.includes(w))) return { cls, by: 'keywords' };
+  }
+  return { cls: 'feature', by: 'default' };
+}
+
+function resolve(ref: string, cfg: any, billing: Pick['billing'] = 'subscription'): Pick {
+  const [vendor, tier] = ref.split('.') as [Vendor, string];
+  const model = cfg.models?.[vendor]?.[tier];
+  if (!model) throw new Error(`routing.json: unknown model ref ${ref}`);
+  return { vendor, tier, model, billing };
+}
+
+// Claude's column decides the plan: when Claude is flush, work stays on Claude.
+function column(claude: State): 'green' | 'amber' | 'red' {
+  if (claude === 'surplus' || claude === 'green' || claude === 'unknown') return 'green';
+  return claude === 'amber' ? 'amber' : 'red';
+}
+
+export function route(
+  task: { text?: string; cls?: string },
+  verdicts: Record<Vendor, VendorVerdict>,
+  cfg: any,
+  overflowLeftUsd = 0,
+): Decision {
+  const reasons: string[] = [];
+  let taskClass = task.cls ?? '';
+  let classifiedBy: Decision['classifiedBy'] = 'given';
+  if (!taskClass || !cfg.routes[taskClass]) {
+    const c = classify(task.text ?? '', cfg);
+    taskClass = c.cls;
+    classifiedBy = c.by;
+  }
+  const r = cfg.routes[taskClass];
+  const claudeState = verdicts.claude.state;
+  const col = column(claudeState);
+  reasons.push(`task class ${taskClass} (${classifiedBy}); Claude is ${claudeState}`);
+
+  const order: string[] = [];
+  if (r.override) {
+    order.push(r.override);
+    reasons.push(`${r.override} is preferred for ${taskClass} regardless of quota`);
+  }
+  order.push(r[col]);
+  // Surplus: weekly Claude balance expires soon, so promote to the deep model when the route uses Claude.
+  if (claudeState === 'surplus' && r[col]?.startsWith('claude.') && taskClass !== 'quick_edit') {
+    order.unshift('claude.deep');
+    reasons.push('Claude weekly balance expires within a day: promoting to the deep model');
+  }
+  for (const c of ['green', 'amber', 'red']) if (r[c]) order.push(r[c]);
+  for (const v of cfg.fallback_order as Vendor[]) {
+    const tier = Object.keys(cfg.models[v])[0];
+    order.push(`${v}.${tier}`);
+  }
+
+  const seen = new Set<string>();
+  const candidates: Pick[] = [];
+  for (const ref of order) {
+    if (!ref || seen.has(ref)) continue;
+    seen.add(ref);
+    const p = resolve(ref, cfg);
+    const vs = verdicts[p.vendor].state;
+    if (!usable(vs)) {
+      reasons.push(`skip ${ref}: ${p.vendor} is ${vs}`);
+      continue;
+    }
+    if (p.vendor === 'claude' && p.tier === 'deep' && !['green', 'surplus'].includes(claudeState)) {
+      reasons.push(`skip ${ref}: deep model needs Claude ${cfg.deep_requires}`);
+      continue;
+    }
+    candidates.push(p);
+  }
+
+  let pick = candidates[0] ?? null;
+  if (!pick) {
+    if (cfg.overflow?.enabled && overflowLeftUsd > 0) {
+      pick = resolve(r.red ?? r.green, cfg, 'api');
+      reasons.push(`all subscriptions red: API overflow ($${overflowLeftUsd.toFixed(2)} left this month)`);
+    } else {
+      reasons.push('all subscriptions red and overflow is off or spent: queue until the first reset');
+    }
+  }
+
+  // Reviewer comes from a different vendor than the implementer.
+  let reviewer: Pick | null = null;
+  if (pick) {
+    const pref = r.review ? [r.review] : [];
+    const others = ['claude.default', 'codex.fast', 'agy.default'];
+    for (const ref of [...pref, ...others]) {
+      const p = resolve(ref, cfg);
+      if (p.vendor !== pick.vendor && usable(verdicts[p.vendor].state)) { reviewer = p; break; }
+    }
+  }
+
+  return { taskClass, classifiedBy, pick, reviewer, fallbacks: candidates.slice(1, 4), reasons };
+}

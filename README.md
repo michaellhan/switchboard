@@ -1,0 +1,31 @@
+# switchboard
+
+Quota-aware router for Claude Code, Codex and Antigravity on one person's subscriptions. Design: [docs/SPEC.md](docs/SPEC.md).
+
+No npm dependencies: Node 24+ runs the TypeScript directly and has SQLite built in.
+
+```bash
+npm test
+SB_NO_POLL=1 npm start          # local dev on 127.0.0.1:7788
+```
+
+## Mac mini (daemon)
+
+```bash
+git clone git@github.com:michaellhan/switchboard.git ~/projects/ai/switchboard
+printf 'SB_HOSTS=127.0.0.1,100.101.212.102\nSB_BRAIN_SYNC=1\n' > ~/.switchboard/daemon.env
+sed "s#__HOME__#$HOME#g" ~/projects/ai/switchboard/launchd/local.switchboard.plist > ~/Library/LaunchAgents/local.switchboard.plist
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.switchboard.plist
+codex login --device-auth       # once
+agy                             # once, to sign in
+```
+
+Deploys: push to `main`. repo-sync fast-forwards the mini within 5 minutes and the daemon restarts itself.
+
+## Each Mac (Claude quota feed)
+
+```bash
+~/projects/ai/switchboard/bin/install-client --url http://100.101.212.102:7788 --host macbook
+```
+
+Undo with `--uninstall`. Dashboard: http://100.101.212.102:7788 (any device on the tailnet; add to Home Screen on the phone).

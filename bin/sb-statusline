@@ -1,0 +1,114 @@
+#!/usr/bin/python3 -I
+"""Claude Code status-line hook: forwards rate_limits to the switchboard daemon, then prints a status line.
+
+Claude Code passes a JSON blob (including rate_limits for subscribers) on stdin every time it redraws
+the status line. This sends that quota reading to the daemon in a detached child (never slows the UI),
+then runs the previous status-line command, if one is configured, with the same input.
+
+Config: ~/.switchboard/client.json  {"url": "http://100.101.212.102:7788", "host": "macbook",
+                                     "token": "", "chain": "<previous statusLine command>"}
+"""
+import json, os, socket, subprocess, sys, time, urllib.request
+
+HOME = os.path.expanduser("~")
+DIR = os.path.join(HOME, ".switchboard")
+CFG = os.path.join(DIR, "client.json")
+LAST = os.path.join(DIR, "last-post.json")
+MIN_INTERVAL = 120  # seconds between identical posts
+
+
+def load(path, default):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except Exception:
+        return default
+
+
+def post(cfg, rl):
+    req = urllib.request.Request(
+        cfg.get("url", "http://127.0.0.1:7788").rstrip("/") + "/api/quota/claude",
+        data=json.dumps({"rate_limits": rl}).encode(),
+        headers={"content-type": "application/json", "x-sb-host": cfg.get("host") or socket.gethostname(),
+                 "x-sb-token": cfg.get("token", "")},
+        method="POST",
+    )
+    urllib.request.urlopen(req, timeout=3).read()
+
+
+def maybe_forward(cfg, data):
+    rl = data.get("rate_limits")
+    if not rl:
+        return
+    last = load(LAST, {})
+    if last.get("rl") == rl and time.time() - last.get("at", 0) < MIN_INTERVAL:
+        return
+    os.makedirs(DIR, exist_ok=True)
+    with open(LAST, "w") as f:
+        json.dump({"rl": rl, "at": time.time()}, f)
+    if os.fork() == 0:  # detached child: the status line never waits on the network
+        try:
+            os.setsid()
+            devnull = os.open(os.devnull, os.O_RDWR)
+            for fd in (0, 1, 2):
+                os.dup2(devnull, fd)
+            post(cfg, rl)
+        except Exception:
+            pass
+        os._exit(0)
+
+
+def maybe_brain_sync():
+    """Re-run brain-sync in the background when ~/.claude/CLAUDE.md is newer than a target (one stat each)."""
+    src = os.path.join(HOME, ".claude", "CLAUDE.md")
+    targets = [os.path.join(HOME, ".codex", "AGENTS.md"), os.path.join(HOME, ".gemini", "GEMINI.md")]
+    try:
+        m = os.path.getmtime(src)
+    except OSError:
+        return
+    if not any(os.path.isdir(os.path.dirname(t)) and (not os.path.exists(t) or os.path.getmtime(t) < m) for t in targets):
+        return
+    script = os.path.join(os.path.dirname(os.path.realpath(__file__)), "brain-sync")
+    subprocess.Popen([sys.executable, "-I", script], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL, start_new_session=True)
+
+
+def own_line(data):
+    rl = data.get("rate_limits") or {}
+    parts = [(data.get("model") or {}).get("display_name", "")]
+    for key, label in (("five_hour", "5h"), ("seven_day", "wk")):
+        w = rl.get(key)
+        if w and isinstance(w.get("used_percentage"), (int, float)):
+            parts.append(f"{label} {round(w['used_percentage'])}%")
+    return " · ".join(p for p in parts if p)
+
+
+def main():
+    raw = sys.stdin.read()
+    try:
+        data = json.loads(raw) if raw.strip() else {}
+    except Exception:
+        data = {}
+    cfg = load(CFG, {})
+    try:
+        maybe_forward(cfg, data)
+    except Exception:
+        pass
+    if cfg.get("brain_sync", True):
+        try:
+            maybe_brain_sync()
+        except Exception:
+            pass
+    chain = cfg.get("chain")
+    if chain:
+        try:
+            out = subprocess.run(chain, shell=True, input=raw, capture_output=True, text=True, timeout=5)
+            sys.stdout.write(out.stdout)
+            return
+        except Exception:
+            pass
+    print(own_line(data))
+
+
+if __name__ == "__main__":
+    main()
