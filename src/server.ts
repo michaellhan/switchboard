@@ -277,7 +277,7 @@ function cleanSnaps(raw: any[]): Snapshot[] {
 }
 
 const WORKER_PATCH = ['status', 'vendor', 'model', 'billing', 'branch', 'sessionId', 'attempts', 'result', 'review', 'url'];
-const STATUSES = new Set(['running', 'testing', 'reviewing', 'merging', 'deploying', 'deployed', 'deploy_failed', 'merged', 'pr_open', 'done_local', 'no_changes', 'held', 'failed']);
+const STATUSES = new Set(['running', 'testing', 'reviewing', 'merging', 'deploying', 'deployed', 'deploy_failed', 'merged', 'pr_open', 'done_local', 'answered', 'no_changes', 'held', 'failed']);
 
 async function handleTasks(req: IncomingMessage, res: ServerResponse, p: string, url: URL): Promise<boolean> {
   const json = async () => JSON.parse((await readBody(req)) || '{}');
