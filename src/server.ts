@@ -25,6 +25,7 @@ const now = () => Math.floor(Date.now() / 1000);
 const loadCfg = () => JSON.parse(readFileSync(join(ROOT, 'config', 'routing.json'), 'utf8'));
 const store = new Store(join(DATA, 'switchboard.db'));
 const status: Record<string, { ok: boolean; at: number; msg: string }> = {};
+const plural = (n: number) => `${n} window${n === 1 ? "" : "s"}`;
 const mark = (k: string, ok: boolean, msg: string) => { status[k] = { ok, at: now(), msg }; };
 
 function verdicts(cfg: any): Record<Vendor, VendorVerdict> {
@@ -46,13 +47,13 @@ function state() {
 // --- readers -------------------------------------------------------------
 const codex = new CodexClient((snaps) => {
   for (const s of snaps) store.addSnapshot(s);
-  if (snaps.length) mark('codex', true, `${snaps.length} windows`);
+  if (snaps.length) mark('codex', true, plural(snaps.length));
 });
 
 async function pollCodex() {
   try {
     const s = await codex.poll();
-    mark('codex', s.length > 0, s.length ? `${s.length} windows` : 'no rate-limit windows returned (signed in? run `codex login --device-auth` on this machine)');
+    mark('codex', s.length > 0, s.length ? plural(s.length) : 'no rate-limit windows returned (signed in? run `codex login --device-auth` on this machine)');
   } catch (e: any) {
     mark('codex', false, e.message);
     codex.stop();
@@ -64,7 +65,7 @@ async function pollAgy() {
     const { text, snaps } = await readAgyUsage();
     store.setRaw('agy-usage', text, now());
     for (const s of snaps) store.addSnapshot(s);
-    mark('agy', snaps.length > 0, snaps.length ? `${snaps.length} windows` : 'could not parse /usage output (signed in? see raw text in /api/raw/agy-usage)');
+    mark('agy', snaps.length > 0, snaps.length ? plural(snaps.length) : 'could not parse /usage output (signed in? see raw text in /api/raw/agy-usage)');
   } catch (e: any) {
     mark('agy', false, e.message);
   }
@@ -119,7 +120,7 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     const host = String(req.headers['x-sb-host'] ?? 'unknown').slice(0, 64);
     const snaps = parseStatusline(body, now(), host);
     for (const s of snaps) store.addSnapshot(s);
-    mark('claude', snaps.length > 0, `${snaps.length} windows from ${host}`);
+    mark('claude', snaps.length > 0, `${plural(snaps.length)} from ${host}`);
     return send(res, 200, { stored: snaps.length });
   }
   if (req.method === 'POST' && p === '/api/refresh') {
