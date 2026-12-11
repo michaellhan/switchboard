@@ -29,7 +29,7 @@ export const keyEnv = (id: string) => `SB_EXTRA_${id.toUpperCase()}_KEY`;
 
 export function readKey(e: ExtraCfg): string {
   if (!e.key_file) return '';
-  try { return readFileSync(e.key_file.replace(/^~/, homedir()), 'utf8').trim(); } catch { return ''; }
+  try { return readFileSync(e.key_file.replace(/^~/, homedir()), 'utf8').replace(/[^A-Za-z0-9_.-]/g, ''); } catch { return ''; } // a pasted key can carry stray characters
 }
 
 // Flags that teach a Codex app-server about each extra provider.
