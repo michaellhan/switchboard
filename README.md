@@ -59,3 +59,19 @@ Search also finds conversations by meaning, not just exact words: each index run
 Model names in `config/routing.json` are checked against what each worker's Codex and Antigravity CLIs offer: a name they don't offer shows a warning on the dashboard, and a run uses the nearest real id instead of failing.
 
 switchboard learns how much of each quota window a task of each class uses on each vendor (from readings before and after tasks that ran alone on that vendor; the median of the last 15, once there are 3). The router then skips a vendor a task would likely run out of midway, unless you pinned that vendor. The dashboard lists the learned figures under Current routing.
+
+## Extra models (OpenUncensored, local Ollama)
+
+Beyond Claude, Codex and Antigravity, a task can run on a model you pick yourself: choose the source in the
+vendor menu on the dashboard, then the model. The router never picks these on its own. They run through the
+Codex CLI, so they get Codex's sandbox and approvals, and their work is reviewed by one of the three main
+vendors before it merges. Settings live in `config/routing.json` under `extra`.
+
+- **OpenUncensored (hosted, pay per token).** Put your API key in `~/.switchboard/openuncensored.key`
+  (`chmod 600`) on each Mac that should run these; the worker picks it up within a few minutes. The model list
+  and prices come from the API. Spend is tracked per task and no new task starts once the month reaches
+  `monthly_cap_usd` ($25); a single task stops at $5.
+- **Local (Ollama, free).** Run `bin/local-models.sh` on the Mac that should run them (the mini). It pulls the
+  `install` models and saves each under a `sb-` name with a context window Codex fits in. One local task runs
+  at a time. `planned` lists larger models for a Mac with more memory: `bin/local-models.sh sb-qwen3.5:27b`
+  prepares one by name, `bin/local-models.sh --list` shows them all.

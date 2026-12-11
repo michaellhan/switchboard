@@ -27,7 +27,7 @@ export interface RunResult {
 }
 
 export interface Driver {
-  vendor: 'claude' | 'codex' | 'agy';
+  vendor: string;
   run(o: RunOpts): Promise<RunResult>;
 }
 

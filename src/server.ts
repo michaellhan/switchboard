@@ -16,6 +16,7 @@ import { classify } from './router.ts';
 import { repoRule } from './repos.ts';
 import { modelWarnings } from './models.ts';
 import { Costs } from './costs.ts';
+import { extras, isExtra, planExtra } from './extra.ts';
 import type { Snapshot } from './pace.ts';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -47,11 +48,11 @@ function verdicts(cfg: any): Record<Vendor, VendorVerdict> {
 function state() {
   const cfg = loadCfg();
   const v = verdicts(cfg);
-  const spent = store.spentThisMonth(now());
+  const spent = store.spentThisMonth(now(), undefined, Object.keys(extras(cfg)));
   const left = Math.max(0, (cfg.overflow?.monthly_cap_usd ?? 0) - spent);
   const classes = Object.keys(cfg.routes);
   const routes = Object.fromEntries(classes.map((c) => [c, route({ cls: c }, v, cfg, left)]));
-  return { now: now(), vendors: v, snapshots: store.latest(), routes, overflow: { spent, left, enabled: !!cfg.overflow?.enabled }, readers: status, models: cfg.models, modelWarnings: modelProblems(), costs: costs.table() };
+  return { now: now(), vendors: v, snapshots: store.latest(), routes, overflow: { spent, left, enabled: !!cfg.overflow?.enabled }, readers: status, models: cfg.models, modelWarnings: modelProblems(), costs: costs.table(), extra: extraState(cfg) };
 }
 
 // --- readers -------------------------------------------------------------
@@ -95,7 +96,7 @@ function masked(v: Record<Vendor, VendorVerdict>, opts: { exclude?: string[]; on
 }
 
 function overflowLeft(cfg: any) {
-  return Math.max(0, (cfg.overflow?.monthly_cap_usd ?? 0) - store.spentThisMonth(now()));
+  return Math.max(0, (cfg.overflow?.monthly_cap_usd ?? 0) - store.spentThisMonth(now(), undefined, Object.keys(extras(cfg))));
 }
 
 // The vendors a task used: its implementer, any it handed off from, and its reviewer (from the task's log).
@@ -111,8 +112,40 @@ function vendorsUsed(id: number, vendor: string | null): Record<string, string> 
   return out;
 }
 
-function planFor(t: Task, w: any, exclude: string[] = []) {
+// The extra model sources for the dashboard: which models the workers can run now, and this month's spend.
+function extraState(cfg: any) {
+  const out: Record<string, any> = {};
+  for (const [id, e] of Object.entries(extras(cfg))) {
+    const models = new Set<string>(), hosts: string[] = [];
+    for (const w of tasks.workers()) {
+      if (now() - w.seenAt >= 120 || !(w.vendors ?? []).includes(id)) continue;
+      hosts.push(w.host);
+      for (const m of w.models?.[id] ?? []) models.add(m);
+    }
+    out[id] = { name: e.name, models: [...models], hosts, top: e.top ?? [], planned: e.planned ?? [],
+      cap: e.monthly_cap_usd ?? null, spent: e.monthly_cap_usd != null ? store.spentThisMonth(now(), id) : 0 };
+  }
+  return out;
+}
+
+// A task the user pinned to an extra model: that model implements, and the vendor the router would have
+// picked for the task reviews it.
+function planForExtra(t: Task, w: any, exclude: string[], cfg: any) {
+  const id = t.vendorPin!, e = extras(cfg)[id];
+  const normal = (w.vendors ?? []).filter((x: string) => !isExtra(cfg, x));
+  const d = route({ cls: t.taskClass, text: t.prompt }, masked(verdicts(cfg), { only: normal }), cfg, 0);
+  const running = tasks.list(200).filter((x) => x.id !== t.id && x.vendor === id && ACTIVE.includes(x.status)).length;
+  const r = planExtra({ id, e, model: t.modelPin, exclude, worker: w, spent: store.spentThisMonth(now(), id), running });
+  const reasons = [`you picked ${e.name} · ${t.modelPin}`];
+  if (!r.ok) return { ...d, pick: null, reviewer: null, fallbacks: [], reasons: [...reasons, r.why] };
+  const reviewer = d.pick ?? d.reviewer;
+  reasons.push(reviewer ? `${reviewer.vendor} reviews it` : 'no reviewer is free');
+  return { ...d, pick: { vendor: id, tier: 'pick', model: t.modelPin!, billing: r.billing } as any, reviewer, fallbacks: [], reasons, budgetUsd: r.budgetUsd };
+}
+
+function planFor(t: Task, w: any, exclude: string[] = []): any {
   const cfg = loadCfg();
+  if (isExtra(cfg, t.vendorPin)) return planForExtra(t, w, exclude, cfg);
   const v = masked(verdicts(cfg), { exclude, only: w.vendors ?? [], pin: t.vendorPin });
   // A vendor the user pinned is used even if the task may run it out; otherwise learned costs steer away.
   const d = route({ cls: t.taskClass, text: t.prompt }, v, cfg, overflowLeft(cfg), t.vendorPin ? undefined : (c, vn) => costs.estimate(c, vn));
@@ -174,7 +207,7 @@ function heartbeat(b: any) {
     tasks.addEvent(q.id, 'route', `${host}: ${d.pick.vendor}/${d.pick.model} (${d.pick.billing}); reviewer ${d.reviewer ? `${d.reviewer.vendor}/${d.reviewer.model}` : 'none'}\n${d.reasons.join('\n')}`, t);
     return {
       task: tasks.get(q.id),
-      plan: { ...d.pick, reviewer: d.reviewer, budgetUsd: Math.min(5, overflowLeft(cfg)) },
+      plan: { ...d.pick, reviewer: d.reviewer, budgetUsd: d.budgetUsd ?? Math.min(5, overflowLeft(cfg)) },
     };
   }
   return {};
@@ -222,9 +255,11 @@ async function handleTasks(req: IncomingMessage, res: ServerResponse, p: string,
     if (repoRule(loadRepos(), repo).deny) { send(res, 400, { error: `${repo} is closed to switchboard tasks (config/repos.json)` }); return true; }
     const cfg = loadCfg();
     const cls = b.class && cfg.routes[b.class] ? String(b.class) : classify(prompt, cfg).cls;
-    const pin = VENDORS.includes(b.vendor) ? b.vendor : null;
-    const task = tasks.create({ repo, prompt: prompt.slice(0, 20000), taskClass: cls, vendorPin: pin }, t);
-    tasks.addEvent(task.id, 'info', `submitted: ${repo}, class ${cls}${pin ? `, pinned to ${pin}` : ''}`, t);
+    const pin = VENDORS.includes(b.vendor) || isExtra(cfg, b.vendor) ? b.vendor : null;
+    const modelPin = isExtra(cfg, pin) ? String(b.model ?? '') : null;
+    if (modelPin !== null && !/^[\w.:\/-]{1,80}$/.test(modelPin)) { send(res, 400, { error: `pick a model for ${extras(cfg)[pin].name}` }); return true; }
+    const task = tasks.create({ repo, prompt: prompt.slice(0, 20000), taskClass: cls, vendorPin: pin, modelPin }, t);
+    tasks.addEvent(task.id, 'info', `submitted: ${repo}, class ${cls}${pin ? `, pinned to ${pin}${modelPin ? ` · ${modelPin}` : ''}` : ''}`, t);
     send(res, 200, task);
     return true;
   }
@@ -376,7 +411,7 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   if (req.method === 'GET' && p === '/api/state') return send(res, 200, state());
   if (req.method === 'GET' && p === '/api/route') {
     const cfg = loadCfg();
-    const left = Math.max(0, (cfg.overflow?.monthly_cap_usd ?? 0) - store.spentThisMonth(now()));
+    const left = Math.max(0, (cfg.overflow?.monthly_cap_usd ?? 0) - store.spentThisMonth(now(), undefined, Object.keys(extras(cfg))));
     return send(res, 200, route({ text: url.searchParams.get('task') ?? '', cls: url.searchParams.get('class') ?? undefined }, verdicts(cfg), cfg, left));
   }
   if (req.method === 'GET' && p.startsWith('/api/history/')) {

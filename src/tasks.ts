@@ -16,6 +16,7 @@ export interface Task {
   prompt: string;
   taskClass: string;
   vendorPin: string | null; // user forced a vendor
+  modelPin: string | null;  // and, for an extra vendor, the exact model
   status: TaskStatus;
   host: string | null;
   vendor: string | null;
@@ -32,7 +33,7 @@ export interface Task {
 
 const row = (r: any): Task => ({
   id: r.id, createdAt: r.created_at, updatedAt: r.updated_at, repo: r.repo, prompt: r.prompt,
-  taskClass: r.task_class, vendorPin: r.vendor_pin, status: r.status, host: r.host, vendor: r.vendor,
+  taskClass: r.task_class, vendorPin: r.vendor_pin, modelPin: r.model_pin ?? null, status: r.status, host: r.host, vendor: r.vendor,
   model: r.model, billing: r.billing, branch: r.branch, sessionId: r.session_id, attempts: r.attempts,
   result: r.result, review: r.review, url: r.url, heartbeat: r.heartbeat,
 });
@@ -63,12 +64,13 @@ export class Tasks {
       CREATE TABLE IF NOT EXISTS workers (
         host TEXT PRIMARY KEY, seen_at INTEGER NOT NULL, info TEXT NOT NULL);
     `);
+    try { this.db.exec('ALTER TABLE tasks ADD COLUMN model_pin TEXT'); } catch {} // already there
   }
 
-  create(t: { repo: string; prompt: string; taskClass: string; vendorPin?: string | null }, now: number): Task {
+  create(t: { repo: string; prompt: string; taskClass: string; vendorPin?: string | null; modelPin?: string | null }, now: number): Task {
     const r = this.db.prepare(
-      'INSERT INTO tasks (created_at, updated_at, repo, prompt, task_class, vendor_pin, status) VALUES (?,?,?,?,?,?,?) RETURNING *',
-    ).get(now, now, t.repo, t.prompt, t.taskClass, t.vendorPin ?? null, 'queued');
+      'INSERT INTO tasks (created_at, updated_at, repo, prompt, task_class, vendor_pin, model_pin, status) VALUES (?,?,?,?,?,?,?,?) RETURNING *',
+    ).get(now, now, t.repo, t.prompt, t.taskClass, t.vendorPin ?? null, t.modelPin ?? null, 'queued');
     return row(r);
   }
 

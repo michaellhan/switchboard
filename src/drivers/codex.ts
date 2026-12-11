@@ -3,22 +3,27 @@
 import type { Driver, RunOpts, RunResult } from './types.ts';
 import { RATE_LIMIT_RE, tryJson } from './types.ts';
 import type { CodexClient } from '../readers/codex.ts';
+import { costUsd, type Price } from '../extra.ts';
 
-export const codexDriver = (client: CodexClient): Driver => ({
-  vendor: 'codex',
+// provider: run on one of the extra model providers (src/extra.ts) instead of the ChatGPT subscription.
+export interface CodexOpts { vendor?: string; provider?: string; price?: (model: string) => Price | undefined }
+
+export const codexDriver = (client: CodexClient, x: CodexOpts = {}): Driver => ({
+  vendor: x.vendor ?? 'codex',
   async run(o: RunOpts): Promise<RunResult> {
-    if (o.billing === 'api') {
+    if (o.billing === 'api' && !x.provider) {
       return { ok: false, rateLimited: false, text: '', sessionId: null, costUsd: 0, error: 'Codex API overflow is not set up (Claude handles overflow)' };
     }
     let threadId = o.sessionId ?? null;
     const policy = o.readOnly ? 'never' : 'on-request';
     const sandbox = o.readOnly ? 'read-only' : 'workspace-write';
+    const prov = x.provider ? { modelProvider: x.provider } : {};
     try {
       if (threadId) {
-        await client.request('thread/resume', { threadId, cwd: o.cwd }).catch(() => { threadId = null; });
+        await client.request('thread/resume', { threadId, cwd: o.cwd, ...prov }).catch(() => { threadId = null; });
       }
       if (!threadId) {
-        const res = await client.request('thread/start', { cwd: o.cwd, model: o.model, sandbox, approvalPolicy: policy, serviceName: 'switchboard' });
+        const res = await client.request('thread/start', { cwd: o.cwd, model: o.model, sandbox, approvalPolicy: policy, serviceName: 'switchboard', ...prov });
         threadId = res?.thread?.id ?? res?.threadId ?? null;
         if (!threadId) throw new Error('thread/start returned no thread id');
       }
@@ -30,6 +35,8 @@ export const codexDriver = (client: CodexClient): Driver => ({
     return new Promise<RunResult>((resolve) => {
       let lastMessage = '';
       let done = false;
+      let inTok = 0, outTok = 0;
+      const cost = () => costUsd(x.price?.(o.model), inTok, outTok);
       const tid = threadId!;
       const finish = (r: RunResult) => {
         if (done) return;
@@ -37,7 +44,7 @@ export const codexDriver = (client: CodexClient): Driver => ({
         clearTimeout(timer);
         client.listeners.delete(listener);
         client.requestHandlers.delete(tid);
-        resolve(r);
+        resolve({ ...r, costUsd: cost() });
       };
       let turnId: string | null = null;
       const timer = setTimeout(() => {
@@ -55,6 +62,16 @@ export const codexDriver = (client: CodexClient): Driver => ({
           return;
         }
         if (params?.threadId !== tid) return;
+        if (method === 'thread/tokenUsage/updated') {
+          if (!turnId || params.turnId !== turnId) return; // a resumed thread replays its previous turn's usage
+          const u = params.tokenUsage?.last ?? {};
+          inTok += u.inputTokens ?? 0; outTok += u.outputTokens ?? 0;
+          if (x.provider && o.budgetUsd && cost() > o.budgetUsd) {
+            if (turnId) client.request('turn/interrupt', { threadId: tid, turnId }).catch(() => {});
+            finish({ ok: false, rateLimited: false, text: lastMessage, sessionId: tid, costUsd: 0, error: `stopped: this task reached its $${o.budgetUsd.toFixed(2)} budget` });
+          }
+          return;
+        }
         if (method === 'item/completed') {
           const it = params.item ?? {};
           if (it.type === 'agentMessage' && it.text) { lastMessage = it.text; o.onEvent('text', it.text); }

@@ -214,5 +214,89 @@
   "overflow": {
     "monthly_cap_usd": 50,
     "enabled": false
+  },
+  "extra": {
+    "_doc": "Extra model sources, used only when you pick one for a task on the dashboard. They run through the Codex CLI's sandbox. ou: put the API key in key_file yourself. local: Ollama models prepared by bin/local-models.sh on the Mac that should run them ('install' by default; a 'planned' one by name once the Mac has the memory it needs).",
+    "ou": {
+      "name": "OpenUncensored",
+      "base_url": "https://api.openuncensored.com/v1",
+      "key_file": "~/.switchboard/openuncensored.key",
+      "monthly_cap_usd": 25,
+      "top": [
+        "deepseek-v4.1-flash-1017-uncensored",
+        "kimi-k3.1-pro-uncensored",
+        "ergo-uncensored",
+        "glm-5.3-flash-uncensored",
+        "inkling-2-small-uncensored",
+        "glm-5.3-uncensored",
+        "inkling-2-mini-uncensored",
+        "abliterated-large-flash",
+        "deepseek-v4.1-flash-uncensored"
+      ]
+    },
+    "local": {
+      "name": "Local (Ollama)",
+      "base_url": "http://127.0.0.1:11434/v1",
+      "max_running": 1,
+      "top": [
+        "sb-gemma4:12b",
+        "sb-qwen3.5:9b"
+      ],
+      "planned": [
+        {
+          "id": "sb-qwen3.5:27b",
+          "from": "huihui_ai/qwen3.5-abliterated:27b",
+          "num_ctx": 32768,
+          "size_gb": 17,
+          "needs_gb": 32
+        },
+        {
+          "id": "sb-qwen3.8:27b",
+          "from": "huihui_ai/Qwen3.8-abliterated:27b-q4_K_M",
+          "num_ctx": 32768,
+          "size_gb": 18,
+          "needs_gb": 32
+        },
+        {
+          "id": "sb-glm4.7-flash",
+          "from": "huihui_ai/glm-4.7-flash-abliterated:q4_K",
+          "num_ctx": 32768,
+          "size_gb": 19,
+          "needs_gb": 32,
+          "note": "closest local GLM Flash"
+        },
+        {
+          "id": "sb-qwen4:35b",
+          "from": "huihui_ai/Qwen4-abliterated:35b-a3b-UD-Q4_K_M",
+          "num_ctx": 65536,
+          "size_gb": 36,
+          "needs_gb": 64
+        },
+        {
+          "id": "sb-qwen3-coder-next",
+          "from": "huihui_ai/qwen3-coder-next-abliterated:q4_K",
+          "num_ctx": 65536,
+          "size_gb": 52,
+          "needs_gb": 96,
+          "note": "coding"
+        }
+      ],
+      "install": [
+        {
+          "id": "sb-gemma4:12b",
+          "from": "huihui_ai/gemma-4-abliterated:12b",
+          "num_ctx": 16384,
+          "size_gb": 7.6,
+          "note": "general"
+        },
+        {
+          "id": "sb-qwen3.5:9b",
+          "from": "huihui_ai/qwen3.5-abliterated:9b",
+          "num_ctx": 16384,
+          "size_gb": 6.6,
+          "note": "faster, good at code"
+        }
+      ]
+    }
   }
 }

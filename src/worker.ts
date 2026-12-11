@@ -15,6 +15,7 @@ import { REVIEW_SCHEMA, reviewPrompt, cleanReview, fixPrompt, type Review } from
 import type { Task } from './tasks.ts';
 import { repoRule } from './repos.ts';
 import { resolveModel } from './models.ts';
+import { extras, codexArgs, codexEnv, readKey, listModels, allowed, type Price } from './extra.ts';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const HOME = homedir();
@@ -32,6 +33,7 @@ function loadClient(): any {
   try { return JSON.parse(readFileSync(join(HOME, '.switchboard', 'client.json'), 'utf8')); } catch { return {}; }
 }
 const reposCfg = () => JSON.parse(readFileSync(join(ROOT, 'config', 'repos.json'), 'utf8'));
+const routingCfg = () => JSON.parse(readFileSync(join(ROOT, 'config', 'routing.json'), 'utf8'));
 
 async function api(method: string, path: string, body?: any): Promise<any> {
   const r = await fetch(URL_ + path, {
@@ -97,7 +99,27 @@ const CODEX_BIN = process.env.SB_CODEX_BIN ?? (onPath('codex') || !existsSync(BU
 let caps = { vendors: [] as string[], repos: [] as string[], xcode: false, at: 0, models: {} as Record<string, string[]> };
 async function refreshCaps() {
   const vendors = await vendorsAvailable();
-  caps = { vendors, repos: listRepos(), xcode: existsSync('/Applications/Xcode.app'), at: now(), models: await offeredModels(vendors) };
+  const models = await offeredModels(vendors);
+  if (!process.env.SB_VENDORS) await addExtras(vendors, models);
+  caps = { vendors, repos: listRepos(), xcode: existsSync('/Applications/Xcode.app'), at: now(), models };
+}
+
+// Extra model sources this Mac can run now: the hosted API when its key file is present, local Ollama when it
+// has a chat model. Their model ids and prices come from the provider's own list.
+async function addExtras(vendors: string[], models: Record<string, string[]>) {
+  const cfg = routingCfg();
+  const codexOk = onPath('codex') || CODEX_BIN !== 'codex';
+  extraClient.configure(codexArgs(cfg), codexEnv(cfg));
+  for (const [id, e] of Object.entries(extras(cfg))) {
+    delete models[id];
+    if (!codexOk || (e.key_file && !readKey(e))) continue;
+    try {
+      const m = await listModels(e);
+      const ids = allowed(e, m.ids);
+      if (!ids.length) continue;
+      PRICES[id] = m.price; models[id] = ids; vendors.push(id);
+    } catch {}
+  }
 }
 
 // The model ids each signed-in CLI offers (Claude's aliases aren't listable). A failed lookup keeps the last list.
@@ -131,6 +153,20 @@ const withModels = (vendor: string, d: Driver): Driver => ({
   },
 });
 const DRIVERS: Record<string, Driver> = { claude: claudeDriver(), codex: withModels('codex', codexDriver(codexClient)), agy: withModels('agy', agyDriver()) };
+
+// Extra models (config/routing.json "extra") run on a second Codex app-server that knows their providers.
+// Every run's token cost goes to the spend ledger here, so the monthly cap counts fixes and retries too.
+const PRICES: Record<string, Record<string, Price>> = {};
+const extraClient = new CodexClient(() => {}, CODEX_BIN, codexArgs(routingCfg()), codexEnv(routingCfg()));
+const withSpend = (vendor: string, d: Driver): Driver => ({
+  vendor,
+  async run(o) {
+    const r = await d.run(o);
+    if (r.costUsd > 0) await api('POST', '/api/spend', { vendor, usd: Number(r.costUsd.toFixed(6)), note: o.model.slice(0, 80) }).catch(() => {});
+    return { ...r, costUsd: 0 };
+  },
+});
+for (const id of Object.keys(extras(routingCfg()))) DRIVERS[id] = withSpend(id, codexDriver(extraClient, { vendor: id, provider: id, price: (m) => PRICES[id]?.[m] }));
 
 // --- task execution --------------------------------------------------------
 const running = new Map<number, Promise<void>>();

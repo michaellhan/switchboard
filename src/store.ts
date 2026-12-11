@@ -63,10 +63,12 @@ export class Store {
     return this.db.prepare('SELECT at, body FROM raw WHERE source=?').get(source) as { at: number; body: string } | undefined;
   }
 
-  spentThisMonth(now: number): number {
+  // only: one vendor's spend. except: everything but these (the overflow budget ignores the extra models' own caps).
+  spentThisMonth(now: number, only?: string, except: string[] = []): number {
     const d = new Date(now * 1000);
     const start = Math.floor(new Date(d.getFullYear(), d.getMonth(), 1).getTime() / 1000);
-    const r = this.db.prepare('SELECT COALESCE(SUM(usd),0) t FROM spend WHERE at>=?').get(start) as any;
+    const rows = this.db.prepare('SELECT vendor, COALESCE(SUM(usd),0) t FROM spend WHERE at>=? GROUP BY vendor').all(start) as any[];
+    const r = { t: rows.filter((x) => (only ? x.vendor === only : !except.includes(x.vendor))).reduce((a, x) => a + x.t, 0) };
     return r.t;
   }
 }

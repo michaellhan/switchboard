@@ -42,7 +42,7 @@
   table { width: 100%; border-collapse: collapse; font-size: 14px; }
   td, th { text-align: left; padding: 7px 6px; border-bottom: 1px solid var(--line); }
   th { color: var(--dim); font-weight: 500; font-size: 12px; }
-  .v-claude { color: #e8a87c; } .v-codex { color: #8fd3c1; } .v-agy { color: #9db8ff; }
+  .v-claude { color: #e8a87c; } .v-codex { color: #8fd3c1; } .v-agy { color: #9db8ff; } .v-ou { color: #e58fd0; } .v-local { color: #c9c9a0; }
   .api { font-size: 11px; color: var(--amber); margin-left: 4px; }
   textarea, select { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 9px 12px; font: inherit; }
   textarea { width: 100%; min-height: 84px; resize: vertical; display: block; }
@@ -91,6 +91,7 @@
       <select id="repo" required><option value="">Repo…</option></select>
       <select id="cls"><option value="">Auto class</option></select>
       <select id="pin"><option value="">Auto vendor</option><option value="claude">Claude</option><option value="codex">Codex</option><option value="agy">Antigravity</option></select>
+      <select id="mdl" hidden aria-label="Model"></select>
     </div>
     <textarea id="task" placeholder="e.g. fix the nav overlap on the website's mobile menu" autocomplete="off"></textarea>
     <div class="actions"><button type="submit" class="primary">Run</button><button type="button" id="preview">Who would do it?</button></div>
@@ -100,6 +101,7 @@
   <h2>Tasks</h2>
   <div class="workers" id="workers"></div>
   <div class="workers warn" id="modelwarn"></div>
+  <div class="workers" id="extrainfo"></div>
   <div class="tasks" id="tasks"><p class="dim">Loading…</p></div>
 
   <details>
@@ -114,6 +116,36 @@
 </main>
 <script>
 const NAMES = { claude: 'Claude', codex: 'Codex', agy: 'Antigravity' };
+// Extra model sources (OpenUncensored, local Ollama): pick the source, then one of its models.
+function fillExtras(s) {
+  const pin = document.getElementById('pin'), info = [];
+  for (const [id, e] of Object.entries(s.extra || {})) {
+    NAMES[id] = e.name;
+    const opt = pin.querySelector(`option[value="${id}"]`);
+    if (e.models.length && !opt) pin.add(new Option(e.name, id));
+    if (!e.models.length && opt && pin.value !== id) opt.remove();
+    info.push(`${esc(e.name)}: ` + (e.models.length
+      ? `${e.models.length} models on ${esc(e.hosts.join(', '))}` + (e.cap != null ? ` · $${e.spent.toFixed(2)} of $${e.cap} this month` : '')
+      : (e.cap != null ? 'waiting for its API key' : 'no model downloaded yet'))
+      + (e.planned.length ? ` · ${e.planned.length} larger models listed for a Mac with more memory` : ''));
+  }
+  setHTML(document.getElementById('extrainfo'), info.join(' · '));
+  fillModels();
+}
+function fillModels() {
+  const id = document.getElementById('pin').value, e = ((lastState || {}).extra || {})[id], sel = document.getElementById('mdl');
+  sel.hidden = !e;
+  if (!e) return;
+  const top = (e.top || []).filter((m) => e.models.includes(m));
+  const all = [...top, ...e.models.filter((m) => !top.includes(m)).sort()];
+  const key = id + '\n' + all.join('\n');
+  if (sel.dataset.k === key) return;
+  sel.dataset.k = key;
+  const keep = sel.value;
+  sel.replaceChildren(...all.map((m) => new Option(m, m)));
+  if (all.includes(keep)) sel.value = keep;
+}
+addEventListener('DOMContentLoaded', () => document.getElementById('pin').addEventListener('change', fillModels));
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const color = (s) => `var(--${s})`;
 
@@ -188,6 +220,7 @@ async function load() {
     `${esc(r.cls.replace('_', ' '))} on ${NAMES[r.vendor] || esc(r.vendor)}${r.role === 'review' ? ' (review)' : ''}: ${esc(r.window.replace('_', ' '))} +${r.pct}% (${r.n})`).join(' · ')
     : 'Typical quota use per task: learning from the first tasks.');
   setHTML(document.getElementById('modelwarn'), (lastState.modelWarnings || []).map((w) => '⚠ ' + esc(w)).join('<br>'));
+  fillExtras(lastState);
   const cls = document.getElementById('cls');
   if (cls.options.length === 1) for (const c of Object.keys(lastState.routes)) cls.add(new Option(c.replace('_', ' '), c));
 }
@@ -281,7 +314,8 @@ document.getElementById('ask').onsubmit = async (e) => {
   const btn = e.submitter; btn.disabled = true;
   try {
     const t = await api('/api/tasks', { method: 'POST', body: JSON.stringify({
-      repo, prompt: prompt_, class: document.getElementById('cls').value || undefined, vendor: document.getElementById('pin').value || undefined }) });
+      repo, prompt: prompt_, class: document.getElementById('cls').value || undefined, vendor: document.getElementById('pin').value || undefined,
+      model: document.getElementById('mdl').hidden ? undefined : document.getElementById('mdl').value }) });
     localStorage.sbRepo = repo;
     document.getElementById('task').value = '';
     document.getElementById('result').innerHTML = '';

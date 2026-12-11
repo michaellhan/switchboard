@@ -37,9 +37,21 @@ export class CodexClient {
   lastError = '';
   bin: string;
 
-  constructor(onRateLimits: (snaps: Snapshot[]) => void = () => {}, bin = 'codex') {
+  args: string[];
+  env: Record<string, string>;
+
+  constructor(onRateLimits: (snaps: Snapshot[]) => void = () => {}, bin = 'codex', args: string[] = [], env: Record<string, string> = {}) {
     this.onRateLimits = onRateLimits;
     this.bin = bin;
+    this.args = args;
+    this.env = env;
+  }
+
+  // New flags or env (e.g. an API key file appeared): restart the app-server so it picks them up.
+  configure(args: string[], env: Record<string, string>) {
+    if (JSON.stringify([args, env]) === JSON.stringify([this.args, this.env])) return;
+    this.args = args; this.env = env;
+    this.proc?.kill();
   }
 
   ensure(): Promise<void> {
@@ -49,7 +61,7 @@ export class CodexClient {
   }
 
   private async start() {
-    const p = spawn(this.bin, ['app-server'], { stdio: ['pipe', 'pipe', 'pipe'] });
+    const p = spawn(this.bin, [...this.args, 'app-server'], { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, ...this.env } });
     this.proc = p;
     p.on('exit', (code) => {
       this.lastError = `app-server exited (${code})`;
