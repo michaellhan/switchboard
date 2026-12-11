@@ -414,7 +414,7 @@ async function handleTasks(req: IncomingMessage, res: ServerResponse, p: string,
     }
     if (action === 'cancel') {
       tasks.update(id, { status: 'cancelled' }, t);
-      tasks.addEvent(id, 'info', 'cancelled from the dashboard', t);
+      tasks.addEvent(id, 'info', 'Stopped by you', t);
       for (const a of store.db.prepare('SELECT id FROM approvals WHERE task_id=? AND decision IS NULL').all(id) as any[]) tasks.decide(a.id, 'deny', t);
       send(res, 200, tasks.get(id));
       return true;

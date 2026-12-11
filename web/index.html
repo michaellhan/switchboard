@@ -82,14 +82,17 @@
 
   .ask { display: flex; align-items: center; gap: 10px; font-size: 28px; margin-bottom: 16px; }
   .ask .mark { width: 28px; height: 28px; }
-  .composer { background: var(--surface); border: 1px solid var(--rule); border-radius: 16px; padding: 12px; box-shadow: 0 5px 14px rgb(0 0 0 / 0.06); }
-  .composer:focus-within { border-color: var(--faint); }
+  .composer { background: var(--surface); border-radius: 16px; padding: 12px; box-shadow: 0 0 0 1px var(--rule), 0 1px 2px -1px rgb(0 0 0 / 0.08), 0 6px 16px rgb(0 0 0 / 0.05); transition: box-shadow 0.15s; }
+  .composer:focus-within { box-shadow: 0 0 0 1px var(--faint), 0 1px 2px -1px rgb(0 0 0 / 0.08), 0 6px 16px rgb(0 0 0 / 0.07); }
   textarea { display: block; width: 100%; min-height: 110px; border: 0; outline: 0; resize: none; background: none; color: inherit; font: inherit; padding: 2px 4px; }
   textarea::placeholder { color: var(--muted); }
   .chips { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-top: 8px; }
-  select { appearance: none; -webkit-appearance: none; font: inherit; font-size: 14px; color: var(--text); cursor: pointer; max-width: 230px; text-overflow: ellipsis;
-    background: var(--inset) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23999' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") no-repeat right 10px center;
-    border: 1px solid var(--rule); border-radius: 999px; padding: 6px 28px 6px 12px; }
+  select { appearance: none; -webkit-appearance: none; font: inherit; font-size: 14px; color: var(--text); cursor: pointer; max-width: 230px; text-overflow: ellipsis; field-sizing: content;
+    background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23999' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") no-repeat right 9px center;
+    border: 1px solid transparent; border-radius: 9px; padding: 5px 26px 5px 10px; transition: background-color 0.12s; }
+  /* Pickers sit quietly in the composer, like the other harnesses' model and mode chips, and fill in on hover. */
+  select { background-color: transparent; }
+  select:hover, select:focus-visible { background-color: color-mix(in srgb, var(--text) 7%, transparent); }
   button { font: inherit; font-size: 14px; cursor: pointer; border-radius: 999px; padding: 6px 14px; }
   button:disabled { opacity: 0.3; cursor: default; }
   .ink { background: var(--text); color: var(--bg); border: 1px solid var(--text); font-weight: 600; }
@@ -101,12 +104,15 @@
   .where { display: flex; gap: 8px; align-items: baseline; margin: 12px 4px 0; font-size: 14px; color: var(--muted); }
   .where b { color: var(--text); font-weight: 600; }
   .where .lamp { align-self: center; }
-  .toggle { display: inline-flex; align-items: center; gap: 6px; background: var(--inset); color: var(--text); border: 1px solid var(--rule); font-weight: 500; }
+  .toggle { display: inline-flex; align-items: center; gap: 6px; background: none; color: var(--text); border: 1px solid transparent; border-radius: 9px; padding: 5px 10px; font-weight: 400; }
+  .toggle:hover { background: color-mix(in srgb, var(--text) 7%, transparent); }
   .toggle i { width: 8px; height: 8px; border-radius: 50%; border: 1.5px solid var(--faint); }
   .toggle[aria-pressed="true"] { background: var(--text); color: var(--bg); border-color: var(--text); }
   .toggle[aria-pressed="true"] i { background: var(--warn); border-color: var(--warn); }
-  .send { margin-left: auto; width: 36px; height: 36px; padding: 0; border: 0; border-radius: 50%; background: var(--text); color: var(--bg); display: grid; place-items: center; }
-  .send svg { width: 16px; height: 16px; }
+  .send { margin-left: auto; flex: none; width: 32px; height: 32px; transition: transform 0.12s, opacity 0.12s; padding: 0; border: 0; border-radius: 50%; background: var(--text); color: var(--bg); display: grid; place-items: center; }
+  .send svg { width: 15px; height: 15px; }
+  .send:not(:disabled):hover { transform: scale(1.06); }
+  .send:not(:disabled):active { transform: scale(0.96); }
   #result { margin: 16px 4px 0; }
 
   .card { background: var(--surface); border: 1px solid var(--rule); border-radius: 12px; padding: 14px; }
@@ -116,35 +122,125 @@
   .approval pre { font: 12px/1.45 var(--mono); color: var(--muted); white-space: pre-wrap; word-break: break-word; max-height: 160px; overflow: auto; margin: 0 0 8px; }
   .actions { display: flex; gap: 8px; }
 
-  .state { display: flex; align-items: center; gap: 8px; font-size: 14px; margin-bottom: 8px; }
-  .state b { font-weight: 600; }
-  .state code, .meta { color: var(--muted); }
-  .meta { font: 12px/1.5 var(--mono); margin: 8px 0 0; }
-  #p-task .patch { margin-top: 8px; }
-  .prompt { background: var(--inset); border-radius: 12px; padding: 12px; margin-top: 12px; white-space: pre-wrap; word-break: break-word; }
-  hr { border: 0; border-top: 1px solid var(--rule); margin: 16px 0; }
-  /* The log. An agent's own output hangs off a rule in its vendor's colour. */
-  .ev { margin: 10px 0; white-space: pre-wrap; word-break: break-word; font-size: 14px; }
-  .ev.say { padding-left: 12px; border-left: 2px solid var(--c); }
-  .ev.note { font-size: 12px; color: var(--muted); }
-  .ev.note time { font-size: 11px; color: var(--muted); margin-right: 6px; opacity: 0.8; }
-  .ev .label { margin: 0 0 5px; }
-  .bar { position: sticky; bottom: 0; display: flex; gap: 10px; align-items: center; background: var(--bg); border-top: 1px solid var(--rule); padding: 10px 0 calc(10px + env(safe-area-inset-bottom)); margin-top: 16px; }
-  .bar .grow { flex: 1; }
-  .ev.you { margin: 14px 0 14px auto; width: fit-content; max-width: 85%; background: var(--inset); border: 1px solid var(--rule); border-radius: 14px 14px 4px 14px; padding: 8px 12px; }
-  .reply { position: sticky; bottom: 0; background: var(--bg); padding: 10px 0 calc(10px + env(safe-area-inset-bottom)); margin-top: 16px; }
-  .reply .composer { box-shadow: 0 3px 10px rgb(0 0 0 / 0.05); }
-  .reply textarea { min-height: 44px; max-height: 220px; }
+  /* One task, as a conversation: your messages on the right, the agent's prose on the left, and whatever it
+     did in between folded into one quiet line. Sizes follow the other harnesses (a 744px column, 13px rows). */
+  .pane > #p-task { max-width: 792px; padding: 0 24px; min-height: 100%; display: flex; flex-direction: column; }
+  .pane > #p-task[hidden] { display: none; }
+  .ic { width: 14px; height: 14px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+  .thead { position: sticky; top: 0; z-index: 3; background: var(--bg); padding: 14px 0 10px; display: flex; align-items: flex-start; gap: 12px; }
+  .thead::after { content: ""; position: absolute; left: 0; right: 0; top: 100%; height: 14px; background: linear-gradient(var(--bg), transparent); pointer-events: none; }
+  .thead .tt { min-width: 0; flex: 1; }
+  .thead h1 { font-size: 15px; font-weight: 600; line-height: 20px; letter-spacing: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tsub { display: flex; align-items: center; gap: 6px; overflow: hidden; white-space: nowrap; font-size: 12.5px; line-height: 18px; color: var(--muted); margin-top: 2px; }
+  .tsub > * { flex: none; }
+  .thead .backb { display: none; margin-left: -8px; padding: 0 6px; }
+  .tsub b { font-weight: 500; color: var(--text); }
+  .tsub code { font-size: 11.5px; }
+  .tsub .sep { opacity: 0.5; }
+  .tacts { display: flex; gap: 2px; flex: none; }
+  .ghost { height: 30px; padding: 0 9px; border: 0; border-radius: 8px; background: none; color: var(--muted); font-size: 13px; font-weight: 500; display: inline-flex; align-items: center; gap: 6px; text-decoration: none; white-space: nowrap; transition: background 0.12s, color 0.12s; }
+  .ghost:hover, .ghost.on { background: color-mix(in srgb, var(--text) 7%, transparent); color: var(--text); }
+  .ghost i { font: 600 11px/16px var(--mono); font-style: normal; min-width: 16px; padding: 0 4px; border-radius: 8px; background: color-mix(in srgb, var(--text) 10%, transparent); color: var(--text); }
+  :focus-visible { outline: 2px solid color-mix(in srgb, var(--text) 45%, transparent); outline-offset: 2px; }
+  textarea:focus-visible { outline: 0; }
+  ::selection { background: color-mix(in srgb, var(--claude) 28%, transparent); }
+
+  .log { flex: 1; padding: 18px 0 8px; }
+  .log > div { padding-bottom: 16px; }
+  .log > .turn:not(:first-child) { padding-top: 12px; }
+  .log > .in { animation: rise 0.24s cubic-bezier(0.2, 0.8, 0.2, 1); }
+  @keyframes rise { from { opacity: 0; transform: translateY(5px); } }
+  .you { width: fit-content; max-width: min(82%, 64ch); margin-left: auto; background: color-mix(in srgb, var(--text) 7%, transparent); border-radius: 14px; padding: 8px 13px; white-space: pre-wrap; word-break: break-word; }
+  .you.clip { max-height: 190px; overflow: hidden; -webkit-mask-image: linear-gradient(#000 calc(100% - 48px), transparent); mask-image: linear-gradient(#000 calc(100% - 48px), transparent); }
+  .more { display: block; margin: 4px 0 0 auto; border: 0; background: none; padding: 2px 4px; font-size: 13px; font-weight: 500; color: var(--muted); }
+  .more:hover { color: var(--text); }
+  .who { display: flex; align-items: center; gap: 7px; font-size: 12.5px; color: var(--muted); margin-bottom: 6px; }
+  .who b { font-weight: 600; color: var(--text); }
+
+  /* The agent's prose, with the markdown the agents actually write. */
+  .msg { font-size: 15px; line-height: 1.6; word-break: break-word; }
+  .msg > :first-child, .msg > .who + * { margin-top: 0; } .msg > :last-child { margin-bottom: 0; }
+  .msg p { margin: 0 0 10px; }
+  .msg h3, .msg h4 { margin: 18px 0 6px; line-height: 1.3; letter-spacing: -0.005em; }
+  .msg h3 { font-size: 16px; } .msg h4 { font-size: 15px; }
+  .msg ul, .msg ol { margin: 0 0 10px; padding-left: 22px; }
+  .msg li { margin: 3px 0; } .msg li::marker { color: var(--muted); }
+  .msg a { text-decoration-color: color-mix(in srgb, var(--text) 35%, transparent); text-underline-offset: 3px; }
+  .msg code { font-size: 0.86em; padding: 1px 5px; border-radius: 5px; background: color-mix(in srgb, var(--text) 7%, transparent); }
+  .msg pre { margin: 0 0 10px; padding: 10px 12px; border: 1px solid var(--rule); border-radius: 10px; background: var(--surface); overflow: auto; font: 12.5px/1.55 var(--mono); }
+  .msg pre code { padding: 0; background: none; font-size: inherit; }
+  .msg .tbl { overflow-x: auto; margin: 0 0 10px; }
+  .msg table { border-collapse: collapse; font-size: 13.5px; font-variant-numeric: tabular-nums; }
+  .msg th, .msg td { text-align: left; padding: 5px 14px 5px 0; border-bottom: 1px solid var(--rule); vertical-align: top; }
+  .msg th { font-weight: 600; }
+
+  /* What it did: one line, opened to see each step hanging off a rail. */
+  .work summary { list-style: none; display: inline-flex; align-items: center; gap: 6px; max-width: 100%; font-size: 13px; line-height: 16px; color: var(--muted); cursor: pointer; padding: 6px 0; margin: -6px 0; border-radius: 6px; }
+  .work summary::-webkit-details-marker { display: none; }
+  .work summary b { font-weight: 500; color: var(--text); }
+  .work summary > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .work .chev { width: 12px; height: 12px; opacity: 0.45; transform: rotate(-90deg); transition: transform 0.15s ease, opacity 0.12s; }
+  .work summary:hover .chev, .work[open] .chev { opacity: 1; }
+  .work summary:hover { color: var(--text); }
+  .work[open] .chev { transform: none; }
+  .wt { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; flex: none; }
+  .steps { display: grid; gap: 6px; margin: 10px 0 2px 5px; padding-left: 14px; border-left: 1px solid var(--rule); }
+  .st { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 13px; line-height: 18px; color: var(--muted); }
+  .st b { font-weight: 500; color: var(--text); flex: none; }
+  .st code { font-size: 12px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .st .x { color: var(--bad); flex: none; font-size: 12px; }
+  .st.note { display: block; white-space: pre-wrap; word-break: break-word; }
+  .st.warn { color: var(--warn); }
+  .st time { font: inherit; font-size: 12px; font-variant-numeric: tabular-nums; opacity: 0.8; margin-left: 2px; }
+  .err { display: flex; gap: 8px; align-items: flex-start; color: var(--bad); font-size: 14px; white-space: pre-wrap; word-break: break-word; }
+  .err .ic { margin-top: 4px; }
+  .working { display: flex; align-items: center; gap: 8px; font-size: 13px; line-height: 18px; color: var(--muted); }
+  .shim { background: linear-gradient(90deg, var(--muted) 38%, var(--text) 50%, var(--muted) 62%) 0 0 / 300% 100%; -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent; animation: shim 1.8s linear infinite; }
+  @keyframes shim { from { background-position: 100% 0; } to { background-position: 0 0; } }
+  .next { display: flex; align-items: center; gap: 12px; font-size: 13.5px; color: var(--muted); }
+  .next span { flex: 1; }
+  @media (prefers-reduced-motion: reduce) { .shim { animation: none; -webkit-text-fill-color: currentColor; background: none; } .log > .in, .aside { animation: none !important; } }
+
+  /* The reply box floats over the foot of the conversation; waiting messages tuck in above it. */
+  .reply { position: sticky; bottom: 0; z-index: 2; padding: 22px 0 calc(12px + env(safe-area-inset-bottom)); background: linear-gradient(transparent, var(--bg) 22px); }
+  .reply textarea, .aside textarea { min-height: 24px; max-height: 220px; }
   .reply .grow { flex: 1; }
-  .reply .hint { margin: 8px 4px 0; font-size: 12px; color: var(--muted); }
-  .pend { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
-  .pend span { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; font-size: 13px; color: var(--muted); background: var(--inset); border: 1px dashed var(--rule); border-radius: 999px; padding: 4px 6px 4px 12px; }
-  .pend span b { font-weight: 500; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 340px; }
-  .pend button { border: 0; background: none; color: var(--muted); padding: 0 6px; font-size: 15px; line-height: 1; }
-  .sidechat { border-left: 2px solid var(--rule); padding-left: 12px; }
-  .sidechat .sq { font-weight: 600; margin: 10px 0 4px; white-space: pre-wrap; }
-  .sidechat .sq:first-child { margin-top: 0; }
-  .sidechat .sa { white-space: pre-wrap; word-break: break-word; font-size: 14px; }
+  .hint { margin: 8px 4px 0; font-size: 12px; color: var(--muted); min-height: 18px; }
+  kbd { font: 11px var(--mono); padding: 1px 5px; border-radius: 5px; border: 1px solid var(--rule); background: var(--surface); }
+  @media (hover: none) { .hint { display: none; } }
+  .pend { margin: 0 12px; border: 1px solid var(--rule); border-bottom: 0; border-radius: 12px 12px 0 0; background: var(--inset); padding: 3px 4px 3px 12px; }
+  .pend:empty { display: none; }
+  .qrow { display: flex; align-items: center; gap: 8px; min-height: 30px; font-size: 13px; }
+  .qrow small { color: var(--muted); font-size: 12px; flex: none; width: 46px; }
+  .qrow span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .qrow .ghost { height: 26px; }
+  .jump { position: absolute; left: 50%; top: -16px; translate: -50% 0; width: 32px; height: 28px; padding: 0; display: grid; place-items: center; border: 0; border-radius: 8px; background: var(--surface); color: var(--muted); box-shadow: 0 0 0 1px var(--rule), 0 2px 8px rgb(0 0 0 / 0.1); opacity: 0; pointer-events: none; transition: opacity 0.15s, translate 0.15s; }
+  .jump.show { opacity: 1; pointer-events: auto; top: -20px; }
+  .send.stop { background: var(--text); }
+  .send .sq { display: none; width: 11px; height: 11px; border-radius: 2.5px; background: var(--bg); }
+  .send.stop svg { display: none; } .send.stop .sq { display: block; }
+
+  /* Side chat: its own thread beside the task, answered from a copy of the session. */
+  body[data-aside] .app { grid-template-columns: 288px minmax(0, 1fr) clamp(320px, 30vw, 420px); }
+  .aside { display: flex; flex-direction: column; min-height: 0; border-left: 1px solid var(--rule); background: var(--bg); }
+  .aside[hidden] { display: none; }
+  .aside header { display: flex; align-items: center; gap: 8px; padding: 12px 10px 10px 18px; }
+  .aside header b { font-size: 15px; font-weight: 600; flex: 1; }
+  .aside .sub { margin: 0; padding: 0 18px 12px; font-size: 12.5px; line-height: 18px; color: var(--muted); border-bottom: 1px solid var(--rule); }
+  .thread { flex: 1; overflow: auto; padding: 16px 18px 4px; }
+  .thread > div { padding-bottom: 14px; }
+  .thread .you { max-width: 88%; }
+  .thread .msg { font-size: 14.5px; }
+  .thread .empty { color: var(--muted); font-size: 13.5px; line-height: 1.55; }
+  .thread .empty b { display: block; color: var(--text); font-weight: 600; margin-bottom: 4px; }
+  .aside form { margin: 4px 12px calc(12px + env(safe-area-inset-bottom)); display: flex; align-items: flex-end; gap: 8px; padding: 10px 10px 10px 12px; }
+  .aside form textarea { padding: 4px 2px; }
+  @media (max-width: 1080px) {
+    body[data-aside] .app { grid-template-columns: 288px minmax(0, 1fr); }
+    .aside { position: fixed; inset: 0 0 0 auto; width: min(420px, 100vw); z-index: 10; box-shadow: -1px 0 0 var(--rule), -16px 0 40px rgb(0 0 0 / 0.14); border-left: 0; animation: slide 0.24s cubic-bezier(0.2, 0.8, 0.2, 1); }
+    @keyframes slide { from { transform: translateX(24px); opacity: 0; } }
+  }
+  hr { border: 0; border-top: 1px solid var(--rule); margin: 16px 0; }
   select.hot { border-color: var(--warn); color: var(--warn); }
 
   .head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 20px; }
@@ -175,6 +271,13 @@
     .ask { font-size: 24px; }
     select, button { padding-top: 10px; padding-bottom: 10px; }
     .send { width: 44px; height: 44px; }
+    body[data-pane="task"] .back { display: none; }
+    .thead .backb { display: inline-flex; }
+    .thead { padding-top: calc(10px + env(safe-area-inset-top)); gap: 4px; }
+    .tacts .ghost span { display: none; }
+    .ghost { height: 36px; }
+    .pane > #p-task { padding: 0 16px; }
+    .aside { padding-top: env(safe-area-inset-top); }
   }
 </style>
 </head>
@@ -186,6 +289,19 @@
     </g>
     <circle cx="19.4" cy="12" r="3.6" fill="var(--text)"/>
   </symbol>
+  <symbol id="i-chev" viewBox="0 0 16 16"><path d="M4 6l4 4 4-4"/></symbol>
+  <symbol id="i-term" viewBox="0 0 16 16"><path d="M3 5l3 3-3 3M8.5 11H13"/></symbol>
+  <symbol id="i-edit" viewBox="0 0 16 16"><path d="M3 13l.6-2.8L10.9 3a1.4 1.4 0 0 1 2 2L5.7 12.3z"/></symbol>
+  <symbol id="i-look" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4"/><path d="M10 10l3.5 3.5"/></symbol>
+  <symbol id="i-tool" viewBox="0 0 16 16"><path d="M9 2L4 9h4l-1 5 5-7H8z"/></symbol>
+  <symbol id="i-note" viewBox="0 0 16 16"><circle cx="8" cy="8" r="1.2"/></symbol>
+  <symbol id="i-chat" viewBox="0 0 16 16"><path d="M2.5 4A1.5 1.5 0 0 1 4 2.5h8A1.5 1.5 0 0 1 13.5 4v5.5A1.5 1.5 0 0 1 12 11H7.5l-3 2.5V11H4a1.5 1.5 0 0 1-1.5-1.5z"/></symbol>
+  <symbol id="i-back" viewBox="0 0 16 16"><path d="M10 3L5 8l5 5"/></symbol>
+  <symbol id="i-x" viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></symbol>
+  <symbol id="i-down" viewBox="0 0 16 16"><path d="M8 3v10M3.5 8.5L8 13l4.5-4.5"/></symbol>
+  <symbol id="i-out" viewBox="0 0 16 16"><path d="M6.5 3H3v10h10V9.5M9.5 3H13v3.5M13 3L7.5 8.5"/></symbol>
+  <symbol id="i-retry" viewBox="0 0 16 16"><path d="M13 8a5 5 0 1 1-1.5-3.5M13 2.5v3h-3"/></symbol>
+  <symbol id="i-warn" viewBox="0 0 16 16"><path d="M8 2.5l6 10.5H2zM8 7v2.5M8 11.4v.2"/></symbol>
 </svg>
 <div class="app">
   <aside class="side">
@@ -225,18 +341,18 @@
       <div id="result"></div>
     </section>
     <section id="p-task" hidden>
-      <div id="t-body"></div>
+      <header class="thead" id="thead"></header>
+      <div class="log" id="t-log" aria-live="polite"></div>
       <div class="reply" id="reply" hidden>
+        <button type="button" class="jump" id="jump" aria-label="Jump to the latest" onclick="toEnd(true)"><svg class="ic"><use href="#i-down"/></svg></button>
         <div class="pend" id="pend"></div>
         <form class="composer" id="say">
-          <textarea id="msg" rows="1" placeholder="Message this session…" autocomplete="off" aria-label="Message this session"></textarea>
+          <textarea id="msg" rows="1" placeholder="Follow up…" autocomplete="off" aria-label="Message this session"></textarea>
           <div class="chips">
-            <select id="how" aria-label="How to send it"></select>
             <select id="tmode" aria-label="Permission mode" title="How much it may do without asking"><option value="ask">Ask first</option><option value="auto">Auto mode</option><option value="bypass">Bypass permissions</option><option value="plan">Plan only</option></select>
             <span class="grow"></span>
-            <span id="tbtns"></span>
             <button type="submit" class="send" id="saysend" aria-label="Send message" disabled>
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg><i class="sq"></i>
             </button>
           </div>
         </form>
@@ -245,6 +361,17 @@
     </section>
     <section id="p-quota" hidden></section>
   </main>
+  <aside class="aside" id="aside" hidden aria-label="Side chat">
+    <header><b>Side chat</b><button type="button" class="ghost" aria-label="Close side chat" onclick="toggleSide(false)"><svg class="ic"><use href="#i-x"/></svg></button></header>
+    <p class="sub">Answered from a copy of this session. The task doesn't see it, and nothing gets changed.</p>
+    <div class="thread" id="s-log"></div>
+    <form class="composer" id="sform">
+      <textarea id="smsg" rows="1" placeholder="Ask about this task…" autocomplete="off" aria-label="Ask a side question"></textarea>
+      <button type="submit" class="send" id="ssend" aria-label="Ask" disabled>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+      </button>
+    </form>
+  </aside>
 </div>
 <script>
 const NAMES = { claude: 'Claude', codex: 'Codex', agy: 'Antigravity' };
@@ -396,7 +523,7 @@ function preview() {
   }, 700);
 }
 $('task').addEventListener('input', preview);
-$('task').addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); $('ask').requestSubmit(); } });
+$('task').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && (e.metaKey || e.ctrlKey || matchMedia('(pointer: fine)').matches)) { e.preventDefault(); if (!$('send').disabled) $('ask').requestSubmit(); } });
 for (const id of ['cls', 'mdl', 'tools']) $(id).addEventListener('change', preview);
 $('mode').value = localStorage.sbMode || 'ask';
 $('mode').addEventListener('change', () => { localStorage.sbMode = $('mode').value; preview(); });
@@ -582,86 +709,236 @@ async function readNow(btn) {
   try { await api('/api/refresh', { method: 'POST' }); await load(); } catch (e) { oops(e); } finally { btn.disabled = false; }
 }
 
-// ---- one task, as a transcript ----
-function eventRow(e) {
-  const t = esc(e.text);
-  if (e.kind === 'user') return `<div class="ev you">${t}</div>`;
-  if (['info', 'route', 'status'].includes(e.kind)) return `<div class="ev note"><time>${clock(e.at)}</time>${t}</div>`;
-  if (e.kind === 'error' || e.kind === 'limit') return `<div class="ev bad">${t}</div>`;
-  if (e.kind === 'approval') return `<div class="ev warn">${t}</div>`;
-  if (e.kind === 'review' || e.kind === 'result') return `<div class="ev"><div class="label">${esc(e.kind)}</div>${t}</div>`;
-  return `<div class="ev say" style="--c:${vcolor(openVendor || e.kind)}">${t}</div>`; // the agent's own output, in its vendor's colour
+// ---- one task, as a conversation ----
+const ICON = (n) => `<svg class="ic" aria-hidden="true"><use href="#i-${n}"/></svg>`;
+const MODE_NAME = { ask: 'ask first', auto: 'auto mode', bypass: 'bypass permissions', plan: 'plan only' };
+const dur = (s) => s < 60 ? `${Math.max(0, Math.round(s))}s` : s < 3600 ? `${Math.floor(s / 60)}m ${String(Math.round(s % 60)).padStart(2, '0')}s` : `${Math.floor(s / 3600)}h ${Math.floor(s % 3600 / 60)}m`;
+const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+const FINE = matchMedia('(pointer: fine)');
+
+// The markdown agents write: fenced code, lists, headings, tables, bold, inline code and links. Everything is
+// escaped first, so nothing an agent prints can become markup.
+function inline(s) {
+  return s.split('`').map((p, i) => i % 2 ? `<code>${esc(p)}</code>` : esc(p)
+    .replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>')
+    .replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>')).join('');
 }
-async function loadDetail() {
-  if (!open) return;
-  const id = open, el = $('p-task');
-  let d;
-  try { d = await api(`/api/tasks/${id}?after=${openAfter}`); } catch (e) { if (!e.needToken) setHTML($('t-body'), `<p class="bad">${esc(e.message)}</p>`); return; }
-  if (id !== open) return;
-  const fresh = d.events.filter(e => e.id > openAfter); // two loads can overlap (a click and the poll)
-  if (fresh.length) { openLog.push(...fresh); openAfter = fresh.at(-1).id; }
-  const t = d.task, live = LIVE.includes(t.status), pane = $('pane');
-  openVendor = t.vendor || '';
-  const stick = el._h ? pane.scrollTop + pane.clientHeight >= pane.scrollHeight - 40 : live;
-  const url = t.url && /^https?:/.test(t.url) ? `<a class="quiet" href="${esc(t.url)}" target="_blank" rel="noopener">Open link ↗</a>` : '';
-  const planned = t.mode === 'plan' && t.status === 'answered';
-  const btns = (live ? `<button type="button" class="quiet bad" onclick="act(${t.id},'cancel')">Cancel</button>` : '')
-    + (['held', 'failed', 'cancelled', 'no_changes'].includes(t.status) ? `<button type="button" class="quiet" onclick="act(${t.id},'retry')">Retry</button>` : '')
-    + (planned ? `<button type="button" class="ink" onclick="goAhead(${t.id})">Go ahead</button>` : '');
-  const side = (d.messages || []).filter((m) => m.kind === 'side');
-  const meta = [t.repo ? esc(t.repo) : (t.repoMode === "none" ? "no repo" : ""), pretty(t.taskClass), t.host && esc(t.host), t.vendorPin && `picked ${name(t.vendorPin)}`, t.branch && esc(t.branch),
-    t.mode !== 'ask' && MODE_NAME[t.mode], (t.tools || []).length && `uses ${esc(t.tools.map((c) => c.replace(/^Google /, '')).join(', '))}`].filter(Boolean).join(' · ');
-  setHTML($('t-body'), `<div class="state">${taskLamp(t)}<b>${STATUS[t.status] || esc(t.status)}</b><code>#${t.id}</code></div>
-    <h1>${esc(t.prompt.split('\n')[0])}</h1>
-    ${t.vendor ? `<div class="patch">${jack({ vendor: t.vendor, model: t.model || '' })}</div>` : ''}
-    <div class="meta">${meta}</div>
-    ${t.prompt.includes('\n') ? `<div class="prompt">${esc(t.prompt)}</div>` : ''}
-    <hr>
-    ${openLog.map(eventRow).join('') || `<p class="dim">${t.status === 'queued' ? 'Waiting for a free worker.' : 'Nothing logged yet.'}</p>`}
-    ${((lastTasks || {}).approvals || []).filter((a) => a.task_id === t.id).map(approvalCard).join('')}
-    ${t.result ? `<div class="card"><div class="label">${planned ? 'Plan' : 'Result'}</div><div style="white-space:pre-wrap">${esc(t.result)}</div></div>` : ''}
-    ${side.length ? `<div class="card"><div class="label">Side chat · the task doesn't see this</div><div class="sidechat">${side.map((m) =>
-      `<div class="sq">${esc(m.text)}</div><div class="sa${m.answer == null ? ' dim' : ''}">${m.answer == null ? `${lamp('var(--faint)', true)} answering…` : esc(m.answer)}</div>`).join('')}</div></div>` : ''}`);
-  el._h = 1;
-  drawReply(t, d.messages || [], live, url + btns);
-  if (stick) pane.scrollTop = pane.scrollHeight;
+function prose(src) {
+  const out = [], lines = src.split('\n');
+  let para = [], list = null, table = null;
+  const end = () => {
+    if (para.length) { out.push(`<p>${para.map(inline).join('<br>')}</p>`); para = []; }
+    if (list) { out.push(`<${list.tag}>${list.items.map((i) => `<li>${inline(i)}</li>`).join('')}</${list.tag}>`); list = null; }
+    if (table) {
+      const rows = table.filter((r) => !/^[\s|:-]+$/.test(r)).map((r) => r.trim().replace(/^\||\|$/g, '').split('|').map((c) => inline(c.trim())));
+      out.push(`<div class="tbl"><table>${rows.map((r, i) => `<tr>${r.map((c) => i ? `<td>${c}</td>` : `<th>${c}</th>`).join('')}</tr>`).join('')}</table></div>`);
+      table = null;
+    }
+  };
+  for (const line of lines) {
+    let m;
+    if (!line.trim()) end();
+    else if ((m = line.match(/^(#{1,6})\s+(.*)$/))) { end(); out.push(`<h${m[1].length < 3 ? 3 : 4}>${inline(m[2])}</h${m[1].length < 3 ? 3 : 4}>`); }
+    else if ((m = line.match(/^\s*(?:[-*•]|(\d+)[.)])\s+(.*)$/))) {
+      const tag = m[1] ? 'ol' : 'ul';
+      if (!list || list.tag !== tag) { end(); list = { tag, items: [] }; }
+      list.items.push(m[2]);
+    }
+    else if (/^\s*\|.*\|\s*$/.test(line)) { if (!table) { end(); table = []; } table.push(line); }
+    else if (list && /^\s{2,}\S/.test(line)) list.items[list.items.length - 1] += ' ' + line.trim();
+    else { if (list || table) end(); para.push(line); }
+  }
+  end();
+  return out.join('');
+}
+function md(src) {
+  return String(src).split('```').map((p, i) => {
+    if (!(i % 2)) return prose(p);
+    const nl = p.indexOf('\n');
+    return `<pre><code>${esc((nl >= 0 && !/\s/.test(p.slice(0, nl).trim()) ? p.slice(nl + 1) : p).replace(/\n$/, ''))}</code></pre>`;
+  }).join('');
 }
 
-// ---- messaging a session: follow-ups, mid-run messages, side chat, mode ----
-const MODE_NAME = { ask: 'ask first', auto: 'auto mode', bypass: 'bypass permissions', plan: 'plan only' };
-const HOW = {
-  queue: 'Queued: it gets this when its current turn ends.',
-  now: 'Sent now: it steers the agent as it works (Claude and Antigravity stop and pick it up).',
-  go: 'Continues this session: same context, a new run.',
-  side: 'Side chat: answered from a copy of the session. The task doesn\'t see it and nothing changes.',
-};
-let replyFor = null;
-function drawReply(t, messages, live, btns) {
-  $('reply').hidden = false;
-  const how = $('how'), kind = live ? 'live' : 'idle';
-  if (how.dataset.k !== kind) {
-    const keepSide = how.value === 'side';
-    how.dataset.k = kind;
-    how.replaceChildren(...(live ? [new Option('Queue', 'queue'), new Option('Send now', 'now')] : [new Option('Continue', 'queue')]), new Option('Side chat', 'side'));
-    if (keepSide) how.value = 'side';
+// One thing the agent did, on one line: "$ npm test", "Edit src/a.ts", "Gmail · search_threads in:inbox".
+function step(e) {
+  const s = e.text;
+  if (e.kind === 'approval') return { type: 'ask', html: `<div class="st warn">${ICON('warn')}<span>${esc(s)}</span></div>` };
+  if (e.kind === 'status') return { type: 'note', html: `<div class="st note">${esc(STATUS[s] || s)} <time>${clock(e.at)}</time></div>` };
+  if (e.kind !== 'tool' && e.kind !== 'step') return { type: 'note', html: `<div class="st note">${esc(s)}</div>` };
+  let icon = 'tool', type = 'tool', who = '', arg = s, bad = '', m;
+  if ((m = s.match(/^\$ ([\s\S]*?)(?: → exit (\S+))?$/))) { icon = 'term'; type = 'cmd'; arg = m[1]; if (m[2] && m[2] !== '0') bad = `exit ${m[2]}`; }
+  else if (s.startsWith('edit ')) { icon = 'edit'; type = 'edit'; who = 'Edit'; arg = s.slice(5); }
+  else if (e.kind === 'tool') {
+    const sp = s.indexOf(' ');
+    who = sp < 0 ? s : s.slice(0, sp);
+    arg = sp < 0 ? '' : s.slice(sp + 1);
+    const key = arg.match(/"(?:command|file_path|path|pattern|query|url|description|prompt)":"((?:[^"\\]|\\.)*)/);
+    if (key) arg = key[1].replace(/\\n/g, ' ').replace(/\\(.)/g, '$1');
+    const mcp = who.match(/^mcp__(?:claude_ai_)?(.+?)__(.+)$/);
+    if (who === 'Bash') { icon = 'term'; type = 'cmd'; who = ''; }
+    else if (/^(Edit|Write|MultiEdit|NotebookEdit)$/.test(who)) { icon = 'edit'; type = 'edit'; }
+    else if (/^(Read|Grep|Glob|LS|ToolSearch|WebFetch|WebSearch)$/.test(who) || (mcp && /^(search|get|list|read|query|find)/.test(mcp[2]))) { icon = 'look'; type = 'look'; }
+    if (mcp) who = `${mcp[1].replace(/_/g, ' ')} · ${mcp[2].replace(/_/g, ' ')}`;
+  } else { icon = 'note'; }
+  return { type, html: `<div class="st" title="${esc(s.slice(0, 600))}">${ICON(icon)}${who ? `<b>${esc(who)}</b>` : ''}<code>${esc(arg.split('\n')[0].slice(0, 240))}</code>${bad ? `<span class="x">${bad}</span>` : ''}</div>` };
+}
+// A run of steps and housekeeping between two messages, as one line that opens.
+function work(rows) {
+  const k = 'w' + rows[0].id, steps = rows.map(step), n = (t) => steps.filter((s) => s.type === t).length;
+  if (rows.length === 1) return { k, cls: 'one', html: steps[0].html };
+  const did = [n('cmd') && plural(n('cmd'), 'command'), n('edit') && plural(n('edit'), 'edit'), n('look') && plural(n('look'), 'lookup'), n('tool') && plural(n('tool'), 'step')].filter(Boolean);
+  const route = rows.findLast((e) => e.kind === 'route'), picked = route && route.text.match(/^(\S+): ([\w-]+)\/|^handoff to ([\w-]+)\//);
+  const label = did.length ? `${n('cmd') ? 'Ran' : n('edit') ? 'Made' : n('look') ? 'Did' : 'Took'} <b>${did.join(' · ')}</b>`
+    : picked ? (picked[3] ? `Handed off to <b>${name(picked[3])}</b>` : `Picked up by <b>${name(picked[2])}</b> on ${esc(picked[1])}`)
+    : esc(((e) => e.kind === 'status' ? STATUS[e.text] || e.text : e.text.split('\n')[0].replace(/^./, (c) => c.toUpperCase()))(rows.findLast((e) => e.kind === 'status') || rows.at(-1)));
+  const took = did.length ? rows.at(-1).at - rows[0].at : 0;
+  return { k, cls: '', html: `<details class="work" data-w="${k}"${openWork.has(k) ? ' open' : ''}><summary><span>${label}</span>${took >= 2 ? `<span class="wt">${dur(took)}</span>` : ''}${ICON('chev').replace('"ic"', '"ic chev"')}</summary><div class="steps">${steps.map((s) => s.html).join('')}</div></details>` };
+}
+const NOW_DOING = { queued: 'Waiting for a free Mac', running: 'Working', testing: 'Running the tests', reviewing: 'Getting a second opinion', merging: 'Merging', deploying: 'Deploying' };
+function bubble(k, text) {
+  const long = text.length > 900 || text.split('\n').length > 9, shut = long && !unclipped.has(k);
+  return { k, cls: 'turn', html: `<div class="you${shut ? ' clip' : ''}">${esc(text)}</div>${long ? `<button type="button" class="more" onclick="unclip('${k}')">${shut ? 'Show more' : 'Show less'}</button>` : ''}` };
+}
+function blocks(t, live, approvals) {
+  const out = [bubble('p', t.prompt)];
+  let grp = null, last = 'you', said = '';
+  const flush = () => { if (grp) { out.push(work(grp)); grp = null; } };
+  const who = () => last === 'msg' || !openVendor ? '' : `<div class="who">${lamp(vcolor(openVendor))}<b>${name(openVendor)}</b></div>`;
+  for (const e of openLog) {
+    if (['info', 'route', 'status', 'tool', 'step', 'approval'].includes(e.kind)) {
+      // What the agent did and switchboard's own housekeeping fold separately, so a note is never buried under steps.
+      const did = e.kind === 'tool' || e.kind === 'step' || e.kind === 'approval';
+      if (grp && grp.did !== did) flush();
+      (grp ||= Object.assign([], { did })).push(e);
+      continue;
+    }
+    if (e.kind === 'result' && e.text.trim() === said) continue; // the turn's answer, already shown as its last message
+    flush();
+    if (e.kind === 'user') { out.push(bubble('e' + e.id, e.text)); last = 'you'; }
+    else if (e.kind === 'error' || e.kind === 'limit') { out.push({ k: 'e' + e.id, cls: 'err', html: `${ICON('warn')}<span>${esc(e.text)}</span>` }); last = 'err'; }
+    else if (e.kind === 'review') { out.push({ k: 'e' + e.id, cls: '', html: `<div class="card"><div class="label">Second opinion</div><div class="msg">${md(e.text)}</div></div>` }); last = 'card'; }
+    else { out.push({ k: 'e' + e.id, cls: 'msg', html: who() + md(e.text) }); last = 'msg'; said = e.text.trim(); }
   }
-  if (replyFor !== t.id) { replyFor = t.id; $('msg').value = ''; how.selectedIndex = 0; sayReady(); }
+  flush();
+  for (const a of approvals) out.push({ k: 'a' + a.id, cls: '', html: approvalCard(a) });
+  const planned = t.mode === 'plan' && t.status === 'answered';
+  if (t.result && t.result.trim().slice(0, 4000) !== said.slice(0, 4000)) out.push({ k: 'result', cls: '', html: `<div class="card"><div class="label">${planned ? 'Plan' : 'Result'}</div><div class="msg">${md(t.result)}</div></div>` });
+  if (planned) out.push({ k: 'next', cls: 'next', html: `<span>That's the plan. Nothing has been changed yet.</span><button type="button" class="ink" onclick="goAhead(${t.id})">Go ahead</button>` });
+  if (live) {
+    const since = openLog.findLast((e) => e.kind === 'status' || e.kind === 'user')?.at ?? t.createdAt;
+    out.push({ k: 'live', cls: 'working', html: approvals.length ? `${lamp('var(--warn)', true)}<span>Waiting for your OK</span>`
+      : `<span class="shim">${NOW_DOING[t.status] || 'Working'}</span><span class="wt" data-since="${since}"></span>` });
+  }
+  return out;
+}
+// Keyed redraw: only blocks that changed are touched, so selections, open steps and scroll survive the polling.
+function drawLog(list) {
+  const log = $('t-log'), have = new Map([...log.children].map((n) => [n.dataset.k, n]));
+  let at = log.firstChild;
+  for (const b of list) {
+    let n = have.get(b.k);
+    if (n) have.delete(b.k);
+    else { n = document.createElement('div'); n.dataset.k = b.k; if (logReady) n.classList.add('in'); }
+    if (n._h !== b.html) { n.innerHTML = b.html; n._h = b.html; }
+    for (const c of ['turn', 'msg', 'err', 'next', 'working', 'one']) n.classList.toggle(c, b.cls === c);
+    if (n !== at) log.insertBefore(n, at); else at = at.nextSibling;
+  }
+  for (const n of have.values()) n.remove();
+}
+function drawHead(t, messages) {
+  const title = t.prompt.split('\n')[0], side = messages.filter((m) => m.kind === 'side');
+  const bits = [t.repo ? esc(t.repo) : (t.repoMode === 'none' ? 'no repo' : ''), t.host && esc(t.host), t.branch && esc(t.branch), t.mode !== 'ask' && MODE_NAME[t.mode],
+    (t.tools || []).length && `uses ${esc(t.tools.map((c) => c.replace(/^Google /, '')).join(', '))}`, `#${t.id}`].filter(Boolean);
+  setHTML($('thead'), `<a class="ghost backb" href="#" aria-label="Back to tasks">${ICON('back')}</a><div class="tt"><h1 title="${esc(title)}">${esc(title)}</h1>
+    <div class="tsub">${taskLamp(t)}<b>${STATUS[t.status] || esc(t.status)}</b>${t.vendor ? `<span class="sep">·</span><span>${name(t.vendor)} <code>${esc(t.model || '')}</code></span>` : ''}${bits.map((b) => `<span class="sep">·</span><span>${b}</span>`).join('')}</div></div>
+    <div class="tacts">${t.url && /^https?:/.test(t.url) ? `<a class="ghost" href="${esc(t.url)}" target="_blank" rel="noopener">${ICON('out')}<span>Open</span></a>` : ''}
+    ${['held', 'failed', 'cancelled', 'no_changes'].includes(t.status) ? `<button type="button" class="ghost" onclick="act(${t.id},'retry')">${ICON('retry')}<span>Retry</span></button>` : ''}
+    <button type="button" class="ghost${sideOpen ? ' on' : ''}" aria-pressed="${sideOpen}" onclick="toggleSide()" title="Ask about this task without interrupting it">${ICON('chat')}<span>Side chat</span>${side.length ? `<i>${side.length}</i>` : ''}</button></div>`);
+}
+
+let openWork = new Set(), unclipped = new Set(), logReady = false, openLive = false, lastMessages = [], detailBusy = false, sideOpen = false;
+async function loadDetail() {
+  if (!open || detailBusy) return;
+  const id = open;
+  detailBusy = true;
+  try { await drawDetail(id); } finally { detailBusy = false; }
+  if (open && open !== id) loadDetail();
+}
+async function drawDetail(id) {
+  let d;
+  try { d = await api(`/api/tasks/${id}?after=${openAfter}`); } catch (e) { if (!e.needToken) setHTML($('thead'), `<p class="bad">${esc(e.message)}</p>`); return; }
+  if (id !== open) return;
+  const fresh = d.events.filter((e) => e.id > openAfter);
+  if (fresh.length) { openLog.push(...fresh); openAfter = fresh.at(-1).id; }
+  const t = d.task, live = LIVE.includes(t.status), pane = $('pane');
+  openVendor = t.vendor || ''; openLive = live; lastMessages = d.messages || [];
+  const stick = !logReady || pane.scrollTop + pane.clientHeight >= pane.scrollHeight - 80;
+  drawHead(t, lastMessages);
+  drawLog(blocks(t, live, ((lastTasks || {}).approvals || []).filter((a) => a.task_id === t.id)));
+  drawReply(t, lastMessages, live);
+  drawSide(lastMessages);
+  tick();
+  if (stick) pane.scrollTop = pane.scrollHeight;
+  logReady = true;
+  onScroll();
+}
+function tick() { const now = Date.now() / 1000; for (const n of document.querySelectorAll('[data-since]')) n.textContent = dur(now - Number(n.dataset.since)); }
+setInterval(tick, 1000);
+function unclip(k) { unclipped.has(k) ? unclipped.delete(k) : unclipped.add(k); loadDetail(); }
+$('t-log').addEventListener('toggle', (e) => { const k = e.target.dataset?.w; if (k) e.target.open ? openWork.add(k) : openWork.delete(k); }, true);
+function toEnd(smooth) { $('pane').scrollTo({ top: $('pane').scrollHeight, behavior: smooth ? 'smooth' : 'auto' }); }
+function onScroll() { const p = $('pane'); $('jump').classList.toggle('show', !!open && p.scrollHeight - p.scrollTop - p.clientHeight > 240); }
+$('pane').addEventListener('scroll', onScroll, { passive: true });
+
+// ---- messaging a session: follow-ups, mid-run messages, the permission mode ----
+let replyFor = null;
+function grow(m) { m.style.height = 'auto'; m.style.height = Math.min(220, m.scrollHeight) + 'px'; }
+// Return sends on a keyboard; on a phone it's a new line and the button sends.
+function onEnter(el, send) {
+  el.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
+    if (!FINE.matches && !(e.metaKey || e.ctrlKey)) return;
+    e.preventDefault();
+    send(e.metaKey || e.ctrlKey);
+  });
+}
+function drawReply(t, messages, live) {
+  $('reply').hidden = false;
+  if (replyFor !== t.id) { replyFor = t.id; $('msg').value = ''; grow($('msg')); }
   if (document.activeElement !== $('tmode')) $('tmode').value = t.mode;
   $('tmode').classList.toggle('hot', $('tmode').value === 'bypass');
-  setHTML($('tbtns'), btns);
   const waiting = messages.filter((m) => m.kind !== 'side' && m.state === 'pending');
-  setHTML($('pend'), waiting.map((m) => `<span>${m.kind === 'now' ? 'next' : 'queued'}<b>${esc(m.text)}</b><button type="button" aria-label="Remove this message" onclick="unqueue(${t.id},${m.id})">×</button></span>`).join(''));
-  sayHint(live);
+  setHTML($('pend'), waiting.map((m) => `<div class="qrow"><small>${m.kind === 'now' ? 'Next' : 'Queued'}</small><span title="${esc(m.text)}">${esc(m.text)}</span>
+    ${live && m.kind !== 'now' ? `<button type="button" class="ghost" onclick="sendNow(${t.id},${m.id})">Send now</button>` : ''}
+    <button type="button" class="ghost" aria-label="Remove this message" onclick="unqueue(${t.id},${m.id})">${ICON('x')}</button></div>`).join(''));
+  $('msg').placeholder = live ? 'Message it while it works…' : t.mode === 'plan' && t.status === 'answered' ? 'Ask for changes to the plan…' : 'Follow up…';
+  setHTML($('sayhint'), live ? '<kbd>↩</kbd> queues it for the next turn · <kbd>⌘↩</kbd> sends it now' : '');
+  sayReady();
 }
-function sayHint(live) {
-  const v = $('how').value;
-  $('sayhint').textContent = v === 'side' ? HOW.side : v === 'now' ? HOW.now : ($('how').dataset.k === 'live' ? HOW.queue : HOW.go);
-  $('msg').placeholder = v === 'side' ? 'Ask about this task…' : $('how').dataset.k === 'live' ? 'Message it while it works…' : 'Follow up…';
+// While it works and the box is empty, the button stops the task; a message later picks the session back up.
+function sayReady() {
+  const empty = !$('msg').value.trim(), b = $('saysend'), stop = openLive && empty;
+  b.classList.toggle('stop', stop);
+  b.disabled = empty && !stop;
+  b.setAttribute('aria-label', stop ? 'Stop the task' : 'Send message');
+  grow($('msg'));
 }
-function sayReady() { $('saysend').disabled = !$('msg').value.trim(); const m = $('msg'); m.style.height = 'auto'; m.style.height = Math.min(220, m.scrollHeight) + 'px'; }
 $('msg').addEventListener('input', sayReady);
-$('msg').addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); $('say').requestSubmit(); } });
-$('how').addEventListener('change', () => sayHint());
+async function say(now) {
+  const text = $('msg').value.trim();
+  if (!open) return;
+  if (!text) { if (openLive) { try { await api(`/api/tasks/${open}/cancel`, { method: 'POST' }); } catch (e) { oops(e); } loadTasks(); } return; }
+  $('saysend').disabled = true;
+  try {
+    await api(`/api/tasks/${open}/message`, { method: 'POST', body: JSON.stringify({ text, how: now && openLive ? 'now' : 'queue' }) });
+    $('msg').value = '';
+    await loadTasks();
+    toEnd();
+  } catch (err) { oops(err); }
+  sayReady();
+}
+onEnter($('msg'), say);
+$('say').onsubmit = (e) => { e.preventDefault(); say(false); };
 $('tmode').addEventListener('change', async () => {
   if (!open) return;
   $('tmode').classList.toggle('hot', $('tmode').value === 'bypass');
@@ -669,21 +946,18 @@ $('tmode').addEventListener('change', async () => {
   $('tmode').blur();
   loadTasks();
 });
-$('say').onsubmit = async (e) => {
-  e.preventDefault();
-  const text = $('msg').value.trim();
-  if (!text || !open) return;
-  $('saysend').disabled = true;
-  try {
-    await api(`/api/tasks/${open}/message`, { method: 'POST', body: JSON.stringify({ text, how: $('how').value }) });
-    $('msg').value = '';
-    sayReady();
-    await loadTasks();
-    $('pane').scrollTop = $('pane').scrollHeight;
-  } catch (err) { oops(err); sayReady(); }
-};
 async function unqueue(id, message) {
   try { await api(`/api/tasks/${id}/unqueue`, { method: 'POST', body: JSON.stringify({ message }) }); } catch (e) { oops(e); }
+  loadTasks();
+}
+// A queued message, sent straight in instead: it steers the agent as it works.
+async function sendNow(id, message) {
+  const m = lastMessages.find((x) => x.id === message);
+  if (!m) return;
+  try {
+    await api(`/api/tasks/${id}/unqueue`, { method: 'POST', body: JSON.stringify({ message }) });
+    await api(`/api/tasks/${id}/message`, { method: 'POST', body: JSON.stringify({ text: m.text, how: 'now' }) });
+  } catch (e) { oops(e); }
   loadTasks();
 }
 // A plan the user accepts: the same session carries it out, asking first as usual.
@@ -691,6 +965,39 @@ async function goAhead(id) {
   try { await api(`/api/tasks/${id}/message`, { method: 'POST', body: JSON.stringify({ text: 'Go ahead with the plan.', mode: 'ask' }) }); } catch (e) { oops(e); }
   loadTasks();
 }
+
+// ---- side chat: a thread of its own beside the task ----
+function toggleSide(on = !sideOpen) {
+  sideOpen = on && !!open;
+  $('aside').hidden = !sideOpen;
+  if (sideOpen) document.body.dataset.aside = '1'; else delete document.body.dataset.aside;
+  if (sideOpen) { drawSide(lastMessages); if (FINE.matches) $('smsg').focus(); }
+  loadDetail();
+}
+function drawSide(messages) {
+  if (!sideOpen) return;
+  const log = $('s-log'), side = messages.filter((m) => m.kind === 'side'), stick = log.scrollTop + log.clientHeight >= log.scrollHeight - 60;
+  setHTML(log, side.length ? side.map((m) => `<div><div class="you">${esc(m.text)}</div></div><div>${m.answer == null
+    ? `<div class="working"><span class="shim">${m.state === 'dropped' ? 'No answer' : 'Thinking'}</span><span class="wt" data-since="${m.at}"></span></div>`
+    : `<div class="msg">${md(m.answer)}</div>`}</div>`).join('')
+    : `<div class="empty"><b>Ask without interrupting</b>What it's doing, why it chose something, what a file is for. A copy of the session answers, with everything the task knows so far, and the task carries on.</div>`);
+  if (stick) log.scrollTop = log.scrollHeight;
+}
+$('smsg').addEventListener('input', () => { $('ssend').disabled = !$('smsg').value.trim(); grow($('smsg')); });
+async function ask() {
+  const text = $('smsg').value.trim();
+  if (!text || !open) return;
+  $('ssend').disabled = true;
+  try {
+    await api(`/api/tasks/${open}/message`, { method: 'POST', body: JSON.stringify({ text, how: 'side' }) });
+    $('smsg').value = ''; grow($('smsg'));
+    await loadDetail();
+    $('s-log').scrollTop = $('s-log').scrollHeight;
+  } catch (e) { oops(e); $('ssend').disabled = false; }
+}
+onEnter($('smsg'), ask);
+$('sform').onsubmit = (e) => { e.preventDefault(); ask(); };
+$('aside').addEventListener('keydown', (e) => { if (e.key === 'Escape') toggleSide(false); });
 async function decide(id, decision) {
   try { await api(`/api/approvals/${id}/decide`, { method: 'POST', body: JSON.stringify({ decision }) }); } catch (e) { oops(e); }
   loadTasks();
@@ -725,7 +1032,11 @@ function route() {
   const h = location.hash.slice(1), m = h.match(/^task\/(\d+)$/);
   const pane = m ? 'task' : h === 'quota' ? 'quota' : h === 'new' ? 'new' : '';
   const id = m ? Number(m[1]) : null;
-  if (id !== open) { open = id; openAfter = 0; openLog = []; setHTML($('t-body'), ''); $('p-task')._h = 0; $('reply').hidden = true; }
+  if (id !== open) {
+    open = id; openAfter = 0; openLog = []; openLive = false; logReady = false; lastMessages = []; openWork = new Set(); unclipped = new Set();
+    $('t-log').replaceChildren(); setHTML($('thead'), ''); $('reply').hidden = true;
+    if (sideOpen) toggleSide(false);
+  }
   document.body.dataset.pane = pane;
   for (const p of ['new', 'task', 'quota']) $('p-' + p).hidden = p !== (pane || 'new');
   $('newrow').classList.toggle('on', pane === 'new' || pane === '');
@@ -741,6 +1052,8 @@ load();
 loadTasks();
 setInterval(load, 60000);
 setInterval(() => { if (!document.hidden) loadTasks(); }, 4000);
+// A running task is followed more closely than the list.
+setInterval(() => { if (!document.hidden && open && openLive) loadDetail(); }, 1500);
 </script>
 </body>
 </html>
