@@ -14,6 +14,7 @@ import * as G from './git.ts';
 import { REVIEW_SCHEMA, reviewPrompt, cleanReview, fixPrompt, type Review } from './review.ts';
 import type { Task } from './tasks.ts';
 import { repoRule } from './repos.ts';
+import { resolveModel } from './models.ts';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const HOME = homedir();
@@ -93,14 +94,43 @@ function freeMemPct(): number {
 
 const CODEX_BIN = process.env.SB_CODEX_BIN ?? (onPath('codex') || !existsSync(BUNDLED_CODEX) ? 'codex' : BUNDLED_CODEX);
 
-let caps = { vendors: [] as string[], repos: [] as string[], xcode: false, at: 0 };
+let caps = { vendors: [] as string[], repos: [] as string[], xcode: false, at: 0, models: {} as Record<string, string[]> };
 async function refreshCaps() {
-  caps = { vendors: await vendorsAvailable(), repos: listRepos(), xcode: existsSync('/Applications/Xcode.app'), at: now() };
+  const vendors = await vendorsAvailable();
+  caps = { vendors, repos: listRepos(), xcode: existsSync('/Applications/Xcode.app'), at: now(), models: await offeredModels(vendors) };
+}
+
+// The model ids each signed-in CLI offers (Claude's aliases aren't listable). A failed lookup keeps the last list.
+async function offeredModels(vendors: string[]): Promise<Record<string, string[]>> {
+  const out: Record<string, string[]> = { ...caps.models };
+  if (vendors.includes('agy')) {
+    const r = await run('agy', ['models'], 60000);
+    const ids = r.code === 0 ? [...r.out.matchAll(/^([\w.-]+)\t/gm)].map((m) => m[1]) : [];
+    if (ids.length) out.agy = ids;
+  }
+  if (vendors.includes('codex')) {
+    try {
+      await codexClient.ensure();
+      const res = await codexClient.request('model/list', {}, 30000);
+      const ids = (res?.data ?? []).map((m: any) => m.id ?? m.model).filter(Boolean);
+      if (ids.length) out.codex = ids;
+    } catch {}
+  }
+  return out;
 }
 
 // --- drivers -----------------------------------------------------------------
 const codexClient = new CodexClient((snaps) => { api('POST', '/api/quota/snapshots', { snaps }).catch(() => {}); }, CODEX_BIN);
-const DRIVERS: Record<string, Driver> = { claude: claudeDriver(), codex: codexDriver(codexClient), agy: agyDriver() };
+// Every run goes through resolveModel, so a configured name the CLI no longer offers runs as its nearest real id.
+const withModels = (vendor: string, d: Driver): Driver => ({
+  ...d,
+  run: (o) => {
+    const m = resolveModel(o.model, caps.models[vendor] ?? []);
+    if (m && m !== o.model) o.onEvent?.('info', `${vendor} has no model "${o.model}"; using ${m}`);
+    return d.run(m ? { ...o, model: m } : o);
+  },
+});
+const DRIVERS: Record<string, Driver> = { claude: claudeDriver(), codex: withModels('codex', codexDriver(codexClient)), agy: withModels('agy', agyDriver()) };
 
 // --- task execution --------------------------------------------------------
 const running = new Map<number, Promise<void>>();
@@ -429,7 +459,7 @@ async function tick() {
   const mem = freeMemPct();
   const room = running.size < lim.max_running && load < lim.max_load_per_core && mem >= lim.min_free_mem_pct;
   const res = await api('POST', '/api/worker/heartbeat', {
-    host: HOST, vendors: caps.vendors, repos: caps.repos, xcode: caps.xcode, running: [...running.keys()],
+    host: HOST, vendors: caps.vendors, repos: caps.repos, xcode: caps.xcode, running: [...running.keys()], models: caps.models,
     load: Number(load.toFixed(2)), freeMemPct: mem, room, maxRunning: lim.max_running, head: gitHead().slice(0, 7),
     apiKey: !!process.env.ANTHROPIC_API_KEY,
   });

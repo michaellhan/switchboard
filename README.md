@@ -50,4 +50,8 @@ allow API overflow here). Log: `~/Library/Logs/switchboard-worker.log`. It only 
 node --disable-warning=ExperimentalWarning ~/projects/ai/switchboard/src/brain/cli.ts search wrangler deploy
 ```
 
-Drop a ChatGPT export zip into `~/Downloads`; the next index run picks it up. Undo with `install-brain --uninstall`.
+Drop a ChatGPT export zip (or the folder Safari unzips it into) into `~/Downloads`; the next index run picks it up. Undo with `install-brain --uninstall`.
+
+Both Macs hold the same memory: after each index run the hub (`config/brain.json`, the MacBook) swaps new docs with the mini over ssh, so agents on either Mac can search chats from both. Results from the other Mac show as `claude@mini`. `bin/brain stats` shows the counts per Mac.
+
+Model names in `config/routing.json` are checked against what each worker's Codex and Antigravity CLIs offer: a name they don't offer shows a warning on the dashboard, and a run uses the nearest real id instead of failing.

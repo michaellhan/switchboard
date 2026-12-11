@@ -12,8 +12,8 @@
       "deep": "gpt-6.2-astra"
     },
     "agy": {
-      "fast": "hydrogen",
-      "default": "neon"
+      "fast": "gemini-4-hydrogen-medium",
+      "default": "gemini-4-neon-high"
     }
   },
   "windows": {

@@ -95,3 +95,17 @@ test('agy args: sandboxed auto mode, plan mode for review', () => {
   const r = agyArgs({ ...base, model: 'neon', readOnly: true, sessionId: 'c1' });
   assert.ok(!r.includes('--sandbox') && r[r.indexOf('--mode') + 1] === 'plan' && r.includes('c1'));
 });
+
+test('models: exact names pass, short names find the nearest offered id, unknown names are flagged', async () => {
+  const { resolveModel, modelWarnings } = await import('../src/models.ts');
+  const agy = ['gemini-4-neon-high', 'gemini-4-neon-medium', 'gemini-4-hydrogen-high', 'gemini-4-hydrogen-medium', 'claude-opus-5-5-high'];
+  assert.equal(resolveModel('gemini-4-neon-high', agy), 'gemini-4-neon-high');
+  assert.equal(resolveModel('hydrogen', agy), 'gemini-4-hydrogen-medium');
+  assert.equal(resolveModel('neon-high', agy), 'gemini-4-neon-high');
+  assert.equal(resolveModel('argon', agy), null);
+  assert.equal(resolveModel('opus', []), 'opus'); // no list (Claude): unchanged
+  assert.deepEqual(modelWarnings({ agy: { fast: 'hydrogen', x: 'argon' }, claude: { fast: 'sonnet' } }, { agy }), [
+    'agy.fast: "hydrogen" runs as gemini-4-hydrogen-medium',
+    'agy.x: "argon" isn\'t offered (gemini-4-neon-high, gemini-4-neon-medium, gemini-4-hydrogen-high, gemini-4-hydrogen-medium, claude-opus-5-5-high…)',
+  ]);
+});

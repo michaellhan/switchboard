@@ -14,6 +14,7 @@ import { readAgyUsage } from './readers/agy.ts';
 import { Tasks, ACTIVE, type Task } from './tasks.ts';
 import { classify } from './router.ts';
 import { repoRule } from './repos.ts';
+import { modelWarnings } from './models.ts';
 import type { Snapshot } from './pace.ts';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -48,7 +49,7 @@ function state() {
   const left = Math.max(0, (cfg.overflow?.monthly_cap_usd ?? 0) - spent);
   const classes = Object.keys(cfg.routes);
   const routes = Object.fromEntries(classes.map((c) => [c, route({ cls: c }, v, cfg, left)]));
-  return { now: now(), vendors: v, snapshots: store.latest(), routes, overflow: { spent, left, enabled: !!cfg.overflow?.enabled }, readers: status, models: cfg.models };
+  return { now: now(), vendors: v, snapshots: store.latest(), routes, overflow: { spent, left, enabled: !!cfg.overflow?.enabled }, readers: status, models: cfg.models, modelWarnings: modelProblems() };
 }
 
 // --- readers -------------------------------------------------------------
@@ -108,6 +109,19 @@ function workerFresh(host: string) {
   return w && now() - w.seenAt < 120 ? w : null;
 }
 
+function cleanModels(m: any): Record<string, string[]> {
+  const out: Record<string, string[]> = {};
+  for (const [k, v] of Object.entries(m ?? {})) if (/^\w+$/.test(k) && Array.isArray(v)) out[k] = v.filter((x) => typeof x === 'string').slice(0, 200).map((x) => x.slice(0, 80));
+  return out;
+}
+
+// Configured models that a recently seen worker's CLI doesn't offer.
+function modelProblems(): string[] {
+  const offered: Record<string, string[]> = {};
+  for (const w of tasks.workers()) if (now() - w.seenAt < 3600) for (const [k, v] of Object.entries<string[]>(w.models ?? {})) offered[k] = [...new Set([...(offered[k] ?? []), ...v])];
+  return modelWarnings(loadCfg().models, offered);
+}
+
 function heartbeat(b: any) {
   const host = String(b.host ?? '').slice(0, 64);
   if (!/^[\w.-]+$/.test(host)) throw new Error('bad host');
@@ -115,6 +129,7 @@ function heartbeat(b: any) {
   tasks.seenWorker(host, {
     vendors: b.vendors ?? [], repos: (b.repos ?? []).slice(0, 2000), xcode: !!b.xcode, running: b.running ?? [],
     load: b.load, freeMemPct: b.freeMemPct, room: !!b.room, maxRunning: b.maxRunning, apiKey: !!b.apiKey,
+    models: cleanModels(b.models),
   }, t);
   const running = new Set<number>((b.running ?? []).map(Number));
   for (const id of running) tasks.update(id, { heartbeat: t }, t);
