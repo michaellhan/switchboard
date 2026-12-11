@@ -239,8 +239,7 @@
       "base_url": "http://127.0.0.1:11434/v1",
       "max_running": 1,
       "top": [
-        "sb-gemma4:12b",
-        "sb-gemma4-coder:12b"
+        "sb-gemma4:12b"
       ],
       "planned": [
         {
@@ -289,15 +288,9 @@
           "num_ctx": 16384,
           "size_gb": 7.6,
           "note": "general"
-        },
-        {
-          "id": "sb-gemma4-coder:12b",
-          "from": "richardyoung/gemma-4-12b-coder-abliterated:Q4_K_M",
-          "num_ctx": 16384,
-          "size_gb": 7.4,
-          "note": "coding"
         }
-      ]
+      ],
+      "_tried": "richardyoung/gemma-4-12b-coder-abliterated:Q4_K_M writes commands as text instead of calling Codex's tools (2 of 2 runs); huihui_ai/qwen3.5-abliterated:9b fails to load on Ollama 0.40.21"
     }
   }
 }
