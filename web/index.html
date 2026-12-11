@@ -131,6 +131,21 @@
   .ev .label { margin: 0 0 5px; }
   .bar { position: sticky; bottom: 0; display: flex; gap: 10px; align-items: center; background: var(--bg); border-top: 1px solid var(--rule); padding: 10px 0 calc(10px + env(safe-area-inset-bottom)); margin-top: 16px; }
   .bar .grow { flex: 1; }
+  .ev.you { margin: 14px 0 14px auto; width: fit-content; max-width: 85%; background: var(--inset); border: 1px solid var(--rule); border-radius: 14px 14px 4px 14px; padding: 8px 12px; }
+  .reply { position: sticky; bottom: 0; background: var(--bg); padding: 10px 0 calc(10px + env(safe-area-inset-bottom)); margin-top: 16px; }
+  .reply .composer { box-shadow: 0 3px 10px rgb(0 0 0 / 0.05); }
+  .reply textarea { min-height: 44px; max-height: 220px; }
+  .reply .grow { flex: 1; }
+  .reply .hint { margin: 8px 4px 0; font-size: 12px; color: var(--muted); }
+  .pend { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+  .pend span { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; font-size: 13px; color: var(--muted); background: var(--inset); border: 1px dashed var(--rule); border-radius: 999px; padding: 4px 6px 4px 12px; }
+  .pend span b { font-weight: 500; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 340px; }
+  .pend button { border: 0; background: none; color: var(--muted); padding: 0 6px; font-size: 15px; line-height: 1; }
+  .sidechat { border-left: 2px solid var(--rule); padding-left: 12px; }
+  .sidechat .sq { font-weight: 600; margin: 10px 0 4px; white-space: pre-wrap; }
+  .sidechat .sq:first-child { margin-top: 0; }
+  .sidechat .sa { white-space: pre-wrap; word-break: break-word; font-size: 14px; }
+  select.hot { border-color: var(--warn); color: var(--warn); }
 
   .head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 20px; }
   .vendors { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px; align-items: start; }
@@ -197,6 +212,8 @@
           <select id="cls" aria-label="Kind of task"><option value="">Auto kind</option></select>
           <select id="pin" aria-label="Who runs it"><option value="">Auto by quota</option><option value="claude">Claude</option><option value="codex">Codex</option><option value="agy">Antigravity</option></select>
           <select id="mdl" hidden aria-label="Model"></select>
+          <select id="mode" aria-label="Permission mode" title="How much it may do without asking"><option value="ask">Ask first</option><option value="auto">Auto mode</option><option value="bypass">Bypass permissions</option><option value="plan">Plan only</option></select>
+          <select id="tools" hidden aria-label="Connected tools"></select>
           <button type="button" class="toggle" id="unc" aria-pressed="false" hidden title="Run on an uncensored (abliterated) model"><i></i>Uncensored</button>
           <select id="uncm" hidden aria-label="Uncensored model"></select>
           <button type="submit" class="send" id="send" aria-label="Run task" disabled>
@@ -207,7 +224,25 @@
       <p id="where" class="where" hidden></p>
       <div id="result"></div>
     </section>
-    <section id="p-task" hidden></section>
+    <section id="p-task" hidden>
+      <div id="t-body"></div>
+      <div class="reply" id="reply" hidden>
+        <div class="pend" id="pend"></div>
+        <form class="composer" id="say">
+          <textarea id="msg" rows="1" placeholder="Message this session…" autocomplete="off" aria-label="Message this session"></textarea>
+          <div class="chips">
+            <select id="how" aria-label="How to send it"></select>
+            <select id="tmode" aria-label="Permission mode" title="How much it may do without asking"><option value="ask">Ask first</option><option value="auto">Auto mode</option><option value="bypass">Bypass permissions</option><option value="plan">Plan only</option></select>
+            <span class="grow"></span>
+            <span id="tbtns"></span>
+            <button type="submit" class="send" id="saysend" aria-label="Send message" disabled>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+            </button>
+          </div>
+        </form>
+        <p class="hint" id="sayhint"></p>
+      </div>
+    </section>
     <section id="p-quota" hidden></section>
   </main>
 </div>
@@ -272,7 +307,7 @@ function saveToken(e) {
 }
 
 let lastState = null, lastTasks = null;
-let open = null, openAfter = 0, openLog = [];
+let open = null, openAfter = 0, openLog = [], openVendor = '';
 
 // ---- the composer ----
 // Extra model sources (OpenUncensored, OpenRouter, local Ollama): pick the source, then one of its models.
@@ -337,6 +372,7 @@ function preview() {
   clearTimeout(previewTimer);
   const task = $('task').value.trim(), cls = $('cls').value, [pin, mdl] = chosen();
   $('send').disabled = !task || !whereOk();
+  $('mode').classList.toggle('hot', $('mode').value === 'bypass');
   guessWhere();
   const e = ((lastState || {}).extra || {})[pin];
   if (e) {
@@ -350,14 +386,48 @@ function preview() {
     try {
       const d = await (await fetch(`/api/route?task=${encodeURIComponent(task)}&class=${encodeURIComponent(cls)}`)).json();
       if ($('task').value.trim() !== task || chosen()[0]) return;
-      $('result').innerHTML = `<div class="patch">${patch(d.pick, d.reviewer)}</div><p class="dim">Kind: ${pretty(d.taskClass)}</p>`
-        + d.reasons.map((r) => `<p class="dim">${esc(r)}</p>`).join('');
+      autoTools = d.tools || [];
+      const uses = toolsChosen();
+      $('result').innerHTML = (uses.length
+        ? `<div class="patch">${jack({ vendor: 'claude', model: 'has your connectors' })}</div><p class="dim">Uses ${esc(uses.join(', '))}: runs on Claude. It can read without asking; sending or changing anything asks you first${$('mode').value === 'bypass' ? ' (not in bypass mode)' : ''}.</p>`
+        : `<div class="patch">${patch(d.pick, d.reviewer)}</div><p class="dim">Kind: ${pretty(d.taskClass)}</p>` + d.reasons.map((r) => `<p class="dim">${esc(r)}</p>`).join(''))
+        + (MODE_NOTE[$('mode').value] ? `<p class="dim">${MODE_NOTE[$('mode').value]}</p>` : '');
     } catch {}
   }, 700);
 }
 $('task').addEventListener('input', preview);
 $('task').addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); $('ask').requestSubmit(); } });
-for (const id of ['cls', 'mdl']) $(id).addEventListener('change', preview);
+for (const id of ['cls', 'mdl', 'tools']) $(id).addEventListener('change', preview);
+$('mode').value = localStorage.sbMode || 'ask';
+$('mode').addEventListener('change', () => { localStorage.sbMode = $('mode').value; preview(); });
+
+// Permission modes, and the connectors (Gmail, Calendar, Drive…) a task may use. Connectors run on Claude.
+const MODE_NOTE = {
+  auto: 'Auto mode: no questions. The agent\'s own reviewer decides what is safe to run.',
+  bypass: 'Bypass permissions: no sandbox and no questions. It can change anything on the Mac that runs it.',
+  plan: 'Plan only: it reads, changes nothing, and ends with a plan. Say go ahead to run it.',
+};
+const DRIVE = ['Google Drive', 'Google Docs', 'Google Sheets', 'Google Slides'];
+let autoTools = [];
+function fillTools(all) {
+  const sel = $('tools'), key = all.join('|');
+  sel.hidden = !all.length;
+  if (sel.dataset.k === key) return;
+  sel.dataset.k = key;
+  const keep = sel.value || 'auto';
+  const one = all.filter((c) => !DRIVE.includes(c)).map((c) => new Option(c.replace(/^Google /, ''), c));
+  if (all.some((c) => DRIVE.includes(c))) one.push(new Option('Drive and Docs', 'drive'));
+  sel.replaceChildren(new Option('Auto tools', 'auto'), new Option('No tools', 'none'), ...one, new Option('All connected', 'all'));
+  sel.value = [...sel.options].some((o) => o.value === keep) ? keep : 'auto';
+}
+// What the tools menu means for this task: "auto" (the daemon reads the prompt), "none", or a list.
+function toolsValue() {
+  const v = $('tools').value, all = (lastTasks || {}).connectors || [];
+  if ($('tools').hidden || v === 'auto' || !v) return 'auto';
+  if (v === 'none') return 'none';
+  return v === 'all' ? all : v === 'drive' ? all.filter((c) => DRIVE.includes(c)) : [v];
+}
+function toolsChosen() { const v = toolsValue(); return chosen()[0] && chosen()[0] !== 'claude' && v === 'auto' ? [] : v === 'auto' ? autoTools : v === 'none' ? [] : v; }
 $('repo').addEventListener('change', () => {
   const nw = $('repo').value === 'new';
   $('newname').hidden = !nw;
@@ -412,7 +482,8 @@ $('ask').onsubmit = async (e) => {
   $('send').disabled = true;
   try {
     const t = await api('/api/tasks', { method: 'POST', body: JSON.stringify({
-      repo, prompt: text, class: $('cls').value || undefined, vendor: chosen()[0] || undefined, model: chosen()[1] }) });
+      repo, prompt: text, class: $('cls').value || undefined, vendor: chosen()[0] || undefined, model: chosen()[1],
+      mode: $('mode').value, tools: toolsValue() }) });
     $('task').value = ''; $('newname').value = ''; $('repo').value = ''; $('newname').hidden = true;
     preview();
     await loadTasks();
@@ -514,26 +585,32 @@ async function readNow(btn) {
 // ---- one task, as a transcript ----
 function eventRow(e) {
   const t = esc(e.text);
+  if (e.kind === 'user') return `<div class="ev you">${t}</div>`;
   if (['info', 'route', 'status'].includes(e.kind)) return `<div class="ev note"><time>${clock(e.at)}</time>${t}</div>`;
   if (e.kind === 'error' || e.kind === 'limit') return `<div class="ev bad">${t}</div>`;
   if (e.kind === 'approval') return `<div class="ev warn">${t}</div>`;
   if (e.kind === 'review' || e.kind === 'result') return `<div class="ev"><div class="label">${esc(e.kind)}</div>${t}</div>`;
-  return `<div class="ev say" style="--c:${vcolor(e.kind)}">${t}</div>`; // an agent's own output, tagged with its vendor
+  return `<div class="ev say" style="--c:${vcolor(openVendor || e.kind)}">${t}</div>`; // the agent's own output, in its vendor's colour
 }
 async function loadDetail() {
   if (!open) return;
   const id = open, el = $('p-task');
   let d;
-  try { d = await api(`/api/tasks/${id}?after=${openAfter}`); } catch (e) { if (!e.needToken) setHTML(el, `<p class="bad">${esc(e.message)}</p>`); return; }
+  try { d = await api(`/api/tasks/${id}?after=${openAfter}`); } catch (e) { if (!e.needToken) setHTML($('t-body'), `<p class="bad">${esc(e.message)}</p>`); return; }
   if (id !== open) return;
   if (d.events.length) { openLog.push(...d.events); openAfter = d.events.at(-1).id; }
   const t = d.task, live = LIVE.includes(t.status), pane = $('pane');
+  openVendor = t.vendor || '';
   const stick = el._h ? pane.scrollTop + pane.clientHeight >= pane.scrollHeight - 40 : live;
   const url = t.url && /^https?:/.test(t.url) ? `<a class="quiet" href="${esc(t.url)}" target="_blank" rel="noopener">Open link ↗</a>` : '';
-  const btns = (live ? `<button class="quiet bad" onclick="act(${t.id},'cancel')">Cancel task</button>` : '')
-    + (['held', 'failed', 'cancelled', 'no_changes'].includes(t.status) ? `<button class="ink" onclick="act(${t.id},'retry')">Retry</button>` : '');
-  const meta = [t.repo ? esc(t.repo) : (t.repoMode === "none" ? "no repo" : ""), pretty(t.taskClass), t.host && esc(t.host), t.vendorPin && `picked ${name(t.vendorPin)}`, t.branch && esc(t.branch)].filter(Boolean).join(' · ');
-  setHTML(el, `<div class="state">${taskLamp(t)}<b>${STATUS[t.status] || esc(t.status)}</b><code>#${t.id}</code></div>
+  const planned = t.mode === 'plan' && t.status === 'answered';
+  const btns = (live ? `<button type="button" class="quiet bad" onclick="act(${t.id},'cancel')">Cancel</button>` : '')
+    + (['held', 'failed', 'cancelled', 'no_changes'].includes(t.status) ? `<button type="button" class="quiet" onclick="act(${t.id},'retry')">Retry</button>` : '')
+    + (planned ? `<button type="button" class="ink" onclick="goAhead(${t.id})">Go ahead</button>` : '');
+  const side = (d.messages || []).filter((m) => m.kind === 'side');
+  const meta = [t.repo ? esc(t.repo) : (t.repoMode === "none" ? "no repo" : ""), pretty(t.taskClass), t.host && esc(t.host), t.vendorPin && `picked ${name(t.vendorPin)}`, t.branch && esc(t.branch),
+    t.mode !== 'ask' && MODE_NAME[t.mode], (t.tools || []).length && `uses ${esc(t.tools.map((c) => c.replace(/^Google /, '')).join(', '))}`].filter(Boolean).join(' · ');
+  setHTML($('t-body'), `<div class="state">${taskLamp(t)}<b>${STATUS[t.status] || esc(t.status)}</b><code>#${t.id}</code></div>
     <h1>${esc(t.prompt.split('\n')[0])}</h1>
     ${t.vendor ? `<div class="patch">${jack({ vendor: t.vendor, model: t.model || '' })}</div>` : ''}
     <div class="meta">${meta}</div>
@@ -541,9 +618,77 @@ async function loadDetail() {
     <hr>
     ${openLog.map(eventRow).join('') || `<p class="dim">${t.status === 'queued' ? 'Waiting for a free worker.' : 'Nothing logged yet.'}</p>`}
     ${((lastTasks || {}).approvals || []).filter((a) => a.task_id === t.id).map(approvalCard).join('')}
-    ${t.result ? `<div class="card"><div class="label">Result</div><div style="white-space:pre-wrap">${esc(t.result)}</div></div>` : ''}
-    ${url || btns ? `<div class="bar">${url}<span class="grow"></span>${btns}</div>` : ''}`);
+    ${t.result ? `<div class="card"><div class="label">${planned ? 'Plan' : 'Result'}</div><div style="white-space:pre-wrap">${esc(t.result)}</div></div>` : ''}
+    ${side.length ? `<div class="card"><div class="label">Side chat · the task doesn't see this</div><div class="sidechat">${side.map((m) =>
+      `<div class="sq">${esc(m.text)}</div><div class="sa${m.answer == null ? ' dim' : ''}">${m.answer == null ? `${lamp('var(--faint)', true)} answering…` : esc(m.answer)}</div>`).join('')}</div></div>` : ''}`);
+  el._h = 1;
+  drawReply(t, d.messages || [], live, url + btns);
   if (stick) pane.scrollTop = pane.scrollHeight;
+}
+
+// ---- messaging a session: follow-ups, mid-run messages, side chat, mode ----
+const MODE_NAME = { ask: 'ask first', auto: 'auto mode', bypass: 'bypass permissions', plan: 'plan only' };
+const HOW = {
+  queue: 'Queued: it gets this when its current turn ends.',
+  now: 'Sent now: it steers the agent as it works (Claude and Antigravity stop and pick it up).',
+  go: 'Continues this session: same context, a new run.',
+  side: 'Side chat: answered from a copy of the session. The task doesn\'t see it and nothing changes.',
+};
+let replyFor = null;
+function drawReply(t, messages, live, btns) {
+  $('reply').hidden = false;
+  const how = $('how'), kind = live ? 'live' : 'idle';
+  if (how.dataset.k !== kind) {
+    const keepSide = how.value === 'side';
+    how.dataset.k = kind;
+    how.replaceChildren(...(live ? [new Option('Queue', 'queue'), new Option('Send now', 'now')] : [new Option('Continue', 'queue')]), new Option('Side chat', 'side'));
+    if (keepSide) how.value = 'side';
+  }
+  if (replyFor !== t.id) { replyFor = t.id; $('msg').value = ''; how.selectedIndex = 0; sayReady(); }
+  if (document.activeElement !== $('tmode')) $('tmode').value = t.mode;
+  $('tmode').classList.toggle('hot', $('tmode').value === 'bypass');
+  setHTML($('tbtns'), btns);
+  const waiting = messages.filter((m) => m.kind !== 'side' && m.state === 'pending');
+  setHTML($('pend'), waiting.map((m) => `<span>${m.kind === 'now' ? 'next' : 'queued'}<b>${esc(m.text)}</b><button type="button" aria-label="Remove this message" onclick="unqueue(${t.id},${m.id})">×</button></span>`).join(''));
+  sayHint(live);
+}
+function sayHint(live) {
+  const v = $('how').value;
+  $('sayhint').textContent = v === 'side' ? HOW.side : v === 'now' ? HOW.now : ($('how').dataset.k === 'live' ? HOW.queue : HOW.go);
+  $('msg').placeholder = v === 'side' ? 'Ask about this task…' : $('how').dataset.k === 'live' ? 'Message it while it works…' : 'Follow up…';
+}
+function sayReady() { $('saysend').disabled = !$('msg').value.trim(); const m = $('msg'); m.style.height = 'auto'; m.style.height = Math.min(220, m.scrollHeight) + 'px'; }
+$('msg').addEventListener('input', sayReady);
+$('msg').addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); $('say').requestSubmit(); } });
+$('how').addEventListener('change', () => sayHint());
+$('tmode').addEventListener('change', async () => {
+  if (!open) return;
+  $('tmode').classList.toggle('hot', $('tmode').value === 'bypass');
+  try { await api(`/api/tasks/${open}/mode`, { method: 'POST', body: JSON.stringify({ mode: $('tmode').value }) }); } catch (e) { oops(e); }
+  $('tmode').blur();
+  loadTasks();
+});
+$('say').onsubmit = async (e) => {
+  e.preventDefault();
+  const text = $('msg').value.trim();
+  if (!text || !open) return;
+  $('saysend').disabled = true;
+  try {
+    await api(`/api/tasks/${open}/message`, { method: 'POST', body: JSON.stringify({ text, how: $('how').value }) });
+    $('msg').value = '';
+    sayReady();
+    await loadTasks();
+    $('pane').scrollTop = $('pane').scrollHeight;
+  } catch (err) { oops(err); sayReady(); }
+};
+async function unqueue(id, message) {
+  try { await api(`/api/tasks/${id}/unqueue`, { method: 'POST', body: JSON.stringify({ message }) }); } catch (e) { oops(e); }
+  loadTasks();
+}
+// A plan the user accepts: the same session carries it out, asking first as usual.
+async function goAhead(id) {
+  try { await api(`/api/tasks/${id}/message`, { method: 'POST', body: JSON.stringify({ text: 'Go ahead with the plan.', mode: 'ask' }) }); } catch (e) { oops(e); }
+  loadTasks();
 }
 async function decide(id, decision) {
   try { await api(`/api/approvals/${id}/decide`, { method: 'POST', body: JSON.stringify({ decision }) }); } catch (e) { oops(e); }
@@ -569,6 +714,7 @@ async function loadTasks() {
   try { lastTasks = await api('/api/tasks'); } catch (e) { if (e.needToken) askToken(!!localStorage.sbToken); else setHTML($('tasks'), `<p class="dim pad">${esc(e.message)}</p>`); return; }
   const group = $('repos'), have = new Set([...group.children].map((o) => o.value));
   for (const r of lastTasks.repos) if (!have.has(r)) group.append(new Option(r, r));
+  fillTools(lastTasks.connectors || []);
   drawList();
   drawQuota();
   await loadDetail();
@@ -578,7 +724,7 @@ function route() {
   const h = location.hash.slice(1), m = h.match(/^task\/(\d+)$/);
   const pane = m ? 'task' : h === 'quota' ? 'quota' : h === 'new' ? 'new' : '';
   const id = m ? Number(m[1]) : null;
-  if (id !== open) { open = id; openAfter = 0; openLog = []; setHTML($('p-task'), ''); }
+  if (id !== open) { open = id; openAfter = 0; openLog = []; setHTML($('t-body'), ''); $('p-task')._h = 0; $('reply').hidden = true; }
   document.body.dataset.pane = pane;
   for (const p of ['new', 'task', 'quota']) $('p-' + p).hidden = p !== (pane || 'new');
   $('newrow').classList.toggle('on', pane === 'new' || pane === '');

@@ -1,4 +1,5 @@
 import type { Snapshot } from '../pace.ts';
+import type { Mode } from '../session.ts';
 
 export interface RunOpts {
   cwd: string;
@@ -7,6 +8,11 @@ export interface RunOpts {
   billing: 'subscription' | 'api';
   sessionId?: string | null;   // resume this session/thread
   readOnly?: boolean;          // reviewers: no edits, no commands with side effects
+  mode?: Mode;                 // permission mode for this turn (default ask); readOnly wins
+  fork?: boolean;              // resume sessionId as a copy, leaving the original untouched (side chats)
+  tools?: { allow: string[]; deny: string[] }; // Claude tool rules: connector reads to allow, connectors to hide
+  addDirs?: string[];          // more folders the agent may read (Claude)
+  onControl?: (c: Control) => void; // called when the turn can take a message while it runs
   schema?: object;             // structured final answer
   budgetUsd?: number;          // API billing only
   timeoutMs: number;
@@ -15,6 +21,9 @@ export interface RunOpts {
   approve: (summary: string, detail: string) => Promise<boolean>;
   onQuota?: (snaps: Snapshot[]) => void;
 }
+
+/** Ways to reach a turn while it runs. steer resolves false if the message could not be delivered. */
+export interface Control { steer(text: string): Promise<boolean> }
 
 export interface RunResult {
   ok: boolean;

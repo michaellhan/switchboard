@@ -1,5 +1,6 @@
 // Runs Antigravity tasks with `agy -p` (headless mode, which Antigravity's terms allow), stream-json out.
-// agy has no host-side approval channel in print mode, so tasks run in its auto mode with --sandbox.
+// agy has no host-side approval channel in print mode, so ask and auto both run in its auto mode with
+// --sandbox; bypass drops the sandbox and approves everything; plan is its read-only plan mode.
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import type { Driver, RunOpts, RunResult } from './types.ts';
@@ -7,8 +8,10 @@ import { RATE_LIMIT_RE, tryJson } from './types.ts';
 
 export function agyArgs(o: RunOpts): string[] {
   const a = ['-p', o.prompt, '--output-format', 'stream-json', '--model', o.model];
-  a.push('--mode', o.readOnly ? 'plan' : 'auto');
-  if (!o.readOnly) a.push('--sandbox');
+  const mode = o.readOnly ? 'plan' : o.mode ?? 'ask';
+  a.push('--mode', mode === 'plan' ? 'plan' : 'auto');
+  if (mode === 'bypass') a.push('--dangerously-skip-permissions');
+  else if (mode !== 'plan') a.push('--sandbox');
   if (o.schema) a.push('--json-schema', JSON.stringify(o.schema));
   if (o.sessionId) a.push('--conversation', o.sessionId);
   return a;

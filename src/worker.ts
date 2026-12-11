@@ -1,6 +1,6 @@
 // switchboard worker: runs on each Mac, claims tasks from the daemon when this machine has room,
 // runs them in a git worktree on the chosen vendor, tests, gets a second-vendor review, then merges or opens a PR.
-import { readFileSync, existsSync, readdirSync, statSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { readFileSync, existsSync, readdirSync, statSync, mkdirSync, symlinkSync, writeFileSync, rmdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { homedir, hostname, loadavg, cpus } from 'node:os';
 import { execFile, execFileSync } from 'node:child_process';
@@ -13,6 +13,7 @@ import { CodexClient } from './readers/codex.ts';
 import * as G from './git.ts';
 import { REVIEW_SCHEMA, reviewPrompt, cleanReview, fixPrompt, type Review } from './review.ts';
 import type { Task } from './tasks.ts';
+import { toolRules, parseConnectors, asMode, opening, MODE_RULES, type Mode } from './session.ts';
 import { repoRule } from './repos.ts';
 import { resolveModel } from './models.ts';
 import { extras, codexArgs, codexEnv, codexHome, readKey, listModels, allowed, type Price } from './extra.ts';
@@ -96,12 +97,18 @@ function freeMemPct(): number {
 
 const CODEX_BIN = process.env.SB_CODEX_BIN ?? (onPath('codex') || !existsSync(BUNDLED_CODEX) ? 'codex' : BUNDLED_CODEX);
 
-let caps = { vendors: [] as string[], repos: [] as string[], xcode: false, at: 0, models: {} as Record<string, string[]> };
+let caps = { vendors: [] as string[], repos: [] as string[], xcode: false, at: 0, models: {} as Record<string, string[]>, connectors: [] as string[] };
 async function refreshCaps() {
   const vendors = await vendorsAvailable();
   const models = await offeredModels(vendors);
   if (!process.env.SB_VENDORS) await addExtras(vendors, models);
-  caps = { vendors, repos: listRepos(), xcode: existsSync('/Applications/Xcode.app'), at: now(), models };
+  // The claude.ai connectors (Gmail, Google Calendar, …) this Mac's Claude Code has. A failed check keeps the last list.
+  let connectors = caps.connectors;
+  if (vendors.includes('claude')) {
+    const r = await run('claude', ['mcp', 'list'], 90000);
+    if (r.code === 0) connectors = parseConnectors(r.out);
+  } else connectors = [];
+  caps = { vendors, repos: listRepos(), xcode: existsSync('/Applications/Xcode.app'), at: now(), models, connectors };
 }
 
 // Extra model sources this Mac can run now: the hosted API when its key file is present, local Ollama when it
@@ -178,18 +185,52 @@ class Run {
   flushing = false;
   ac = new AbortController();
   timer: NodeJS.Timeout;
+  mode: Mode;
+  /** Messages the user sent that wait for the agent's turn to end. */
+  queue: string[] = [];
+  /** The agent's turn in progress: how to stop it, and (Codex) how to hand it a message as it runs. */
+  turn: { abort: () => void; steer?: (text: string) => Promise<boolean> } | null = null;
+  /** Set when the user cut the turn short: what the agent is told next. */
+  redirect: string | null = null;
+  /** True while the agent is in a turn that can take messages. */
+  accepting = false;
   constructor(t: Task) {
     this.t = t;
+    this.mode = asMode(t.mode);
     this.timer = setInterval(() => this.flush(), 2000);
   }
   ev(kind: string, text: string) { this.log.push({ kind, text, at: now() }); }
+  /** Mode and connector rules for a driver run. */
+  opts(vendor: string) {
+    return { mode: this.mode, tools: vendor === 'claude' ? toolRules(this.t.tools ?? [], caps.connectors, this.mode) : undefined };
+  }
+  /** Stop the turn in progress and give the agent this instead. */
+  interrupt(text: string) {
+    this.redirect = this.redirect ? `${this.redirect}\n\n${text}` : text;
+    this.turn?.abort();
+  }
+  /** A message from the user: "now" steers the running turn (or interrupts it), anything else waits its turn. */
+  take(m: { kind: string; text: string }) {
+    if (m.kind !== 'now' || !this.turn) { this.queue.push(m.text); return; }
+    if (!this.turn.steer) { this.ev('user', m.text); this.interrupt(m.text); return; }
+    this.turn.steer(m.text).then((ok) => {
+      this.ev('user', m.text);
+      if (!ok) { if (this.turn) this.interrupt(m.text); else this.queue.push(m.text); }
+    });
+  }
   async flush() {
     if (this.flushing) return;
     this.flushing = true;
     const batch = this.log.splice(0);
     try {
-      const r = await api('POST', `/api/tasks/${this.t.id}/events`, { events: batch, heartbeat: true });
+      const r = await api('POST', `/api/tasks/${this.t.id}/events`, { events: batch, heartbeat: true, accepting: this.accepting });
       if (r?.cancelled && !this.ac.signal.aborted) { this.ac.abort(); console.log(`task ${this.t.id}: cancelled`); }
+      for (const m of r?.messages ?? []) this.take(m);
+      // A mode change takes hold at once: the turn stops and carries on under the new mode.
+      if (r?.mode && asMode(r.mode) !== this.mode) {
+        this.mode = asMode(r.mode);
+        if (this.turn) this.interrupt(`(The user changed the permission mode to ${this.mode}. Carry on from where you were.)`);
+      }
     }
     catch { this.log.unshift(...batch); }
     this.flushing = false;
@@ -215,7 +256,10 @@ class Run {
   }
   async done(patch: Partial<Task>) {
     clearInterval(this.timer);
+    this.accepting = false;
     await this.flush();
+    // Messages taken too late for a turn go back to the daemon, which runs them as a follow-up.
+    for (const text of this.queue.splice(0)) await api('POST', `/api/tasks/${this.t.id}/message`, { text }).catch(() => {});
     await this.set(patch);
   }
 }
@@ -233,18 +277,56 @@ const SCRATCH_RULES = [
   'Answer or do what is asked, then finish with the answer itself (or a short summary and the file names), written for the user.',
 ].join('\n');
 
+type Plan = { vendor: string; model: string; billing: string; reviewer?: any; budgetUsd: number; followup?: string[]; sameSession?: boolean };
+
+/** The agent's turns for one run: the first prompt, then whatever the user sends while it works. A message
+ *  sent "now" steers or interrupts the turn; queued ones run as the next turn in the same session. */
+async function converse(r: Run, o: { vendor: string; model: string; billing: string; cwd: string; prompt: string; rules: string; session: string | null; budgetUsd: number; timeoutMs: number }): Promise<RunResult> {
+  let prompt = o.prompt, session = o.session;
+  r.accepting = true;
+  try {
+    for (;;) {
+      const ac = new AbortController();
+      const stop = () => ac.abort();
+      r.ac.signal.addEventListener('abort', stop);
+      if (r.ac.signal.aborted) ac.abort();
+      r.redirect = null;
+      r.turn = { abort: stop };
+      const rules = [r.mode === 'plan' ? '' : o.rules, MODE_RULES[r.mode]].filter(Boolean).join('\n\n');
+      const res = await DRIVERS[o.vendor].run({
+        cwd: o.cwd, prompt: `${prompt}\n\n${rules}`, model: o.model, billing: o.billing as any, sessionId: session, timeoutMs: o.timeoutMs,
+        budgetUsd: o.budgetUsd, signal: ac.signal, ...r.opts(o.vendor),
+        onEvent: (k, x) => r.ev(k, x),
+        approve: (s, d) => r.approve(o.vendor, s, d),
+        onQuota: (snaps) => { api('POST', '/api/quota/snapshots', { snaps }).catch(() => {}); },
+        onControl: (c) => { if (r.turn) r.turn.steer = c.steer; },
+      });
+      r.turn = null;
+      r.ac.signal.removeEventListener('abort', stop);
+      if (res.costUsd > 0) await api('POST', '/api/spend', { vendor: o.vendor, usd: res.costUsd, note: `task ${r.t.id}` }).catch(() => {});
+      session = res.sessionId ?? session;
+      const out = { ...res, sessionId: session };
+      if (r.ac.signal.aborted) return out;
+      if (r.redirect) { prompt = session ? r.redirect : `${o.prompt}\n\n${r.redirect}`; continue; }
+      if (!res.ok || !r.queue.length) return out;
+      r.ev('result', res.text.slice(0, 4000));
+      prompt = r.queue.splice(0).join('\n\n');
+      r.ev('user', prompt);
+    }
+  } finally { r.accepting = false; r.turn = null; }
+}
+
 /** A task with no repo: the agent works in a scratch folder and its last message is the answer. */
-async function runScratch(r: Run, t: Task, plan: { vendor: string; model: string; billing: string; budgetUsd: number }) {
+async function runScratch(r: Run, t: Task, plan: Plan) {
   const dir = join(HOME, '.switchboard', 'scratch', `task-${t.id}`);
   mkdirSync(dir, { recursive: true });
-  r.ev('info', `no repo: working in ${dir} on ${HOST} with ${plan.vendor}/${plan.model}`);
-  const res = await DRIVERS[plan.vendor].run({
-    cwd: dir, prompt: `${t.prompt}\n\n${SCRATCH_RULES}`, model: plan.model, billing: plan.billing as any, sessionId: t.sessionId,
-    timeoutMs: (reposCfg().task?.timeout_min ?? 90) * 60000, budgetUsd: plan.budgetUsd, signal: r.ac.signal,
-    onEvent: (k, x) => r.ev(k, x), approve: (s, d) => r.approve(plan.vendor, s, d),
-    onQuota: (snaps) => { api('POST', '/api/quota/snapshots', { snaps }).catch(() => {}); },
+  const open = opening(t, plan);
+  r.ev('info', `no repo: working in ${dir} on ${HOST} with ${plan.vendor}/${plan.model}${r.mode !== 'ask' ? ` (${r.mode} mode)` : ''}`);
+  for (const text of plan.followup ?? []) r.ev('user', text);
+  const res = await converse(r, {
+    vendor: plan.vendor, model: plan.model, billing: plan.billing, cwd: dir, prompt: open.prompt, rules: SCRATCH_RULES, session: open.session,
+    budgetUsd: plan.budgetUsd, timeoutMs: (reposCfg().task?.timeout_min ?? 90) * 60000,
   });
-  if (res.costUsd > 0) await api('POST', '/api/spend', { vendor: plan.vendor, usd: res.costUsd, note: `task ${t.id}` }).catch(() => {});
   await r.set({ sessionId: res.sessionId, attempts: (t.attempts ?? 0) + 1 });
   if (r.ac.signal.aborted) return r.done({});
   if (res.rateLimited) return r.done({ status: 'held', result: `${plan.vendor} hit its usage limit; press Retry after a reset` });
@@ -273,8 +355,9 @@ async function createProject(r: Run, t: Task): Promise<void> {
   caps.repos = listRepos();
 }
 
-async function runTask(t: Task, plan: { vendor: string; model: string; billing: string; reviewer: any; budgetUsd: number }) {
+async function runTask(t: Task, plan: Plan) {
   const r = new Run(t);
+  const open = opening(t, plan);
   if (t.repoMode === 'none') {
     try { await runScratch(r, t, plan); } catch (e: any) { await r.done({ status: 'failed', result: `worker error: ${e.message}` }); }
     return;
@@ -298,20 +381,14 @@ async function runTask(t: Task, plan: { vendor: string; model: string; billing: 
 
     // 1. Implement, handing off to the next vendor if this one hits its limit.
     let vendor = plan.vendor, model = plan.model, billing = plan.billing;
-    let session: string | null = t.sessionId;
-    let prompt = `${t.prompt}\n\n${TASK_RULES}`;
+    let session: string | null = open.session;
+    let prompt = open.prompt;
+    for (const text of plan.followup ?? []) r.ev('user', text);
     let res: RunResult | null = null;
     const tried: string[] = [];
     for (let attempt = 0; attempt < 3; attempt++) {
-      res = await DRIVERS[vendor].run({
-        cwd: wt, prompt, model, billing: billing as any, sessionId: session, timeoutMs,
-        budgetUsd: plan.budgetUsd, signal: r.ac.signal,
-        onEvent: (k, x) => r.ev(k, x),
-        approve: (s, d) => r.approve(vendor, s, d),
-        onQuota: (snaps) => { api('POST', '/api/quota/snapshots', { snaps }).catch(() => {}); },
-      });
+      res = await converse(r, { vendor, model, billing, cwd: wt, prompt, rules: TASK_RULES, session, budgetUsd: plan.budgetUsd, timeoutMs });
       if (r.ac.signal.aborted) break;
-      if (res.costUsd > 0) await api('POST', '/api/spend', { vendor, usd: res.costUsd, note: `task ${t.id}` }).catch(() => {});
       await r.set({ sessionId: res.sessionId, attempts: (t.attempts ?? 0) + 1 });
       if (!res.rateLimited) break;
       tried.push(vendor);
@@ -320,13 +397,20 @@ async function runTask(t: Task, plan: { vendor: string; model: string; billing: 
       const next = await api('POST', `/api/tasks/${t.id}/reroute`, { exclude: tried, vendors: caps.vendors }).catch(() => null);
       if (!next?.pick) { await r.done({ status: 'held', result: `all available vendors are at their limits (${tried.join(', ')}); press Retry after a reset` }); return; }
       const d = await G.diffText(wt, startRef, 20000);
-      prompt = `${t.prompt}\n\n${TASK_RULES}\n\nAnother agent (${vendor}) started this task and stopped at its usage limit. Its work so far is already in this worktree:\n\n${d.text || '(no changes yet)'}\n\nContinue from here.`;
+      prompt = `${open.prompt.includes(t.prompt) ? open.prompt : `${t.prompt}\n\n${open.prompt}`}\n\nAnother agent (${vendor}) started this task and stopped at its usage limit. Its work so far is already in this worktree:\n\n${d.text || '(no changes yet)'}\n\nContinue from here.`;
       vendor = next.pick.vendor; model = next.pick.model; billing = next.pick.billing; session = null;
       await r.set({ vendor, model, billing });
     }
     if (r.ac.signal.aborted) { await r.done({}); return; }
     if (!res || !res.ok) { await r.done({ status: 'failed', result: res?.error ?? 'no result' }); return; }
     r.ev('result', res.text.slice(0, 4000));
+
+    // Plan mode ends with the plan; "go ahead" (in another mode) carries on in the same session.
+    if (r.mode === 'plan') {
+      await r.done({ status: 'answered', result: res.text.slice(0, 6000) });
+      if ((await G.changedFiles(wt)).length === 0) await G.removeWorktree(repo, wt, branch, true);
+      return;
+    }
 
     // 2. Anything to ship?
     let changed = await G.changedFiles(wt);
@@ -357,7 +441,7 @@ async function runTask(t: Task, plan: { vendor: string; model: string; billing: 
       await r.set({ status: 'reviewing' });
       r.ev('info', `review by ${rv.vendor}/${rv.model}`);
       const out = await DRIVERS[rv.vendor].run({
-        cwd: wt, prompt: reviewPrompt(t.prompt, d.text, tests.ran ? `${tests.ok ? 'PASSED' : 'FAILED'}\n${tests.out}` : ''),
+        cwd: wt, tools: rv.vendor === 'claude' ? toolRules([], caps.connectors, 'plan') : undefined, prompt: reviewPrompt(open.ask === t.prompt ? t.prompt : `${t.prompt}\n\nFollow-up (this change):\n${open.ask}`, d.text, tests.ran ? `${tests.ok ? 'PASSED' : 'FAILED'}\n${tests.out}` : ''),
         model: rv.model, billing: 'subscription', readOnly: true, schema: REVIEW_SCHEMA, timeoutMs: 20 * 60000, signal: r.ac.signal,
         onEvent: () => {}, approve: async () => false,
       });
@@ -375,7 +459,7 @@ async function runTask(t: Task, plan: { vendor: string; model: string; billing: 
       r.ev('info', 'fix round');
       const fix = await DRIVERS[vendor].run({
         cwd: wt, prompt: `${why}\n\n${TASK_RULES}`, model, billing: billing as any, sessionId: res.sessionId, timeoutMs,
-        budgetUsd: plan.budgetUsd, signal: r.ac.signal, onEvent: (k, x) => r.ev(k, x), approve: (s, d) => r.approve(vendor, s, d),
+        budgetUsd: plan.budgetUsd, signal: r.ac.signal, ...r.opts(vendor), onEvent: (k, x) => r.ev(k, x), approve: (s, d) => r.approve(vendor, s, d),
       });
       if (fix.costUsd > 0) await api('POST', '/api/spend', { vendor, usd: fix.costUsd, note: `task ${t.id} fix` }).catch(() => {});
       if (!fix.ok) { r.ev('error', `fix round failed: ${fix.error}`); break; }
@@ -387,7 +471,8 @@ async function runTask(t: Task, plan: { vendor: string; model: string; billing: 
     // 4. Commit.
     await r.set({ status: 'merging', review: review ? JSON.stringify(review) : null });
     changed = await G.changedFiles(wt);
-    const title = t.prompt.split('\n')[0].slice(0, 70);
+    // A short follow-up ("go ahead") says little: the commit is named for the task then.
+    const title = (open.ask.trim().length >= 25 ? open.ask : t.prompt).trim().split('\n')[0].slice(0, 70);
     const body = [
       `switchboard task #${t.id}: ${vendor}/${model} on ${HOST}`,
       tests.ran ? `Tests (${testCmd}): ${tests.ok ? 'passed' : 'FAILED'}` : 'Tests: none found',
@@ -424,7 +509,7 @@ async function runTask(t: Task, plan: { vendor: string; model: string; billing: 
           const fix = await DRIVERS[vendor].run({
             cwd: wt, model, billing: billing as any, sessionId: res.sessionId, timeoutMs, budgetUsd: plan.budgetUsd, signal: r.ac.signal,
             prompt: `The change was merged, but the deploy command \`${detectDeploy(wt, rule.deploy)}\` failed:\n${dep.log.slice(-4000)}\n\nIf the failure comes from the code or its build config, fix it. If it is credentials, network or the hosting service, change nothing and say so.\n\n${TASK_RULES}`,
-            onEvent: (k, x) => r.ev(k, x), approve: (s2, d) => r.approve(vendor, s2, d),
+            ...r.opts(vendor), onEvent: (k, x) => r.ev(k, x), approve: (s2, d) => r.approve(vendor, s2, d),
           });
           if (fix.ok && (await G.changedFiles(wt)).length) {
             await G.diffText(wt, 'HEAD', 1);
@@ -476,7 +561,7 @@ async function mergeAndPush(r: Run, wt: string, base: string, vendor: string, mo
           const fix = await DRIVERS[vendor].run({
             cwd: wt, model, billing: billing as any, sessionId, timeoutMs, budgetUsd, signal: r.ac.signal,
             prompt: `Merging the latest ${base} into this branch left conflicts in:\n${files}\n\nResolve every conflict, keeping both sides' intent. Remove all conflict markers. Do not commit; switchboard will.\n\n${TASK_RULES}`,
-            onEvent: (k, x) => r.ev(k, x), approve: (s, d) => r.approve(vendor, s, d),
+            ...r.opts(vendor), onEvent: (k, x) => r.ev(k, x), approve: (s, d) => r.approve(vendor, s, d),
           });
           const markers = (await G.git(wt, 'grep', '-l', '-E', '^(<<<<<<<|>>>>>>>) ', '--', ...files.split('\n').filter(Boolean))).out.trim();
           if (!fix.ok || markers) { await G.git(wt, 'merge', '--abort'); return { ok: false, why: `could not resolve merge conflicts with ${base}${markers ? ` (markers left in ${markers})` : ''}` }; }
@@ -529,6 +614,52 @@ async function deploy(r: Run, repo: string, wt: string, rule: any): Promise<{ st
   return s.code === 0 ? { status: 'ok', note: cmd, log: s.out } : { status: 'failed', note: s.out.trim().split('\n').slice(-3).join(' / ').slice(0, 400), log: s.out };
 }
 
+// --- side chats --------------------------------------------------------------
+// A question about a task, answered apart from it: a read-only copy of the task's session (so it knows
+// everything the agent did) that never touches the task. Later questions carry on in that copy.
+let sideLine: Promise<void> = Promise.resolve();
+let sideBusy = 0;
+const SIDE_RULES = 'This is a side question from the user about the task above. Answer it and change nothing: no edits, no commands with side effects. The task itself carries on separately and will not see this exchange.';
+
+async function sideChat(q: { id: number; text: string; task: Task; earlier?: number }) {
+  const t = q.task;
+  const answer = (text: string, sideSession?: string | null) =>
+    api('POST', `/api/tasks/${t.id}/answer`, { message: q.id, text, sideSession: sideSession ?? undefined }).catch(() => {});
+  try {
+    const vendor = t.vendor && DRIVERS[t.vendor] && caps.vendors.includes(t.vendor) ? t.vendor : caps.vendors.find((v) => v === 'codex') ?? caps.vendors[0];
+    if (!vendor) { await answer('No agent is signed in on this Mac to answer.'); return; }
+    const model = vendor === t.vendor && t.model ? t.model : resolveModel(routingCfg().models?.[vendor]?.fast ?? routingCfg().models?.[vendor]?.default ?? '', caps.models[vendor] ?? []) ?? '';
+    // Where the task's files are: its worktree while it runs, else the repo, else its scratch folder.
+    const wt = join(WT, String(t.id)), repo = t.repo ? join(PROJECTS, t.repo) : '', scratch = join(HOME, '.switchboard', 'scratch', `task-${t.id}`);
+    const files = [wt, repo, scratch].find((d) => d && existsSync(d)) ?? HOME;
+    // Claude finds a session by the folder it ran in, so a copy of it has to start from that same path.
+    const home = t.repoMode === 'none' ? scratch : wt;
+    const sameVendor = vendor === t.vendor;
+    const from = sameVendor ? t.sideSession ?? t.sessionId : null;
+    let made = false;
+    if (from && vendor === 'claude' && !existsSync(home)) { mkdirSync(home, { recursive: true }); made = true; }
+    const base = { model, billing: 'subscription' as const, readOnly: true, timeoutMs: 15 * 60000, onEvent: () => {}, approve: async () => false,
+      tools: vendor === 'claude' ? toolRules(t.tools ?? [], caps.connectors, 'plan') : undefined };
+    let res: RunResult | null = null;
+    if (from && vendor !== 'agy') {
+      res = await DRIVERS[vendor].run({ ...base, cwd: vendor === 'claude' ? home : files, addDirs: files !== home ? [files] : undefined,
+        sessionId: from, fork: !t.sideSession, prompt: `${q.text}\n\n${SIDE_RULES}` });
+    }
+    if (made) try { rmdirSync(home); } catch {}
+    if (!res?.ok) {
+      // No session to copy (or it wouldn't open): start fresh from the task's log.
+      const d = await api('GET', `/api/tasks/${t.id}`).catch(() => null);
+      const log = (d?.events ?? []).filter((e: any) => !['route', 'status'].includes(e.kind)).map((e: any) => `[${e.kind}] ${e.text}`).join('\n').slice(-12000);
+      const past = (d?.messages ?? []).filter((m: any) => m.kind === 'side' && m.state === 'done').map((m: any) => `Q: ${m.text}\nA: ${m.answer}`).join('\n\n').slice(-4000);
+      res = await DRIVERS[vendor].run({ ...base, cwd: files, sessionId: null,
+        prompt: `A task the user gave an agent${t.repo ? ` in ${t.repo}` : ''}:\n${t.prompt}\n\nIts log so far (status ${t.status}):\n${log || '(nothing yet)'}\n\n${past ? `Earlier side questions:\n${past}\n\n` : ''}The user asks:\n${q.text}\n\n${SIDE_RULES}` });
+    }
+    await answer(res.ok ? res.text || '(no answer)' : `Couldn't answer: ${res.error ?? 'no result'}`, res.ok && sameVendor ? res.sessionId : null);
+  } catch (e: any) {
+    await answer(`Couldn't answer: ${e.message}`);
+  }
+}
+
 // --- main loop -------------------------------------------------------------
 function limits() {
   const l = reposCfg().limits ?? {};
@@ -550,8 +681,9 @@ async function tick() {
   const res = await api('POST', '/api/worker/heartbeat', {
     host: HOST, vendors: caps.vendors, repos: caps.repos, xcode: caps.xcode, running: [...running.keys()], models: caps.models,
     load: Number(load.toFixed(2)), freeMemPct: mem, room, maxRunning: lim.max_running, head: gitHead().slice(0, 7),
-    apiKey: !!process.env.ANTHROPIC_API_KEY,
+    apiKey: !!process.env.ANTHROPIC_API_KEY, connectors: caps.connectors,
   });
+  for (const q of res?.side ?? []) { sideBusy++; sideLine = sideLine.then(() => sideChat(q)).catch((e) => console.error(`side chat: ${e.message}`)).finally(() => { sideBusy--; }); }
   if (res?.task && res?.plan) {
     const t: Task = res.task;
     const p = runTask(t, res.plan).finally(() => running.delete(t.id));
@@ -570,7 +702,7 @@ async function main() {
   for (;;) {
     try { await tick(); } catch (e: any) { console.error(`tick: ${e.message}`); }
     // Pick up deploys (repo-sync / git pull) only when idle, so running tasks are never cut off.
-    if (running.size === 0 && head && gitHead() && gitHead() !== head) { console.log('new code; restarting'); codexClient.stop(); process.exit(0); }
+    if (running.size === 0 && sideBusy === 0 && head && gitHead() && gitHead() !== head) { console.log('new code; restarting'); codexClient.stop(); process.exit(0); }
     await new Promise((r) => setTimeout(r, 10000));
   }
 }

@@ -18,6 +18,7 @@ import { modelWarnings } from './models.ts';
 import { Costs } from './costs.ts';
 import { extras, isExtra, planExtra, uncensored, readKey } from './extra.ts';
 import { Guesser } from './guess.ts';
+import { asMode, asKind, pickTools, MODES } from './session.ts';
 import { Brain } from './brain/db.ts';
 import { related } from './brain/embed.ts';
 import type { Snapshot } from './pace.ts';
@@ -158,11 +159,13 @@ function planForExtra(t: Task, w: any, exclude: string[], cfg: any) {
 
 function planFor(t: Task, w: any, exclude: string[] = []): any {
   const cfg = loadCfg();
-  if (isExtra(cfg, t.vendorPin)) return planForExtra(t, w, exclude, cfg);
-  const v = masked(verdicts(cfg), { exclude, only: w.vendors ?? [], pin: t.vendorPin });
+  if (isExtra(cfg, t.vendorPin) && !t.tools.length) return planForExtra(t, w, exclude, cfg);
+  const pin = t.tools.length ? 'claude' : t.vendorPin; // connectors live in Claude Code
+  const v = masked(verdicts(cfg), { exclude, only: w.vendors ?? [], pin });
   // A vendor the user pinned is used even if the task may run it out; otherwise learned costs steer away.
-  const d = route({ cls: t.taskClass, text: t.prompt }, v, cfg, overflowLeft(cfg), t.vendorPin ? undefined : (c, vn) => costs.estimate(c, vn));
+  const d = route({ cls: t.taskClass, text: t.prompt }, v, cfg, overflowLeft(cfg), pin ? undefined : (c, vn) => costs.estimate(c, vn));
   if (d.pick?.billing === 'api' && !w.apiKey) d.pick = null;
+  if (t.tools.length) d.reasons.unshift(`uses ${t.tools.join(', ')}: runs on Claude`);
   return d;
 }
 
@@ -191,7 +194,7 @@ function heartbeat(b: any) {
   tasks.seenWorker(host, {
     vendors: b.vendors ?? [], repos: (b.repos ?? []).slice(0, 2000), xcode: !!b.xcode, running: b.running ?? [],
     load: b.load, freeMemPct: b.freeMemPct, room: !!b.room, maxRunning: b.maxRunning, apiKey: !!b.apiKey,
-    models: cleanModels(b.models),
+    models: cleanModels(b.models), connectors: (Array.isArray(b.connectors) ? b.connectors : []).slice(0, 50).map((x: any) => String(x).slice(0, 60)),
   }, t);
   const running = new Set<number>((b.running ?? []).map(Number));
   for (const id of running) tasks.update(id, { heartbeat: t }, t);
@@ -202,13 +205,25 @@ function heartbeat(b: any) {
       tasks.addEvent(a.id, 'error', 'worker restarted mid-task', t);
     }
   }
-  if (!b.room) return {};
+  // Side questions go to the Mac that holds the task's session, whether or not it has room for a task.
+  const side: any[] = [];
+  for (const { message, task } of tasks.pendingSide()) {
+    if (side.length >= 2) break;
+    const mine = task.host ? task.host === host || !workerFresh(task.host) : true;
+    if (!mine || (task.vendor && !(b.vendors ?? []).includes(task.vendor))) continue;
+    if (tasks.sendSide(message.id)) side.push({ id: message.id, text: message.text, task, earlier: tasks.messages(task.id).filter((x) => x.kind === 'side' && x.state === 'done').length });
+  }
+  const extra = side.length ? { side } : {};
+  if (!b.room) return extra;
   const repos = new Set<string>(b.repos ?? []);
   for (const q of tasks.queued()) {
     if (q.repoMode !== 'none' && q.repoMode !== 'new' && !repos.has(q.repo)) continue;
+    if (q.tools.length && !q.tools.every((c) => (b.connectors ?? []).includes(c))) continue;
     if (q.taskClass === 'ios' && !b.xcode) continue;
     if (q.host && q.host !== host && workerFresh(q.host)) continue; // a retry prefers the host that has its worktree
-    const d = planFor(q, b);
+    // A session stays with the vendor that holds it when that vendor can run at all.
+    let d = q.sessionId && q.vendor && !q.vendorPin && !q.tools.length ? planFor({ ...q, vendorPin: q.vendor }, b) : planFor(q, b);
+    if (!d.pick && q.sessionId && !q.vendorPin) d = planFor(q, b);
     if (!d.pick) {
       const why = `waiting: ${d.reasons.at(-1) ?? 'no vendor available'}`;
       if (q.result !== why) tasks.update(q.id, { result: why }, t);
@@ -216,14 +231,25 @@ function heartbeat(b: any) {
     }
     const cfg = loadCfg();
     if (!tasks.claim(q.id, host, { vendor: d.pick.vendor, model: d.pick.model, billing: d.pick.billing, result: null }, t)) continue;
+    // What the user sent since it last ran becomes this turn's prompt. Its session lives on the Mac that ran it.
+    const followup = tasks.takeMessages(q.id).map((x) => x.text);
+    const sameSession = (!q.host || q.host === host) && (!q.vendor || q.vendor === d.pick.vendor);
     costs.start(q.id, d.taskClass, store.latest(), t);
     tasks.addEvent(q.id, 'route', `${host}: ${d.pick.vendor}/${d.pick.model} (${d.pick.billing}); reviewer ${d.reviewer ? `${d.reviewer.vendor}/${d.reviewer.model}` : 'none'}\n${d.reasons.join('\n')}`, t);
     return {
+      ...extra,
       task: tasks.get(q.id),
-      plan: { ...d.pick, reviewer: d.reviewer, budgetUsd: d.budgetUsd ?? Math.min(5, overflowLeft(cfg)) },
+      plan: { ...d.pick, reviewer: d.reviewer, budgetUsd: d.budgetUsd ?? Math.min(5, overflowLeft(cfg)), followup, sameSession },
     };
   }
-  return {};
+  return extra;
+}
+
+// Connectors (Gmail, Google Calendar, …) that some worker's Claude has right now.
+function connectors(): string[] {
+  const all = new Set<string>();
+  for (const w of tasks.workers()) if (now() - w.seenAt < 3600 && (w.vendors ?? []).includes('claude')) for (const c of w.connectors ?? []) all.add(c);
+  return [...all].sort();
 }
 
 // The repo for a task left on Auto. The picker model is asked through an extra source's chat API; its spend
@@ -285,7 +311,7 @@ async function handleTasks(req: IncomingMessage, res: ServerResponse, p: string,
   const m = p.match(/^\/api\/tasks\/(\d+)(?:\/(\w+))?$/);
   if (req.method === 'POST' && p === '/api/worker/heartbeat') { send(res, 200, heartbeat(await json())); return true; }
   if (req.method === 'GET' && p === '/api/tasks') {
-    send(res, 200, { tasks: tasks.list(60), workers: tasks.workers(), approvals: tasks.pendingApprovals(), repos: knownRepos(), now: t });
+    send(res, 200, { tasks: tasks.list(60), workers: tasks.workers(), approvals: tasks.pendingApprovals(), repos: knownRepos(), connectors: connectors(), now: t });
     return true;
   }
   // The composer's preview of where a task left on Auto would go (the same answer Run then uses).
@@ -319,10 +345,14 @@ async function handleTasks(req: IncomingMessage, res: ServerResponse, p: string,
     const pin = VENDORS.includes(b.vendor) || isExtra(cfg, b.vendor) ? b.vendor : null;
     const modelPin = isExtra(cfg, pin) ? String(b.model ?? '') : null;
     if (modelPin !== null && !/^[\w.:\/-]{1,80}$/.test(modelPin)) { send(res, 400, { error: `pick a model for ${extras(cfg)[pin].name}` }); return true; }
-    const task = tasks.create({ repo, repoMode, prompt: prompt.slice(0, 20000), taskClass: cls, vendorPin: pin, modelPin }, t);
+    const mode = asMode(b.mode);
+    // Connectors only exist in Claude Code, so a task pinned elsewhere gets them only if they were picked by hand.
+    const tools = pin && pin !== 'claude' && !Array.isArray(b.tools) ? [] : pickTools(b.tools, prompt, connectors());
+    if (tools.length && pin && pin !== 'claude') { send(res, 400, { error: `${tools.join(', ')} only work${tools.length > 1 ? '' : 's'} with Claude: set "Who runs it" to Auto or Claude` }); return true; }
+    const task = tasks.create({ repo, repoMode, prompt: prompt.slice(0, 20000), taskClass: cls, vendorPin: pin, modelPin, mode, tools }, t);
     const where = repoMode === 'none' ? 'no repo' : repoMode === 'new' ? `new project ${repo}` : repo;
     if (repoWhy) tasks.addEvent(task.id, 'info', `${repoMode === 'new' ? 'no existing project fits' : repoMode === 'none' ? 'no repo needed' : `picked ${repo}`}: ${repoWhy}`, t);
-    tasks.addEvent(task.id, 'info', `submitted: ${where}, class ${cls}${pin ? `, pinned to ${pin}${modelPin ? ` · ${modelPin}` : ''}` : ''}`, t);
+    tasks.addEvent(task.id, 'info', `submitted: ${where}, class ${cls}${pin ? `, pinned to ${pin}${modelPin ? ` · ${modelPin}` : ''}` : ''}${mode !== 'ask' ? `, ${mode} mode` : ''}${tools.length ? `, with ${tools.join(', ')}` : ''}`, t);
     send(res, 200, task);
     return true;
   }
@@ -334,7 +364,7 @@ async function handleTasks(req: IncomingMessage, res: ServerResponse, p: string,
     if (req.method === 'GET' && !action) {
       const after = Number(url.searchParams.get('after') ?? 0);
       const approvals = store.db.prepare('SELECT * FROM approvals WHERE task_id=? ORDER BY id').all(id);
-      send(res, 200, { task, events: tasks.events(id, after), approvals });
+      send(res, 200, { task, events: tasks.events(id, after), approvals, messages: tasks.messages(id) });
       return true;
     }
     if (req.method !== 'POST') return false;
@@ -343,6 +373,43 @@ async function handleTasks(req: IncomingMessage, res: ServerResponse, p: string,
       tasks.update(id, { status: 'queued', result: null, url: null }, t);
       tasks.addEvent(id, 'info', 'retry requested', t);
       send(res, 200, tasks.get(id));
+      return true;
+    }
+    // A message to the session. While it runs: queued for the end of the agent's turn, or sent now (steers or
+    // interrupts it). After it finished: a follow-up, which runs it again in the same session. side: a question
+    // answered apart from the task.
+    if (action === 'message') {
+      const b = await json();
+      const text = String(b.text ?? '').trim();
+      if (!text) { send(res, 400, { error: 'empty message' }); return true; }
+      const kind = asKind(b.how);
+      const mode = b.mode && MODES.includes(b.mode) ? asMode(b.mode) : null;
+      if (kind === 'side') { send(res, 200, { message: tasks.addMessage(id, 'side', text, t), task }); return true; }
+      if (mode && mode !== task.mode) { tasks.update(id, { mode }, t); tasks.addEvent(id, 'info', `mode: ${task.mode} → ${mode}`, t); }
+      const message = tasks.addMessage(id, kind, text, t);
+      if (!ACTIVE.includes(task.status) && task.status !== 'queued') {
+        tasks.update(id, { status: 'queued', result: null }, t);
+        tasks.addEvent(id, 'status', 'queued', t);
+      }
+      send(res, 200, { message, task: tasks.get(id) });
+      return true;
+    }
+    if (action === 'unqueue') {
+      send(res, 200, { ok: tasks.dropMessage(Number((await json()).message), id) });
+      return true;
+    }
+    if (action === 'mode') {
+      const mode = asMode((await json()).mode);
+      if (mode !== task.mode) { tasks.update(id, { mode }, t); tasks.addEvent(id, 'info', `mode: ${task.mode} → ${mode}`, t); }
+      send(res, 200, tasks.get(id));
+      return true;
+    }
+    // A worker's answer to a side question.
+    if (action === 'answer') {
+      const b = await json();
+      const ok = tasks.answerMessage(Number(b.message), id, String(b.text ?? ''), t);
+      if (ok && typeof b.sideSession === 'string' && b.sideSession) tasks.update(id, { sideSession: b.sideSession.slice(0, 200) }, t);
+      send(res, 200, { ok });
       return true;
     }
     if (action === 'cancel') {
@@ -356,7 +423,9 @@ async function handleTasks(req: IncomingMessage, res: ServerResponse, p: string,
       const b = await json();
       for (const e of (b.events ?? []).slice(0, 500)) tasks.addEvent(id, String(e.kind ?? 'info').slice(0, 16), String(e.text ?? ''), Number(e.at) || t);
       if (b.heartbeat && ACTIVE.includes(task.status)) tasks.update(id, { heartbeat: t }, t);
-      send(res, 200, { cancelled: task.status === 'cancelled' });
+      // While the agent is in a turn its worker takes the user's messages here; otherwise they wait for the next run.
+      const messages = b.accepting && ACTIVE.includes(task.status) ? tasks.takeMessages(id).map((x) => ({ id: x.id, kind: x.kind, text: x.text })) : [];
+      send(res, 200, { cancelled: task.status === 'cancelled', mode: task.mode, messages });
       return true;
     }
     if (action === 'update') {
@@ -368,6 +437,11 @@ async function handleTasks(req: IncomingMessage, res: ServerResponse, p: string,
       tasks.update(id, { ...patch, heartbeat: t }, t);
       if (patch.status && patch.status !== task.status) tasks.addEvent(id, 'status', patch.status, t);
       if (FINAL.includes(patch.status) && !FINAL.includes(task.status)) costs.finish(id, vendorsUsed(id, patch.vendor ?? task.vendor), t);
+      // Messages that arrived too late for this run are a follow-up: it goes straight back in the queue.
+      if (FINAL.includes(patch.status) && tasks.waiting(id) > 0) {
+        tasks.update(id, { status: 'queued' }, t);
+        tasks.addEvent(id, 'status', 'queued', t);
+      }
       send(res, 200, { ok: true });
       return true;
     }
@@ -475,7 +549,8 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   if (req.method === 'GET' && p === '/api/route') {
     const cfg = loadCfg();
     const left = Math.max(0, (cfg.overflow?.monthly_cap_usd ?? 0) - store.spentThisMonth(now(), undefined, Object.keys(extras(cfg))));
-    return send(res, 200, route({ text: url.searchParams.get('task') ?? '', cls: url.searchParams.get('class') ?? undefined }, verdicts(cfg), cfg, left));
+    const text = url.searchParams.get('task') ?? '';
+    return send(res, 200, { ...route({ text, cls: url.searchParams.get('class') ?? undefined }, verdicts(cfg), cfg, left), tools: pickTools('auto', text, connectors()) });
   }
   if (req.method === 'GET' && p.startsWith('/api/history/')) {
     const [, , , vendor, window] = p.split('/');

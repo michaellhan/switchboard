@@ -1,9 +1,25 @@
-// Runs Codex tasks as app-server threads: workspace-write sandbox (network off), approvals on request,
-// which arrive as server requests and are answered from the phone.
+// Runs Codex tasks as app-server threads. ask mode: workspace-write sandbox (network off), approvals on
+// request, which arrive as server requests and are answered from the phone. auto: the same sandbox, with
+// Codex's own reviewer answering instead of the phone. bypass: no sandbox, never asks. plan: read-only.
+// A turn can be steered while it runs (turn/steer), and a thread can be forked for a side chat.
 import type { Driver, RunOpts, RunResult } from './types.ts';
 import { RATE_LIMIT_RE, tryJson } from './types.ts';
 import type { CodexClient } from '../readers/codex.ts';
 import { costUsd, type Price } from '../extra.ts';
+import type { Mode } from '../session.ts';
+
+/** How each mode maps to Codex's sandbox and approval settings. An extra provider has no reviewer of its own,
+ *  so auto there stays in the sandbox and never asks. */
+export function codexPolicy(mode: Mode, provider = false) {
+  switch (mode) {
+    case 'plan': return { sandbox: 'read-only', approvalPolicy: 'never', sandboxPolicy: { type: 'readOnly' } };
+    case 'bypass': return { sandbox: 'danger-full-access', approvalPolicy: 'never', sandboxPolicy: { type: 'dangerFullAccess' } };
+    case 'auto': return provider
+      ? { sandbox: 'workspace-write', approvalPolicy: 'never', sandboxPolicy: { type: 'workspaceWrite' } }
+      : { sandbox: 'workspace-write', approvalPolicy: 'on-request', sandboxPolicy: { type: 'workspaceWrite' }, approvalsReviewer: 'auto_review' };
+    default: return { sandbox: 'workspace-write', approvalPolicy: 'on-request', sandboxPolicy: { type: 'workspaceWrite' }, approvalsReviewer: 'user' };
+  }
+}
 
 // provider: run on one of the extra model providers (src/extra.ts) instead of the ChatGPT subscription.
 export interface CodexOpts { vendor?: string; provider?: string; price?: (model: string) => Price | undefined }
@@ -15,15 +31,19 @@ export const codexDriver = (client: CodexClient, x: CodexOpts = {}): Driver => (
       return { ok: false, rateLimited: false, text: '', sessionId: null, costUsd: 0, error: 'Codex API overflow is not set up (Claude handles overflow)' };
     }
     let threadId = o.sessionId ?? null;
-    const policy = o.readOnly ? 'never' : 'on-request';
-    const sandbox = o.readOnly ? 'read-only' : 'workspace-write';
+    const pol = codexPolicy(o.readOnly ? 'plan' : o.mode ?? 'ask', !!x.provider);
+    const start = { sandbox: pol.sandbox, approvalPolicy: pol.approvalPolicy, ...(pol.approvalsReviewer ? { approvalsReviewer: pol.approvalsReviewer } : {}) };
     const prov = x.provider ? { modelProvider: x.provider } : {};
     try {
-      if (threadId) {
-        await client.request('thread/resume', { threadId, cwd: o.cwd, ...prov }).catch(() => { threadId = null; });
+      if (threadId && o.fork) {
+        const res = await client.request('thread/fork', { threadId, cwd: o.cwd, ...start, ...prov });
+        threadId = res?.thread?.id ?? res?.threadId ?? null;
+        if (!threadId) throw new Error('thread/fork returned no thread id');
+      } else if (threadId) {
+        await client.request('thread/resume', { threadId, cwd: o.cwd, ...start, ...prov }).catch(() => { threadId = null; });
       }
       if (!threadId) {
-        const res = await client.request('thread/start', { cwd: o.cwd, model: o.model, sandbox, approvalPolicy: policy, serviceName: 'switchboard', ...prov });
+        const res = await client.request('thread/start', { cwd: o.cwd, model: o.model, ...start, serviceName: 'switchboard', ...prov });
         threadId = res?.thread?.id ?? res?.threadId ?? null;
         if (!threadId) throw new Error('thread/start returned no thread id');
       }
@@ -51,9 +71,13 @@ export const codexDriver = (client: CodexClient, x: CodexOpts = {}): Driver => (
         if (turnId) client.request('turn/interrupt', { threadId: tid, turnId }).catch(() => {});
         finish({ ok: false, rateLimited: false, text: lastMessage, sessionId: tid, costUsd: 0, error: 'timed out' });
       }, o.timeoutMs);
+      // Stopped from outside (cancel, or the user redirecting the turn): wait for Codex to report the turn
+      // over, so its last event can't be mistaken for the end of the next turn on this thread.
       o.signal?.addEventListener('abort', () => {
-        if (turnId) client.request('turn/interrupt', { threadId: tid, turnId }).catch(() => {});
-        finish({ ok: false, rateLimited: false, text: lastMessage, sessionId: tid, costUsd: 0, error: 'cancelled' });
+        const stopped = () => finish({ ok: false, rateLimited: false, text: lastMessage, sessionId: tid, costUsd: 0, error: 'cancelled' });
+        if (!turnId) { stopped(); return; }
+        client.request('turn/interrupt', { threadId: tid, turnId }).catch(() => {});
+        setTimeout(stopped, 8000);
       });
 
       const listener = (method: string, params: any) => {
@@ -81,6 +105,7 @@ export const codexDriver = (client: CodexClient, x: CodexOpts = {}): Driver => (
           o.onEvent('error', JSON.stringify(params).slice(0, 500));
         } else if (method === 'turn/completed') {
           const t = params.turn ?? {};
+          if (turnId && t.id && t.id !== turnId) return; // an earlier turn on this thread
           const err = t.error ? `${t.error.message ?? ''} ${JSON.stringify(t.error.codexErrorInfo ?? '')}` : '';
           const ok = t.status === 'completed' && !t.error;
           finish({
@@ -110,10 +135,17 @@ export const codexDriver = (client: CodexClient, x: CodexOpts = {}): Driver => (
         return { decision: 'decline' };
       });
 
-      const turn: any = { threadId: tid, input: [{ type: 'text', text: o.prompt }], model: o.model };
+      // The mode is set per turn too, so a thread started in one mode can carry on in another.
+      const turn: any = { threadId: tid, input: [{ type: 'text', text: o.prompt }], model: o.model, approvalPolicy: pol.approvalPolicy, sandboxPolicy: pol.sandboxPolicy };
+      if (pol.approvalsReviewer) turn.approvalsReviewer = pol.approvalsReviewer;
       if (o.schema) turn.outputSchema = o.schema;
       client.request('turn/start', turn).then(
-        (r) => { turnId = r?.turn?.id ?? null; },
+        (r) => {
+          turnId = r?.turn?.id ?? null;
+          if (turnId) o.onControl?.({
+            steer: (text) => done ? Promise.resolve(false) : client.request('turn/steer', { threadId: tid, expectedTurnId: turnId, input: [{ type: 'text', text }] }).then(() => true, () => false),
+          });
+        },
         (e) => finish({ ok: false, rateLimited: RATE_LIMIT_RE.test(String(e)), text: '', sessionId: tid, costUsd: 0, error: String(e?.message ?? e) }),
       );
     });

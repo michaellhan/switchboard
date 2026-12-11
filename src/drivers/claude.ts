@@ -6,17 +6,24 @@ import type { Driver, RunOpts, RunResult } from './types.ts';
 import { RATE_LIMIT_RE } from './types.ts';
 import { parseRateLimitEvent } from '../readers/claude.ts';
 
-// Bash runs inside Claude Code's sandbox (writes limited to the worktree, network off) and is auto-approved
-// there; edits inside the worktree are auto-accepted; anything else asks the phone.
+// ask mode: Bash runs inside Claude Code's sandbox (writes limited to the worktree, network off) and is
+// auto-approved there; edits inside the worktree are auto-accepted; anything else asks the phone.
+// auto mode: the same sandbox, but Claude Code's own classifier decides instead of the phone.
+// bypass mode: no sandbox and no prompts. plan mode (and reviewers): read-only.
 const SANDBOX = { sandbox: { enabled: true, autoAllowBashIfSandboxed: true } };
 
 export function claudeArgs(o: RunOpts): string[] {
   const a = ['-p', '--output-format', 'stream-json', '--input-format', 'stream-json', '--verbose', '--model', o.model];
-  if (o.readOnly) a.push('--permission-mode', 'plan', '--permission-prompts', 'none');
-  else a.push('--permission-mode', 'acceptEdits', '--settings', JSON.stringify(SANDBOX),
+  const mode = o.readOnly ? 'plan' : o.mode ?? 'ask';
+  if (mode === 'plan') a.push('--permission-mode', 'plan', '--permission-prompts', 'none');
+  else if (mode === 'bypass') a.push('--dangerously-skip-permissions');
+  else a.push('--permission-mode', mode === 'auto' ? 'auto' : 'acceptEdits', '--settings', JSON.stringify(SANDBOX),
     '--permission-prompt-tool', 'stdio', '--permission-prompts', 'host');
+  if (o.tools?.allow.length) a.push('--allowedTools', o.tools.allow.join(','));
+  if (o.tools?.deny.length) a.push('--disallowedTools', o.tools.deny.join(','));
+  for (const d of o.addDirs ?? []) a.push('--add-dir', d);
   if (o.schema) a.push('--json-schema', JSON.stringify(o.schema));
-  if (o.sessionId) a.push('--resume', o.sessionId);
+  if (o.sessionId) { a.push('--resume', o.sessionId); if (o.fork) a.push('--fork-session'); }
   if (o.billing === 'api') {
     a.push('--bare');
     if (o.budgetUsd) a.push('--max-budget-usd', o.budgetUsd.toFixed(2));
@@ -30,7 +37,8 @@ export const claudeDriver = (bin = 'claude'): Driver => ({
     const env = { ...process.env };
     if (o.billing !== 'api') delete env.ANTHROPIC_API_KEY; // subscription runs must not silently bill the API key
     const p = spawn(bin, claudeArgs(o), { cwd: o.cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
-    let sessionId: string | null = o.sessionId ?? null;
+    // A fork gets its own id, so the one it was copied from must not be reported back.
+    let sessionId: string | null = o.fork ? null : o.sessionId ?? null;
     let final: any = null;
     let stderr = '';
     let done = false;

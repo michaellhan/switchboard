@@ -1,5 +1,6 @@
 // Task queue, per-task event log and pending approvals, in the daemon's SQLite file.
 import type { DatabaseSync } from 'node:sqlite';
+import type { Mode, MessageKind } from './session.ts';
 
 export type TaskStatus =
   | 'queued' | 'running' | 'testing' | 'reviewing' | 'merging' | 'deploying'
@@ -30,6 +31,21 @@ export interface Task {
   review: string | null; // JSON from reviewer
   url: string | null;    // PR URL or merged commit
   heartbeat: number | null;
+  mode: Mode;            // permission mode; can change while it runs
+  tools: string[];       // connectors turned on for it (Gmail, Google Calendar, …); these run on Claude
+  sideSession: string | null; // the side chat's own session, forked from the task's
+}
+
+/** Something the user sent to a task after it started. */
+export interface Message {
+  id: number;
+  taskId: number;
+  at: number;
+  kind: MessageKind;
+  text: string;
+  state: 'pending' | 'sent' | 'done' | 'dropped'; // sent: handed to the worker; done: a side question with its answer
+  answer: string | null;
+  answeredAt: number | null;
 }
 
 /** pick: the user chose the repo; guess: switchboard chose it; new: create it first; none: no repo, a scratch folder. */
@@ -40,12 +56,15 @@ const row = (r: any): Task => ({
   taskClass: r.task_class, vendorPin: r.vendor_pin, modelPin: r.model_pin ?? null, status: r.status, host: r.host, vendor: r.vendor,
   model: r.model, billing: r.billing, branch: r.branch, sessionId: r.session_id, attempts: r.attempts,
   result: r.result, review: r.review, url: r.url, heartbeat: r.heartbeat,
+  mode: r.mode ?? 'ask', tools: safeList(r.tools), sideSession: r.side_session ?? null,
 });
+const safeList = (s: any): string[] => { try { const j = JSON.parse(s ?? '[]'); return Array.isArray(j) ? j.map(String) : []; } catch { return []; } };
+const msg = (r: any): Message => ({ id: r.id, taskId: r.task_id, at: r.at, kind: r.kind, text: r.text, state: r.state, answer: r.answer ?? null, answeredAt: r.answered_at ?? null });
 
 const COLS: Record<string, string> = {
   status: 'status', host: 'host', vendor: 'vendor', model: 'model', billing: 'billing', branch: 'branch',
   sessionId: 'session_id', attempts: 'attempts', result: 'result', review: 'review', url: 'url',
-  heartbeat: 'heartbeat', taskClass: 'task_class',
+  heartbeat: 'heartbeat', taskClass: 'task_class', mode: 'mode', sideSession: 'side_session',
 };
 
 export class Tasks {
@@ -70,12 +89,21 @@ export class Tasks {
     `);
     try { this.db.exec('ALTER TABLE tasks ADD COLUMN model_pin TEXT'); } catch {} // already there
     try { this.db.exec("ALTER TABLE tasks ADD COLUMN repo_mode TEXT NOT NULL DEFAULT 'pick'"); } catch {}
+    try { this.db.exec("ALTER TABLE tasks ADD COLUMN mode TEXT NOT NULL DEFAULT 'ask'"); } catch {}
+    try { this.db.exec("ALTER TABLE tasks ADD COLUMN tools TEXT NOT NULL DEFAULT '[]'"); } catch {}
+    try { this.db.exec('ALTER TABLE tasks ADD COLUMN side_session TEXT'); } catch {}
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS messages (
+        id INTEGER PRIMARY KEY, task_id INTEGER NOT NULL, at INTEGER NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL,
+        state TEXT NOT NULL DEFAULT 'pending', answer TEXT, answered_at INTEGER);
+      CREATE INDEX IF NOT EXISTS messages_task ON messages(task_id, id);
+    `);
   }
 
-  create(t: { repo: string; repoMode?: RepoMode; prompt: string; taskClass: string; vendorPin?: string | null; modelPin?: string | null }, now: number): Task {
+  create(t: { repo: string; repoMode?: RepoMode; prompt: string; taskClass: string; vendorPin?: string | null; modelPin?: string | null; mode?: Mode; tools?: string[] }, now: number): Task {
     const r = this.db.prepare(
-      'INSERT INTO tasks (created_at, updated_at, repo, repo_mode, prompt, task_class, vendor_pin, model_pin, status) VALUES (?,?,?,?,?,?,?,?,?) RETURNING *',
-    ).get(now, now, t.repo, t.repoMode ?? 'pick', t.prompt, t.taskClass, t.vendorPin ?? null, t.modelPin ?? null, 'queued');
+      'INSERT INTO tasks (created_at, updated_at, repo, repo_mode, prompt, task_class, vendor_pin, model_pin, status, mode, tools) VALUES (?,?,?,?,?,?,?,?,?,?,?) RETURNING *',
+    ).get(now, now, t.repo, t.repoMode ?? 'pick', t.prompt, t.taskClass, t.vendorPin ?? null, t.modelPin ?? null, 'queued', t.mode ?? 'ask', JSON.stringify(t.tools ?? []));
     return row(r);
   }
 
@@ -124,6 +152,46 @@ export class Tasks {
 
   events(taskId: number, after = 0, limit = 500) {
     return this.db.prepare('SELECT id, at, kind, text FROM events WHERE task_id=? AND id>? ORDER BY id LIMIT ?').all(taskId, after, limit);
+  }
+
+  // --- messages to a task after it started ---
+  addMessage(taskId: number, kind: MessageKind, text: string, now: number): Message {
+    return msg(this.db.prepare('INSERT INTO messages (task_id, at, kind, text) VALUES (?,?,?,?) RETURNING *').get(taskId, now, kind, text.slice(0, 20000)));
+  }
+
+  messages(taskId: number): Message[] {
+    return (this.db.prepare("SELECT * FROM messages WHERE task_id=? AND state!='dropped' ORDER BY id").all(taskId) as any[]).map(msg);
+  }
+
+  /** Messages for the agent (not side questions) that no worker has taken yet. */
+  waiting(taskId: number): number {
+    return Number((this.db.prepare("SELECT COUNT(*) AS n FROM messages WHERE task_id=? AND state='pending' AND kind!='side'").get(taskId) as any).n);
+  }
+
+  /** Hand a task's waiting messages to its worker: each is given out once. */
+  takeMessages(taskId: number): Message[] {
+    return (this.db.prepare("UPDATE messages SET state='sent' WHERE task_id=? AND state='pending' AND kind!='side' RETURNING *").all(taskId) as any[])
+      .map(msg).sort((a, b) => a.id - b.id);
+  }
+
+  /** Side questions nobody is answering yet, oldest first, with their tasks. */
+  pendingSide(): { message: Message; task: Task }[] {
+    return (this.db.prepare("SELECT * FROM messages WHERE state='pending' AND kind='side' ORDER BY id LIMIT 20").all() as any[])
+      .map((r) => ({ message: msg(r), task: this.get(r.task_id)! })).filter((x) => x.task);
+  }
+
+  sendSide(id: number): boolean {
+    return Number(this.db.prepare("UPDATE messages SET state='sent' WHERE id=? AND state='pending'").run(id).changes) === 1;
+  }
+
+  answerMessage(id: number, taskId: number, answer: string, now: number): boolean {
+    return Number(this.db.prepare("UPDATE messages SET state='done', answer=?, answered_at=? WHERE id=? AND task_id=? AND kind='side'")
+      .run(answer.slice(0, 20000), now, id, taskId).changes) === 1;
+  }
+
+  /** Take back a message that hasn't been delivered. */
+  dropMessage(id: number, taskId: number): boolean {
+    return Number(this.db.prepare("UPDATE messages SET state='dropped' WHERE id=? AND task_id=? AND state='pending'").run(id, taskId).changes) === 1;
   }
 
   addApproval(a: { taskId: number; vendor: string; summary: string; detail: string }, now: number): number {
