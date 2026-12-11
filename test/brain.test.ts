@@ -120,7 +120,7 @@ test('sync between Macs: new docs copy over, re-indexed docs are replaced, copie
     return done;
   };
   mini.add({ source: 'agy', session: 'a1', project: 'x', role: 'user', at: 1, text: 'first draft of the menu parser' });
-  mini.add({ source: 'claude', session: 'c1', project: 'x', role: 'user', at: 2, text: 'deploy bergmenu' });
+  mini.add({ source: 'claude', session: 'c1', project: 'x', role: 'user', at: 2, text: 'deploy bergmenu\u2028now\u2029please' });
   mac.add({ source: 'codex', session: 'k1', project: 'y', role: 'user', at: 3, text: 'tune the solver' });
   assert.deepEqual(await copy(mini, mac, 'mini'), { added: 2, pruned: 0 });
   assert.equal(mac.search('bergmenu')[0].host, 'mini');

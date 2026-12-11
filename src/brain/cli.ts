@@ -121,16 +121,19 @@ export function selfName(): string {
   try { return JSON.parse(readFileSync(join(homedir(), '.switchboard', 'client.json'), 'utf8')).host || hostname(); } catch { return hostname(); }
 }
 
+// Node's readline also ends lines at U+2028/U+2029, which JSON.stringify leaves raw.
+const line = (o: any) => JSON.stringify(o).replace(/[\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16)) + '\n';
+
 export function writeExport(b: Brain, after: number, out: Writable): Promise<void> {
   return new Promise((resolve, reject) => {
     out.on('error', reject);
     const it = b.localDocsAfter(after);
-    out.write(JSON.stringify({ ids: b.localIdDeltas() }) + '\n');
+    out.write(line({ ids: b.localIdDeltas() }));
     const pump = () => {
       for (;;) {
         const r = it.next();
         if (r.done) { out.end(resolve); return; }
-        if (!out.write(JSON.stringify(r.value) + '\n')) { out.once('drain', pump); return; }
+        if (!out.write(line(r.value))) { out.once('drain', pump); return; }
       }
     };
     pump();
@@ -141,9 +144,9 @@ export async function readImport(b: Brain, host: string, input: Readable): Promi
   let first = true, added = 0, pruned = 0, batch: any[] = [];
   const max = b.peerMax(host);
   const flush = () => { const rows = batch; batch = []; b.tx(() => { for (const r of rows) b.add(r, null, host, r.id); }); };
-  for await (const line of createInterface({ input, crlfDelay: Infinity })) {
-    if (!line) continue;
-    const m = JSON.parse(line);
+  for await (const l of createInterface({ input, crlfDelay: Infinity })) {
+    if (!l) continue;
+    const m = JSON.parse(l);
     if (first) { first = false; pruned = b.prunePeer(host, m.ids ?? []); continue; }
     if (m.id <= max) continue;
     batch.push(m); added++;
@@ -178,8 +181,8 @@ export async function syncPeers(b: Brain, log = console.log) {
       push.stdout.on('data', (d) => { out += d; });
       push.stderr.on('data', (d) => { out += d; });
       const pushed = new Promise<number>((r) => push.on('close', (c) => r(c ?? 1)));
-      await writeExport(b, theirs, push.stdin);
-      if (await pushed) throw new Error(`push: ${out.trim().slice(-300)}`);
+      const wrote = await writeExport(b, theirs, push.stdin).then(() => '', (e) => String(e.message));
+      if ((await pushed) || wrote) throw new Error(`push: ${wrote} ${out.trim().slice(-400)}`);
       log(`brain sync ${peer}: got ${got.added} (dropped ${got.pruned}); sent: ${out.trim()}`);
     } catch (e: any) { log(`brain sync ${peer}: skipped (${e.message})`); }
   }
