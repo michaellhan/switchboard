@@ -12,8 +12,8 @@ import { ollamaEmbed, type Embedder } from './brain/embed.ts';
 
 export const PROJECTS = process.env.SB_PROJECTS ?? join(homedir(), 'projects');
 export type Guess = {
-  mode: 'repo' | 'new';
-  repo: string;                 // for mode 'new': the folder to create, e.g. sites/recipe-scaler
+  mode: 'repo' | 'new' | 'none';
+  repo: string;                 // for mode 'new': the folder to create, e.g. sites/recipe-scaler; '' for 'none'
   sure: boolean;                // named in the prompt, or a clear winner
   why: string;
   alternatives: { repo: string; score: number }[];
@@ -76,6 +76,9 @@ export function newProject(prompt: string, repos: string[], hint?: string): { re
   return { repo: `${topic}/${name}`, topic };
 }
 
+const QUESTION = /^(what|who|whom|whose|when|where|why|how|which|is|are|was|were|do|does|did|can|could|should|would|will|explain|summari[sz]e|compare|tell me|give me|recommend|research|find out)\b|\?\s*$/i;
+const BUILD = /\b(build|make|create|write|add|fix|implement|refactor|deploy|code|script|app|site|website|repo|bug|feature|test)\b/i;
+
 type Related = (q: string) => Promise<{ project: string; score: number }[]>;
 /** Asks a chat model; returns its reply text. */
 export type Ask = (system: string, user: string) => Promise<string>;
@@ -88,8 +91,8 @@ export function summary(repo: string, root = PROJECTS): string {
 }
 
 const PICK_SYSTEM = `You route coding tasks to the right project folder. Reply with JSON only:
-{"repo": "<one of the listed paths, or empty>", "new_topic": "<topic folder if no listed project fits>", "new_name": "<short kebab-case folder name for a new project>", "confidence": <0..1>, "why": "<under 15 words>"}
-Pick a listed project only when the task is clearly about it (fixing, extending or using it). A new, unrelated idea gets an empty repo and a new_topic and new_name. Topic folders: ${'${TOPICS}'}.`;
+{"kind": "repo" | "new" | "none", "repo": "<one of the listed paths, or empty>", "new_topic": "<topic folder if no listed project fits>", "new_name": "<short kebab-case folder name for a new project>", "confidence": <0..1>, "why": "<under 15 words>"}
+Pick a listed project only when the task is clearly about it (fixing, extending or using it). A new, unrelated thing to build and keep (an app, site, tool or script) is kind "new" with a new_topic and new_name. A question, research, advice, writing, a one-off lookup or calculation, or anything with no code to keep is kind "none". Topic folders: ${'${TOPICS}'}.`;
 
 
 export class Guesser {
@@ -129,6 +132,7 @@ export class Guesser {
     } catch { return null; }
     const conf = Math.max(0, Math.min(1, Number(j.confidence) || 0));
     const why = String(j.why ?? '').slice(0, 140);
+    if (j.kind === 'none') return { mode: 'none', repo: '', sure: conf >= 0.7, why: why || 'nothing to keep in a project', alternatives: [] };
     if (typeof j.repo === 'string' && repos.includes(j.repo)) {
       return { mode: 'repo', repo: j.repo, sure: conf >= 0.7, why: why || 'picked by the model', alternatives: [] };
     }
@@ -170,7 +174,9 @@ export class Guesser {
     const history = [...new Set(past.filter((h) => h.score >= 0.6).map((h) => repoForProject(h.project, repos)).filter((r): r is string => !!r))].slice(0, 5);
     const picked = await this.byModel(text, repos, history);
     if (picked) return picked;
-    // 3. Fallback when the model can't be reached: meaning and history on this Mac, never sure.
+    // 3. Fallback when the model can't be reached: a plain question needs no project; otherwise meaning and
+    // history on this Mac. Never sure.
+    if (QUESTION.test(text) && !BUILD.test(text)) return { mode: 'none', repo: '', sure: false, why: 'reads as a question', alternatives: [] };
     const scores = new Map<string, number>(repos.map((r) => [r, 0]));
     let meaningTop = 0;
     try {

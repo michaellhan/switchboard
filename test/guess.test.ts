@@ -42,6 +42,15 @@ test('without the model or embeddings it proposes a new project, never sure', as
   assert.equal(a.mode, 'new'); assert.equal(a.sure, false); assert.match(a.repo, /^sites\/pomodoro/);
 });
 
+test('questions need no repo, from the model or offline', async () => {
+  const a = await new Guesser(noEmbed, null, root, async () => '{"kind":"none","confidence":0.9,"why":"trivia"}').guess('capital of peru', repos);
+  assert.deepEqual([a.mode, a.repo, a.sure], ['none', '', true]);
+  const b = await new Guesser(noEmbed, null, root, null).guess('what is the capital of peru?', repos);
+  assert.deepEqual([b.mode, b.sure], ['none', false]);
+  const c = await new Guesser(noEmbed, null, root, null).guess('how do I add a dark mode to a new site', repos);
+  assert.equal(c.mode, 'new');
+});
+
 test('newProject names and repoForProject labels', () => {
   assert.deepEqual(newProject('make a discord bot called Lunch Pal', repos), { repo: 'bots/lunch-pal', topic: 'bots' });
   assert.equal(newProject('build a website', ['sites/new-project']).repo, 'sites/new-project-2');

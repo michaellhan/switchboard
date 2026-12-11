@@ -305,7 +305,7 @@ async function handleTasks(req: IncomingMessage, res: ServerResponse, p: string,
     const known = knownRepos();
     if (repo === '' || repo === 'auto') {
       const g = await guesser.guess(prompt, known);
-      repo = g.repo; repoMode = g.mode === 'new' ? 'new' : 'guess'; repoWhy = g.why;
+      repo = g.repo; repoMode = g.mode === 'new' ? 'new' : g.mode === 'none' ? 'none' : 'guess'; repoWhy = g.why;
     } else if (repo === 'none') {
       repo = ''; repoMode = 'none';
     } else if (repo.startsWith('new:')) {
@@ -321,7 +321,7 @@ async function handleTasks(req: IncomingMessage, res: ServerResponse, p: string,
     if (modelPin !== null && !/^[\w.:\/-]{1,80}$/.test(modelPin)) { send(res, 400, { error: `pick a model for ${extras(cfg)[pin].name}` }); return true; }
     const task = tasks.create({ repo, repoMode, prompt: prompt.slice(0, 20000), taskClass: cls, vendorPin: pin, modelPin }, t);
     const where = repoMode === 'none' ? 'no repo' : repoMode === 'new' ? `new project ${repo}` : repo;
-    if (repoWhy) tasks.addEvent(task.id, 'info', `${repoMode === 'new' ? 'no existing project fits' : `picked ${repo}`}: ${repoWhy}`, t);
+    if (repoWhy) tasks.addEvent(task.id, 'info', `${repoMode === 'new' ? 'no existing project fits' : repoMode === 'none' ? 'no repo needed' : `picked ${repo}`}: ${repoWhy}`, t);
     tasks.addEvent(task.id, 'info', `submitted: ${where}, class ${cls}${pin ? `, pinned to ${pin}${modelPin ? ` · ${modelPin}` : ''}` : ''}`, t);
     send(res, 200, task);
     return true;

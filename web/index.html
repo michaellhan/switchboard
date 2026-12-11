@@ -396,7 +396,8 @@ function guessWhere() {
 }
 function showGuess(g) {
   const short = g.repo.split('/').pop();
-  $('repo').options[0].text = g.mode === 'new' ? `Auto: new ${short}` : `Auto: ${short}`;
+  $('repo').options[0].text = g.mode === 'none' ? 'Auto: no repo' : g.mode === 'new' ? `Auto: new ${short}` : `Auto: ${short}`;
+  if (g.mode === 'none') return where(`No repo: it answers here${g.why ? ` · ${esc(g.why)}` : ''}`, g.sure ? 'var(--ok)' : 'var(--warn)');
   where(g.mode === 'new'
     ? `New project <b>${esc(g.repo)}</b>${g.why ? ` · ${esc(g.why)}` : ''}`
     : `Goes to <b>${esc(g.repo)}</b>${g.why ? ` · ${esc(g.why)}` : ''}${g.sure ? '' : ' · pick another above if that\'s wrong'}`,
