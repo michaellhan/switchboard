@@ -315,6 +315,15 @@
       "ou/deepseek-v4.1-flash-1017-uncensored",
       "ou/glm-5.3-flash-uncensored",
       "local/sb-gemma4:12b"
-    ]
+    ],
+    "repo_picker": {
+      "_doc": "Picks the project when a task's repo is left on Auto: this source's chat model reads the prompt and a one-line summary of each repo (plus the projects of the closest past chats). Spend counts toward that source's monthly cap. Without it, or when it fails, a local guess is used.",
+      "source": "ou",
+      "model": "glm-5.3-flash-uncensored",
+      "usd_per_mtok": [
+        0.11,
+        0.45
+      ]
+    }
   }
 }

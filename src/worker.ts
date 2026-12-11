@@ -1,6 +1,6 @@
 // switchboard worker: runs on each Mac, claims tasks from the daemon when this machine has room,
 // runs them in a git worktree on the chosen vendor, tests, gets a second-vendor review, then merges or opens a PR.
-import { readFileSync, existsSync, readdirSync, statSync, mkdirSync, symlinkSync } from 'node:fs';
+import { readFileSync, existsSync, readdirSync, statSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { homedir, hostname, loadavg, cpus } from 'node:os';
 import { execFile, execFileSync } from 'node:child_process';
@@ -228,8 +228,60 @@ const TASK_RULES = [
   'Finish with a short summary of what you changed and anything left undone.',
 ].join('\n');
 
+const SCRATCH_RULES = [
+  'There is no project for this task: this folder is scratch space on the user\'s Mac. Put anything you make here.',
+  'Answer or do what is asked, then finish with the answer itself (or a short summary and the file names), written for the user.',
+].join('\n');
+
+/** A task with no repo: the agent works in a scratch folder and its last message is the answer. */
+async function runScratch(r: Run, t: Task, plan: { vendor: string; model: string; billing: string; budgetUsd: number }) {
+  const dir = join(HOME, '.switchboard', 'scratch', `task-${t.id}`);
+  mkdirSync(dir, { recursive: true });
+  r.ev('info', `no repo: working in ${dir} on ${HOST} with ${plan.vendor}/${plan.model}`);
+  const res = await DRIVERS[plan.vendor].run({
+    cwd: dir, prompt: `${t.prompt}\n\n${SCRATCH_RULES}`, model: plan.model, billing: plan.billing as any, sessionId: t.sessionId,
+    timeoutMs: (reposCfg().task?.timeout_min ?? 90) * 60000, budgetUsd: plan.budgetUsd, signal: r.ac.signal,
+    onEvent: (k, x) => r.ev(k, x), approve: (s, d) => r.approve(plan.vendor, s, d),
+    onQuota: (snaps) => { api('POST', '/api/quota/snapshots', { snaps }).catch(() => {}); },
+  });
+  if (res.costUsd > 0) await api('POST', '/api/spend', { vendor: plan.vendor, usd: res.costUsd, note: `task ${t.id}` }).catch(() => {});
+  await r.set({ sessionId: res.sessionId, attempts: (t.attempts ?? 0) + 1 });
+  if (r.ac.signal.aborted) return r.done({});
+  if (res.rateLimited) return r.done({ status: 'held', result: `${plan.vendor} hit its usage limit; press Retry after a reset` });
+  if (!res.ok) return r.done({ status: 'failed', result: res.error ?? 'no result' });
+  const files = readdirSync(dir).filter((f) => !f.startsWith('.'));
+  const where = files.length ? `\n\nFiles (${files.length}) in ${dir} on ${HOST}: ${files.slice(0, 12).join(', ')}${files.length > 12 ? ', …' : ''}` : '';
+  await r.done({ status: 'answered', result: (res.text.slice(0, 6000) + where).trim() });
+}
+
+/** A new project: ~/projects/<topic>/<name> with a first commit, and a private GitHub repo it pushes to. */
+async function createProject(r: Run, t: Task): Promise<void> {
+  const dir = join(PROJECTS, t.repo);
+  const name = t.repo.split('/').pop()!;
+  mkdirSync(dir, { recursive: true });
+  const title = t.prompt.split('\n')[0].slice(0, 200);
+  writeFileSync(join(dir, 'README.md'), `# ${name}\n\n${title}\n`);
+  for (const args of [['init', '-q', '-b', 'main'], ['add', '-A'], ['commit', '-q', '-m', `Start ${name}`]]) {
+    const g = await G.git(dir, ...args);
+    if (g.code !== 0) throw new Error(`git ${args[0]} failed in ${dir}: ${g.out.slice(-300)}`);
+  }
+  r.ev('info', `new project: created ${dir}`);
+  const gh = await G.shell(`gh repo create ${JSON.stringify(name)} --private --source . --remote origin --push`, dir, 120000);
+  r.ev(gh.code === 0 ? 'info' : 'error', gh.code === 0
+    ? `new project: private GitHub repo created and pushed (${gh.out.trim().split('\n').pop()})`
+    : `new project: couldn't create the GitHub repo, so it stays on this Mac for now\n${gh.out.slice(-600)}`);
+  caps.repos = listRepos();
+}
+
 async function runTask(t: Task, plan: { vendor: string; model: string; billing: string; reviewer: any; budgetUsd: number }) {
   const r = new Run(t);
+  if (t.repoMode === 'none') {
+    try { await runScratch(r, t, plan); } catch (e: any) { await r.done({ status: 'failed', result: `worker error: ${e.message}` }); }
+    return;
+  }
+  if (t.repoMode === 'new' && !existsSync(join(PROJECTS, t.repo, '.git'))) {
+    try { await createProject(r, t); } catch (e: any) { await r.done({ status: 'failed', result: `couldn't start the new project: ${e.message}` }); return; }
+  }
   const rule = repoRule(reposCfg(), t.repo);
   const repo = join(PROJECTS, t.repo);
   const wt = join(WT, String(t.id));

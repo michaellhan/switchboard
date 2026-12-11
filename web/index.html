@@ -95,6 +95,12 @@
   .ink { background: var(--text); color: var(--bg); border: 1px solid var(--text); font-weight: 600; }
   .quiet { background: var(--inset); color: var(--text); border: 1px solid var(--rule); font-weight: 500; text-decoration: none; display: inline-block; }
   .quiet.bad { color: var(--bad); }
+  .pill { font: inherit; font-size: 14px; color: var(--text); background: var(--inset); border: 1px solid var(--rule); border-radius: 999px; padding: 6px 12px; width: 190px; outline: 0; }
+  .pill:focus { border-color: var(--muted); }
+  .pill.bad { border-color: var(--bad); }
+  .where { display: flex; gap: 8px; align-items: baseline; margin: 12px 4px 0; font-size: 14px; color: var(--muted); }
+  .where b { color: var(--text); font-weight: 600; }
+  .where .lamp { align-self: center; }
   .toggle { display: inline-flex; align-items: center; gap: 6px; background: var(--inset); color: var(--text); border: 1px solid var(--rule); font-weight: 500; }
   .toggle i { width: 8px; height: 8px; border-radius: 50%; border: 1.5px solid var(--faint); }
   .toggle[aria-pressed="true"] { background: var(--text); color: var(--bg); border-color: var(--text); }
@@ -186,7 +192,8 @@
       <form class="composer" id="ask">
         <textarea id="task" placeholder="Fix the nav overlap on the website's mobile menu…" autocomplete="off" aria-label="What should get done?"></textarea>
         <div class="chips">
-          <select id="repo" required aria-label="Repo"><option value="">Choose repo</option></select>
+          <select id="repo" aria-label="Project"><option value="">Auto project</option><option value="none">No repo</option><option value="new">New project…</option><optgroup label="Projects" id="repos"></optgroup></select>
+          <input id="newname" class="pill" hidden placeholder="topic/name" aria-label="New project folder, as topic/name" autocomplete="off" spellcheck="false">
           <select id="cls" aria-label="Kind of task"><option value="">Auto kind</option></select>
           <select id="pin" aria-label="Who runs it"><option value="">Auto by quota</option><option value="claude">Claude</option><option value="codex">Codex</option><option value="agy">Antigravity</option></select>
           <select id="mdl" hidden aria-label="Model"></select>
@@ -197,6 +204,7 @@
           </button>
         </div>
       </form>
+      <p id="where" class="where" hidden></p>
       <div id="result"></div>
     </section>
     <section id="p-task" hidden></section>
@@ -328,7 +336,8 @@ let previewTimer;
 function preview() {
   clearTimeout(previewTimer);
   const task = $('task').value.trim(), cls = $('cls').value, [pin, mdl] = chosen();
-  $('send').disabled = !task || !$('repo').value;
+  $('send').disabled = !task || !whereOk();
+  guessWhere();
   const e = ((lastState || {}).extra || {})[pin];
   if (e) {
     $('result').innerHTML = `<div class="patch">${jack({ vendor: pin, model: mdl })}</div><p class="dim">${uncOn() ? 'Uncensored model. ' : ''}${
@@ -348,18 +357,62 @@ function preview() {
 }
 $('task').addEventListener('input', preview);
 $('task').addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); $('ask').requestSubmit(); } });
-for (const id of ['repo', 'cls', 'mdl']) $(id).addEventListener('change', preview);
+for (const id of ['cls', 'mdl']) $(id).addEventListener('change', preview);
+$('repo').addEventListener('change', () => {
+  const nw = $('repo').value === 'new';
+  $('newname').hidden = !nw;
+  if (nw) { if (!$('newname').value && lastGuess && lastGuess.mode === 'new') $('newname').value = lastGuess.repo; $('newname').focus(); }
+  preview();
+});
+$('newname').addEventListener('input', preview);
+
+// Where the task goes. Auto asks the daemon to pick a project (or name a new one) a moment after typing stops;
+// the Run uses the same pick, so what this line says is where it lands.
+const NEW_RE = /^[a-z]+\/[a-z0-9][a-z0-9-]{0,39}$/;
+let guessTimer, lastGuess = null, guessFor = '';
+function whereOk() {
+  return $('repo').value !== 'new' || NEW_RE.test($('newname').value.trim());
+}
+function where(html, c, live) { $('where').hidden = !html; $('where').innerHTML = html ? `${lamp(c || 'var(--faint)', live)}<span>${html}</span>` : ''; }
+function guessWhere() {
+  const v = $('repo').value, task = $('task').value.trim();
+  $('newname').classList.toggle('bad', v === 'new' && !!$('newname').value.trim() && !whereOk());
+  if (v === 'none') return where('No repo: it works in a scratch folder and answers here.');
+  if (v === 'new') return where(whereOk() ? `New private repo <b>${esc($('newname').value.trim())}</b>, created in ~/projects and on GitHub.` : 'Name it topic/name, like sites/recipe-scaler.');
+  if (v) return where('');
+  $('repo').options[0].text = 'Auto project';
+  if (!task) { lastGuess = null; guessFor = ''; return where(''); }
+  if (lastGuess && guessFor === task) return showGuess(lastGuess);
+  clearTimeout(guessTimer);
+  guessTimer = setTimeout(async () => {
+    where('Picking a project…', 'var(--faint)', true);
+    try {
+      const g = await api(`/api/tasks/guess?task=${encodeURIComponent(task)}`);
+      if ($('task').value.trim() !== task) return;
+      lastGuess = g; guessFor = task;
+      if (!$('repo').value) showGuess(g);
+    } catch (e) { if ($('task').value.trim() === task) where('Couldn\'t pick yet; it will pick when it runs.'); }
+  }, 1200);
+}
+function showGuess(g) {
+  const short = g.repo.split('/').pop();
+  $('repo').options[0].text = g.mode === 'new' ? `Auto: new ${short}` : `Auto: ${short}`;
+  where(g.mode === 'new'
+    ? `New project <b>${esc(g.repo)}</b>${g.why ? ` · ${esc(g.why)}` : ''}`
+    : `Goes to <b>${esc(g.repo)}</b>${g.why ? ` · ${esc(g.why)}` : ''}${g.sure ? '' : ' · pick another above if that\'s wrong'}`,
+    g.sure ? 'var(--ok)' : 'var(--warn)');
+}
 $('pin').addEventListener('change', () => { fillModels(); preview(); });
 $('ask').onsubmit = async (e) => {
   e.preventDefault();
-  const text = $('task').value.trim(), repo = $('repo').value;
-  if (!text || !repo) return;
+  const text = $('task').value.trim(), v = $('repo').value;
+  if (!text || !whereOk()) return;
+  const repo = v === 'new' ? 'new:' + $('newname').value.trim() : v;
   $('send').disabled = true;
   try {
     const t = await api('/api/tasks', { method: 'POST', body: JSON.stringify({
       repo, prompt: text, class: $('cls').value || undefined, vendor: chosen()[0] || undefined, model: chosen()[1] }) });
-    localStorage.sbRepo = repo;
-    $('task').value = '';
+    $('task').value = ''; $('newname').value = ''; $('repo').value = ''; $('newname').hidden = true;
     preview();
     await loadTasks();
     location.hash = `#task/${t.id}`;
@@ -368,12 +421,12 @@ $('ask').onsubmit = async (e) => {
 
 // ---- the sidebar ----
 const STATUS = { queued: 'Queued', running: 'Running', testing: 'Testing', reviewing: 'In review', merging: 'Merging', deploying: 'Deploying',
-  merged: 'Merged', deployed: 'Deployed', deploy_failed: 'Deploy failed', pr_open: 'PR open', done_local: 'Done, not pushed', no_changes: 'No changes', held: 'Held', failed: 'Failed', cancelled: 'Cancelled' };
+  merged: 'Merged', deployed: 'Deployed', deploy_failed: 'Deploy failed', pr_open: 'PR open', done_local: 'Done, not pushed', no_changes: 'No changes', answered: 'Answered', held: 'Held', failed: 'Failed', cancelled: 'Cancelled' };
 const LIVE = ['queued', 'running', 'testing', 'reviewing', 'merging', 'deploying'];
 // A task's lamp: the colour of whoever is running it while it's live, then the outcome.
 function taskLamp(t) {
   const s = t.status;
-  if (['merged', 'deployed', 'done_local'].includes(s)) return lamp('var(--ok)');
+  if (['merged', 'deployed', 'done_local', 'answered'].includes(s)) return lamp('var(--ok)');
   if (['pr_open', 'held', 'no_changes'].includes(s)) return lamp('var(--warn)');
   if (['failed', 'deploy_failed'].includes(s)) return lamp('var(--bad)');
   if (s === 'queued' || s === 'cancelled') return lamp('var(--faint)');
@@ -389,7 +442,7 @@ function drawList() {
   const d = lastTasks;
   if (!d) return;
   const row = (t) => `<a class="row${t.id === open ? ' on' : ''}" href="#task/${t.id}">${taskLamp(t)}<span><b>${esc(t.prompt.split('\n')[0])}</b>
-    <small>${STATUS[t.status] || esc(t.status)} · ${esc(t.repo)} · ${ago(t.updatedAt, d.now)}</small></span></a>`;
+    <small>${STATUS[t.status] || esc(t.status)} · ${t.repo ? esc(t.repo) : "no repo"} · ${ago(t.updatedAt, d.now)}</small></span></a>`;
   const live = d.tasks.filter((t) => LIVE.includes(t.status)), rest = d.tasks.filter((t) => !LIVE.includes(t.status));
   setHTML($('approvals'), d.approvals.length ? '<div class="label">Needs you</div>' + d.approvals.map(approvalCard).join('') : '');
   setHTML($('tasks'), (live.length ? '<div class="label">Running</div>' + live.map(row).join('') : '')
@@ -478,7 +531,7 @@ async function loadDetail() {
   const url = t.url && /^https?:/.test(t.url) ? `<a class="quiet" href="${esc(t.url)}" target="_blank" rel="noopener">Open link ↗</a>` : '';
   const btns = (live ? `<button class="quiet bad" onclick="act(${t.id},'cancel')">Cancel task</button>` : '')
     + (['held', 'failed', 'cancelled', 'no_changes'].includes(t.status) ? `<button class="ink" onclick="act(${t.id},'retry')">Retry</button>` : '');
-  const meta = [esc(t.repo), pretty(t.taskClass), t.host && esc(t.host), t.vendorPin && `picked ${name(t.vendorPin)}`, t.branch && esc(t.branch)].filter(Boolean).join(' · ');
+  const meta = [t.repo ? esc(t.repo) : (t.repoMode === "none" ? "no repo" : ""), pretty(t.taskClass), t.host && esc(t.host), t.vendorPin && `picked ${name(t.vendorPin)}`, t.branch && esc(t.branch)].filter(Boolean).join(' · ');
   setHTML(el, `<div class="state">${taskLamp(t)}<b>${STATUS[t.status] || esc(t.status)}</b><code>#${t.id}</code></div>
     <h1>${esc(t.prompt.split('\n')[0])}</h1>
     ${t.vendor ? `<div class="patch">${jack({ vendor: t.vendor, model: t.model || '' })}</div>` : ''}
@@ -513,9 +566,8 @@ async function load() {
 }
 async function loadTasks() {
   try { lastTasks = await api('/api/tasks'); } catch (e) { if (e.needToken) askToken(!!localStorage.sbToken); else setHTML($('tasks'), `<p class="dim pad">${esc(e.message)}</p>`); return; }
-  const repo = $('repo'), have = new Set([...repo.options].map((o) => o.value));
-  for (const r of lastTasks.repos) if (!have.has(r)) repo.add(new Option(r, r));
-  if (!repo.value && localStorage.sbRepo && lastTasks.repos.includes(localStorage.sbRepo)) { repo.value = localStorage.sbRepo; preview(); }
+  const group = $('repos'), have = new Set([...group.children].map((o) => o.value));
+  for (const r of lastTasks.repos) if (!have.has(r)) group.append(new Option(r, r));
   drawList();
   drawQuota();
   await loadDetail();

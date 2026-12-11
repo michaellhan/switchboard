@@ -11,12 +11,15 @@ import { route } from './router.ts';
 import { parseStatusline } from './readers/claude.ts';
 import { CodexClient } from './readers/codex.ts';
 import { readAgyUsage } from './readers/agy.ts';
-import { Tasks, ACTIVE, FINAL, type Task } from './tasks.ts';
+import { Tasks, ACTIVE, FINAL, type Task, type RepoMode } from './tasks.ts';
 import { classify } from './router.ts';
 import { repoRule } from './repos.ts';
 import { modelWarnings } from './models.ts';
 import { Costs } from './costs.ts';
-import { extras, isExtra, planExtra, uncensored } from './extra.ts';
+import { extras, isExtra, planExtra, uncensored, readKey } from './extra.ts';
+import { Guesser } from './guess.ts';
+import { Brain } from './brain/db.ts';
+import { related } from './brain/embed.ts';
 import type { Snapshot } from './pace.ts';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -202,7 +205,7 @@ function heartbeat(b: any) {
   if (!b.room) return {};
   const repos = new Set<string>(b.repos ?? []);
   for (const q of tasks.queued()) {
-    if (!repos.has(q.repo)) continue;
+    if (q.repoMode !== 'none' && q.repoMode !== 'new' && !repos.has(q.repo)) continue;
     if (q.taskClass === 'ios' && !b.xcode) continue;
     if (q.host && q.host !== host && workerFresh(q.host)) continue; // a retry prefers the host that has its worktree
     const d = planFor(q, b);
@@ -221,6 +224,35 @@ function heartbeat(b: any) {
     };
   }
   return {};
+}
+
+// The repo for a task left on Auto. The picker model is asked through an extra source's chat API; its spend
+// counts toward that source's monthly cap. The brain (read-only) says which projects similar past chats were in.
+let brainRO: Brain | null = null;
+const guesser = new Guesser(undefined, async (q) => {
+  brainRO ??= new Brain(process.env.BRAIN_DB ?? join(homedir(), '.switchboard', 'brain.db'), true);
+  return related(brainRO, q, { limit: 25 });
+}, undefined, askPicker);
+
+async function askPicker(system: string, user: string): Promise<string> {
+  const cfg = loadCfg();
+  const pc = cfg.extra?.repo_picker;
+  const e = pc && extras(cfg)[pc.source];
+  if (!e) throw new Error('no repo picker configured');
+  if (e.monthly_cap_usd != null && hostedSpent(cfg) >= e.monthly_cap_usd) throw new Error('monthly budget used up');
+  const key = readKey(e);
+  if (!key) throw new Error(`no API key for ${e.name}`);
+  const r = await fetch(`${e.base_url.replace(/\/$/, '')}/chat/completions`, {
+    method: 'POST', signal: AbortSignal.timeout(45_000),
+    headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ model: pc.model, temperature: 0, max_tokens: 1500, messages: [{ role: 'system', content: system }, { role: 'user', content: user }] }),
+  });
+  if (!r.ok) throw new Error(`picker ${r.status}`);
+  const j: any = await r.json();
+  const [pin, pout] = pc.usd_per_mtok ?? [0, 0];
+  const usd = ((j.usage?.prompt_tokens ?? 0) * pin + (j.usage?.completion_tokens ?? 0) * pout) / 1e6;
+  if (usd > 0) store.db.prepare('INSERT INTO spend (at, vendor, usd, note) VALUES (?,?,?,?)').run(now(), pc.source, usd, 'repo picker');
+  return j.choices?.[0]?.message?.content ?? '';
 }
 
 function knownRepos(): string[] {
@@ -256,20 +288,41 @@ async function handleTasks(req: IncomingMessage, res: ServerResponse, p: string,
     send(res, 200, { tasks: tasks.list(60), workers: tasks.workers(), approvals: tasks.pendingApprovals(), repos: knownRepos(), now: t });
     return true;
   }
+  // The composer's preview of where a task left on Auto would go (the same answer Run then uses).
+  if (req.method === 'GET' && p === '/api/tasks/guess') {
+    const text = (url.searchParams.get('task') ?? '').trim();
+    if (!text) { send(res, 400, { error: 'empty prompt' }); return true; }
+    send(res, 200, await guesser.guess(text.slice(0, 4000), knownRepos()));
+    return true;
+  }
   if (req.method === 'POST' && p === '/api/tasks') {
     const b = await json();
-    const repo = String(b.repo ?? '').trim();
+    let repo = String(b.repo ?? '').trim();
     const prompt = String(b.prompt ?? '').trim();
-    if (!/^[\w.-]+(\/[\w.-]+)?$/.test(repo) || repo.includes('..')) { send(res, 400, { error: 'repo must be a folder under ~/projects, like sites/website' }); return true; }
     if (!prompt) { send(res, 400, { error: 'empty prompt' }); return true; }
+    // '' or auto = switchboard picks; none = no repo; new:topic/name = create it.
+    let repoMode: RepoMode = 'pick', repoWhy = '';
+    const known = knownRepos();
+    if (repo === '' || repo === 'auto') {
+      const g = await guesser.guess(prompt, known);
+      repo = g.repo; repoMode = g.mode === 'new' ? 'new' : 'guess'; repoWhy = g.why;
+    } else if (repo === 'none') {
+      repo = ''; repoMode = 'none';
+    } else if (repo.startsWith('new:')) {
+      repo = repo.slice(4).toLowerCase(); repoMode = known.includes(repo) ? 'pick' : 'new';
+    }
+    if (repoMode !== 'none' && (!/^[\w.-]+(\/[\w.-]+)?$/.test(repo) || repo.includes('..'))) { send(res, 400, { error: 'repo must be a folder under ~/projects, like sites/website' }); return true; }
+    if (repoMode === 'new' && !/^[a-z]+\/[a-z0-9][a-z0-9-]{0,39}$/.test(repo)) { send(res, 400, { error: 'a new project needs a topic folder and a short name, like sites/recipe-scaler' }); return true; }
     if (repoRule(loadRepos(), repo).deny) { send(res, 400, { error: `${repo} is closed to switchboard tasks (config/repos.json)` }); return true; }
     const cfg = loadCfg();
     const cls = b.class && cfg.routes[b.class] ? String(b.class) : classify(prompt, cfg).cls;
     const pin = VENDORS.includes(b.vendor) || isExtra(cfg, b.vendor) ? b.vendor : null;
     const modelPin = isExtra(cfg, pin) ? String(b.model ?? '') : null;
     if (modelPin !== null && !/^[\w.:\/-]{1,80}$/.test(modelPin)) { send(res, 400, { error: `pick a model for ${extras(cfg)[pin].name}` }); return true; }
-    const task = tasks.create({ repo, prompt: prompt.slice(0, 20000), taskClass: cls, vendorPin: pin, modelPin }, t);
-    tasks.addEvent(task.id, 'info', `submitted: ${repo}, class ${cls}${pin ? `, pinned to ${pin}${modelPin ? ` · ${modelPin}` : ''}` : ''}`, t);
+    const task = tasks.create({ repo, repoMode, prompt: prompt.slice(0, 20000), taskClass: cls, vendorPin: pin, modelPin }, t);
+    const where = repoMode === 'none' ? 'no repo' : repoMode === 'new' ? `new project ${repo}` : repo;
+    if (repoWhy) tasks.addEvent(task.id, 'info', `${repoMode === 'new' ? 'no existing project fits' : `picked ${repo}`}: ${repoWhy}`, t);
+    tasks.addEvent(task.id, 'info', `submitted: ${where}, class ${cls}${pin ? `, pinned to ${pin}${modelPin ? ` · ${modelPin}` : ''}` : ''}`, t);
     send(res, 200, task);
     return true;
   }
