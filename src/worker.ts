@@ -1,6 +1,6 @@
 // switchboard worker: runs on each Mac, claims tasks from the daemon when this machine has room,
 // runs them in a git worktree on the chosen vendor, tests, gets a second-vendor review, then merges or opens a PR.
-import { readFileSync, existsSync, readdirSync, statSync, mkdirSync } from 'node:fs';
+import { readFileSync, existsSync, readdirSync, statSync, mkdirSync, symlinkSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { homedir, hostname, loadavg, cpus } from 'node:os';
 import { execFile, execFileSync } from 'node:child_process';
@@ -18,7 +18,7 @@ import { repoRule } from './repos.ts';
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const HOME = homedir();
 const PROJECTS = process.env.SB_PROJECTS ?? join(HOME, 'projects');
-const WT = join(HOME, '.switchboard', 'wt');
+const WT = process.env.SB_WT ?? join(HOME, '.switchboard', 'wt');
 const client = loadClient();
 const HOST = process.env.SB_WORKER_HOST ?? client.host ?? hostname().split('.')[0];
 const URL_ = (process.env.SB_URL ?? client.url ?? 'http://127.0.0.1:7788').replace(/\/$/, '');
@@ -129,6 +129,7 @@ class Run {
   }
   async set(patch: Partial<Task>) {
     Object.assign(this.t, patch);
+    await this.flush(); // keep the log in order with status changes
     await api('POST', `/api/tasks/${this.t.id}/update`, patch).catch((e) => this.ev('error', `update failed: ${e.message}`));
   }
   async approve(vendor: string, summary: string, detail: string): Promise<boolean> {
@@ -248,7 +249,7 @@ async function runTask(t: Task, plan: { vendor: string; model: string; billing: 
       return cr;
     };
     review = await reviewOnce();
-    const rounds = reposCfg().task?.fix_rounds ?? 1;
+    const rounds = reposCfg().task?.fix_rounds ?? 2;
     for (let i = 0; i < rounds && (review?.verdict === 'request_changes' || (tests.ran && !tests.ok)); i++) {
       await r.set({ status: 'running' });
       const why = [review?.verdict === 'request_changes' ? fixPrompt(review) : '', tests.ran && !tests.ok ? `The test command \`${testCmd}\` fails:\n${tests.out.slice(-3000)}` : ''].filter(Boolean).join('\n\n');
@@ -279,33 +280,51 @@ async function runTask(t: Task, plan: { vendor: string; model: string; billing: 
       if (c.code !== 0) throw new Error(`commit failed: ${c.err || c.out}`);
     }
 
-    // 5. Merge, PR, or keep local.
-    const testsOk = tests.ran ? tests.ok : false;
-    const reviewOk = review?.verdict === 'approve';
-    // Auto-merge needs a clean review from a second vendor, and passing tests when the repo has them.
-    const autoOk = rule.auto_merge && reviewOk && (tests.ran ? testsOk : true);
+    // 5. Merge and deploy by default; a PR is the last resort.
+    const high = (review?.findings ?? []).filter((f) => f.severity === 'high');
+    const testsBlock = tests.ran && !tests.ok;
+    const strict = rule.require_review === true; // e.g. markets/*: live money needs a clean second-vendor review
+    let why = '';
+    if (!rule.auto_merge) why = 'repo rule (config/repos.json)';
+    else if (testsBlock) why = `tests still fail after ${rounds} fix rounds`;
+    else if (high.length) why = `${high.length} high-severity review findings remain`;
+    else if (strict && review?.verdict !== 'approve') why = review ? 'review requested changes (this repo needs a clean review)' : 'no second-vendor review ran (this repo needs one)';
     if (!origin) {
       await r.done({ status: 'done_local', result: `committed on local branch ${branch} (repo has no origin)`, url: null });
       return;
     }
-    if (autoOk) {
-      for (let i = 0; i < 2; i++) {
-        await G.git(wt, 'fetch', '-q', 'origin', base);
-        const rb = await G.git(wt, 'rebase', '-q', `origin/${base}`);
-        if (rb.code !== 0) { await G.git(wt, 'rebase', '--abort'); break; }
-        const p = await G.git(wt, 'push', '-q', 'origin', `HEAD:refs/heads/${base}`);
-        if (p.code === 0) {
-          const sha = (await G.git(wt, 'rev-parse', '--short', 'HEAD')).out.trim();
-          await r.done({ status: 'merged', result: `merged into ${base} as ${sha}`, url: sha });
-          await G.removeWorktree(repo, wt, branch, true);
-          return;
+    if (!why) {
+      const merged = await mergeAndPush(r, wt, base, vendor, model, billing as string, res.sessionId, timeoutMs, plan.budgetUsd, testCmd);
+      if (merged.ok) {
+        const sha = merged.sha;
+        await r.set({ status: 'merging', url: sha, result: `merged into ${base} as ${sha}` });
+        let dep = await deploy(r, repo, wt, rule);
+        if (dep.status === 'failed') {
+          // One try at fixing it: the agent can't reach the network, but it can fix a build or config error.
+          r.ev('info', `asking ${vendor} to look at the deploy failure`);
+          const fix = await DRIVERS[vendor].run({
+            cwd: wt, model, billing: billing as any, sessionId: res.sessionId, timeoutMs, budgetUsd: plan.budgetUsd, signal: r.ac.signal,
+            prompt: `The change was merged, but the deploy command \`${detectDeploy(wt, rule.deploy)}\` failed:\n${dep.log.slice(-4000)}\n\nIf the failure comes from the code or its build config, fix it. If it is credentials, network or the hosting service, change nothing and say so.\n\n${TASK_RULES}`,
+            onEvent: (k, x) => r.ev(k, x), approve: (s2, d) => r.approve(vendor, s2, d),
+          });
+          if (fix.ok && (await G.changedFiles(wt)).length) {
+            await G.diffText(wt, 'HEAD', 1);
+            await G.git(wt, '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', `Fix deploy for switchboard task #${t.id}`);
+            const again = await mergeAndPush(r, wt, base, vendor, model, billing as string, res.sessionId, timeoutMs, plan.budgetUsd, testCmd);
+            if (again.ok) dep = await deploy(r, repo, wt, rule);
+          }
         }
-        r.ev('info', `push to ${base} rejected, retrying: ${p.err.trim()}`);
+        await r.done(dep.status === 'none'
+          ? { status: 'merged', result: `merged into ${base} as ${sha}; ${dep.note}`, url: sha }
+          : dep.status === 'ok'
+            ? { status: 'deployed', result: `merged into ${base} as ${sha} and deployed (${dep.note})`, url: sha }
+            : { status: 'deploy_failed', result: `merged into ${base} as ${sha}, but the deploy failed: ${dep.note}`, url: sha });
+        await G.removeWorktree(repo, wt, branch, true);
+        return;
       }
-      r.ev('info', 'could not fast-forward main cleanly; opening a PR instead');
-    } else {
-      r.ev('info', `not auto-merging: ${!rule.auto_merge ? 'repo rule (config/repos.json)' : !review ? 'no second-vendor review ran' : !reviewOk ? 'review requested changes' : 'tests failed'}`);
+      why = merged.why;
     }
+    r.ev('info', `opening a PR instead of merging: ${why}`);
     const push = await G.git(wt, 'push', '-q', '-u', 'origin', `HEAD:refs/heads/${branch}`, '--force-with-lease');
     if (push.code !== 0) { await r.done({ status: 'failed', result: `push failed: ${push.err.trim()}` }); return; }
     const prBody = `${body}\n\n${review ? `### Review\n${review.summary}\n\n${review.findings.map((f) => `- **${f.severity}** \`${f.file}:${f.line}\`: ${f.claim}\n  - evidence: ${f.evidence}`).join('\n')}` : ''}\n\n### Agent summary\n${res.text.slice(0, 6000)}`;
@@ -317,6 +336,78 @@ async function runTask(t: Task, plan: { vendor: string; model: string; billing: 
     r.ev('error', String(e?.stack ?? e));
     await r.done({ status: 'failed', result: String(e?.message ?? e).slice(0, 2000) });
   }
+}
+
+
+// Bring the task branch up to date with origin/<base> and push it there. A conflict goes back to the agent
+// once; tests run again after any merge from main.
+async function mergeAndPush(r: Run, wt: string, base: string, vendor: string, model: string, billing: string,
+  sessionId: string | null, timeoutMs: number, budgetUsd: number, testCmd: string | null): Promise<{ ok: true; sha: string } | { ok: false; why: string }> {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    await G.git(wt, 'fetch', '-q', 'origin', base);
+    const behind = (await G.git(wt, 'rev-list', '--count', `HEAD..origin/${base}`)).out.trim() !== '0';
+    if (behind) {
+      const rb = await G.git(wt, 'rebase', '-q', `origin/${base}`);
+      if (rb.code !== 0) {
+        await G.git(wt, 'rebase', '--abort');
+        const m = await G.git(wt, '-c', 'commit.gpgsign=false', 'merge', '--no-edit', '-q', `origin/${base}`);
+        if (m.code !== 0) {
+          const files = (await G.git(wt, 'diff', '--name-only', '--diff-filter=U')).out.trim();
+          r.ev('info', `merge conflict with ${base} in:\n${files}\nasking ${vendor} to resolve it`);
+          const fix = await DRIVERS[vendor].run({
+            cwd: wt, model, billing: billing as any, sessionId, timeoutMs, budgetUsd, signal: r.ac.signal,
+            prompt: `Merging the latest ${base} into this branch left conflicts in:\n${files}\n\nResolve every conflict, keeping both sides' intent. Remove all conflict markers. Do not commit; switchboard will.\n\n${TASK_RULES}`,
+            onEvent: (k, x) => r.ev(k, x), approve: (s, d) => r.approve(vendor, s, d),
+          });
+          const markers = (await G.git(wt, 'grep', '-l', '-E', '^(<<<<<<<|>>>>>>>) ', '--', ...files.split('\n').filter(Boolean))).out.trim();
+          if (!fix.ok || markers) { await G.git(wt, 'merge', '--abort'); return { ok: false, why: `could not resolve merge conflicts with ${base}${markers ? ` (markers left in ${markers})` : ''}` }; }
+          await G.diffText(wt, 'HEAD', 1);
+          const c = await G.git(wt, '-c', 'commit.gpgsign=false', 'commit', '-q', '--no-edit');
+          if (c.code !== 0) return { ok: false, why: `merge commit failed: ${c.err.trim()}` };
+        }
+      }
+      if (testCmd) {
+        const wrapped = onPath('calm') ? `calm ${testCmd}` : testCmd;
+        const s = await G.shell(wrapped, wt, 25 * 60000);
+        r.ev(s.code === 0 ? 'info' : 'error', `tests after updating from ${base}: ${s.code === 0 ? 'passed' : `failed\n${s.out.slice(-2000)}`}`);
+        if (s.code !== 0) return { ok: false, why: `tests fail after merging the latest ${base}` };
+      }
+    }
+    const p = await G.git(wt, 'push', '-q', 'origin', `HEAD:refs/heads/${base}`);
+    if (p.code === 0) return { ok: true, sha: (await G.git(wt, 'rev-parse', '--short', 'HEAD')).out.trim() };
+    r.ev('info', `push to ${base} rejected, retrying: ${p.err.trim()}`);
+  }
+  return { ok: false, why: `${base} kept moving; push rejected 3 times` };
+}
+
+// Local-only files deploy scripts need (env files, secrets) live in the main checkout, never in git.
+const DEPLOY_LOCAL = /(^|\/)(\.env[^/]*|[^/]*\.env|\.dev\.vars|secrets?|\.secrets|credentials[^/]*|[^/]*\.local)$/i;
+
+export function detectDeploy(dir: string, configured: string | null | undefined): string | null {
+  if (configured !== null && configured !== undefined) return configured || null;
+  if (existsSync(join(dir, 'deploy.sh'))) return 'bash deploy.sh';
+  if (existsSync(join(dir, 'scripts', 'deploy.sh'))) return 'bash scripts/deploy.sh';
+  try {
+    if (JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')).scripts?.deploy) return 'npm run deploy';
+  } catch {}
+  try { if (/^deploy:/m.test(readFileSync(join(dir, 'Makefile'), 'utf8'))) return 'make deploy'; } catch {}
+  return null;
+}
+
+async function deploy(r: Run, repo: string, wt: string, rule: any): Promise<{ status: 'ok' | 'failed' | 'none'; note: string; log: string }> {
+  const cmd = detectDeploy(wt, rule.deploy);
+  if (!cmd) return { status: 'none', note: 'no deploy step found, so the push to main is the deploy (repo-sync, Pages or CI picks it up)', log: '' };
+  await r.set({ status: 'deploying' as any });
+  const ign = (await G.git(repo, 'ls-files', '--others', '--ignored', '--exclude-standard', '--directory')).out.split('\n')
+    .map((x) => x.replace(/\/$/, '')).filter((x) => x && !x.includes('node_modules') && DEPLOY_LOCAL.test(x));
+  for (const f of ign) {
+    const dst = join(wt, f);
+    if (!existsSync(dst) && existsSync(dirname(dst))) try { symlinkSync(join(repo, f), dst); } catch {}
+  }
+  r.ev('info', `deploying: ${cmd}${ign.length ? ` (linked ${ign.join(', ')} from the main checkout)` : ''}`);
+  const s = await G.shell(cmd, wt, 30 * 60000);
+  r.ev(s.code === 0 ? 'info' : 'error', `deploy ${s.code === 0 ? 'finished' : `failed (exit ${s.code})`}\n${s.out.slice(-3000)}`);
+  return s.code === 0 ? { status: 'ok', note: cmd, log: s.out } : { status: 'failed', note: s.out.trim().split('\n').slice(-3).join(' / ').slice(0, 400), log: s.out };
 }
 
 // --- main loop -------------------------------------------------------------

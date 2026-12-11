@@ -2,7 +2,7 @@
 
 Quota-aware router and task runner for Claude Code, Codex and Antigravity on one person's subscriptions:
 submit a task from the phone, it runs in a git worktree on whichever vendor has quota, gets tested and
-reviewed by a second vendor, then merges or opens a PR. Design: [docs/SPEC.md](docs/SPEC.md).
+reviewed by a second vendor, then merges into main and deploys (a PR only as a last resort). Design: [docs/SPEC.md](docs/SPEC.md).
 
 No npm dependencies: Node 24+ runs the TypeScript directly and has SQLite built in.
 

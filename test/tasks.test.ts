@@ -1,6 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { detectDeploy } from '../src/worker.ts';
 import { Store } from '../src/store.ts';
 import { Tasks } from '../src/tasks.ts';
 import { repoRule } from '../src/repos.ts';
@@ -35,12 +38,27 @@ test('tasks: approvals are decided once', () => {
   assert.equal(t.pendingApprovals().length, 0);
 });
 
-test('repo rules: markets need a PR, hucrc is closed, exact beats glob', () => {
+test('repo rules: merge by default, markets need a clean review, hucrc is closed, exact beats glob', () => {
   assert.equal(repoRule(repos, 'sites/website').auto_merge, true);
-  assert.equal(repoRule(repos, 'markets/kalshi').auto_merge, false);
+  assert.equal(repoRule(repos, 'sites/website').require_review, false);
+  assert.equal(repoRule(repos, 'markets/kalshi').auto_merge, true);
+  assert.equal(repoRule(repos, 'markets/kalshi').require_review, true);
   assert.equal(repoRule(repos, 'archive/combatrobotics').deny, true);
   assert.equal(repoRule(repos, 'archive/other').deny, undefined);
-  assert.equal(repoRule(repos, 'markets').auto_merge, true); // * is one segment
+  assert.equal(repoRule(repos, 'poker/gtosolver').deploy, '');
+  assert.equal(repoRule(repos, 'markets').require_review, false); // * is one segment
+});
+
+test('deploy detection: config wins, then deploy.sh, scripts/deploy.sh, npm, make', () => {
+  const d = mkdtempSync(join(tmpdir(), 'sb-dep-'));
+  assert.equal(detectDeploy(d, null), null);
+  writeFileSync(join(d, 'package.json'), JSON.stringify({ scripts: { deploy: 'wrangler deploy' } }));
+  assert.equal(detectDeploy(d, null), 'npm run deploy');
+  writeFileSync(join(d, 'deploy.sh'), 'echo hi');
+  assert.equal(detectDeploy(d, null), 'bash deploy.sh');
+  assert.equal(detectDeploy(d, ''), null);
+  assert.equal(detectDeploy(d, 'make ship'), 'make ship');
+  rmSync(d, { recursive: true });
 });
 
 test('review: findings without evidence or outside the diff are dropped', () => {

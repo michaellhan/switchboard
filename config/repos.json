@@ -1,20 +1,61 @@
 {
-  "_doc": "Per-repo rules, matched in order against the path under ~/projects (glob * = one path segment). First match wins over defaults.",
+  "_doc": "Per-repo rules, matched against the path under ~/projects (glob * = one path segment; exact paths beat globs). Tasks merge into main and deploy by default; a PR is the last resort.",
   "defaults": {
     "auto_merge": true,
+    "require_review": false,
     "base": null,
     "test": null,
-    "_test_doc": "null = detect (npm test / pytest / make test); \"\" = no tests; any other string = shell command run in the worktree"
+    "deploy": null,
+    "_test_doc": "null = detect (npm test / pytest / make test); \"\" = no tests; any other string = shell command run in the worktree",
+    "_deploy_doc": "null = detect (deploy.sh, scripts/deploy.sh, npm run deploy, make deploy; none found = the push to main is the deploy); \"\" = never run a deploy step; any other string = command run in the worktree after the merge"
   },
   "rules": [
-    { "match": "markets/*", "auto_merge": false, "_why": "live trading and Kalshi money: open a PR, merge by hand" },
-    { "match": "archive/*", "auto_merge": false },
-    { "match": "archive/combatrobotics", "deny": true, "_why": "hucrc is retired" }
+    {
+      "match": "markets/*",
+      "require_review": true,
+      "_why": "live trading and Kalshi money: merge only after a clean second-vendor review and passing tests, else PR"
+    },
+    {
+      "match": "archive/combatrobotics",
+      "deny": true,
+      "_why": "hucrc is retired"
+    },
+    {
+      "match": "ai/scriptcheck",
+      "deploy": "heavy bash scripts/deploy.sh",
+      "_why": "its CLAUDE.md: Worker/container deploys go through heavy"
+    },
+    {
+      "match": "harvard/hclubs",
+      "deploy": "",
+      "_why": "publishing builds from the local database in the main checkout; publish by hand"
+    },
+    {
+      "match": "poker/gtosolver",
+      "deploy": "",
+      "_why": "its deploy scripts publish the legacy site"
+    }
   ],
   "limits": {
-    "macbook": { "max_running": 2, "max_load_per_core": 0.6, "min_free_mem_pct": 25 },
-    "mini": { "max_running": 3, "max_load_per_core": 0.8, "min_free_mem_pct": 20 },
-    "default": { "max_running": 2, "max_load_per_core": 0.7, "min_free_mem_pct": 20 }
+    "macbook": {
+      "max_running": 2,
+      "max_load_per_core": 0.6,
+      "min_free_mem_pct": 25
+    },
+    "mini": {
+      "max_running": 3,
+      "max_load_per_core": 0.8,
+      "min_free_mem_pct": 20
+    },
+    "default": {
+      "max_running": 2,
+      "max_load_per_core": 0.7,
+      "min_free_mem_pct": 20
+    }
   },
-  "task": { "timeout_min": 90, "review_min_diff_lines": 1, "fix_rounds": 1 }
+  "task": {
+    "timeout_min": 90,
+    "review_min_diff_lines": 1,
+    "fix_rounds": 2
+  }
 }

@@ -2,11 +2,11 @@
 import type { DatabaseSync } from 'node:sqlite';
 
 export type TaskStatus =
-  | 'queued' | 'running' | 'testing' | 'reviewing' | 'merging'
-  | 'merged' | 'pr_open' | 'done_local' | 'no_changes' | 'held' | 'failed' | 'cancelled';
+  | 'queued' | 'running' | 'testing' | 'reviewing' | 'merging' | 'deploying'
+  | 'merged' | 'deployed' | 'deploy_failed' | 'pr_open' | 'done_local' | 'no_changes' | 'held' | 'failed' | 'cancelled';
 
-export const ACTIVE: TaskStatus[] = ['running', 'testing', 'reviewing', 'merging'];
-export const FINAL: TaskStatus[] = ['merged', 'pr_open', 'done_local', 'no_changes', 'failed', 'cancelled'];
+export const ACTIVE: TaskStatus[] = ['running', 'testing', 'reviewing', 'merging', 'deploying'];
+export const FINAL: TaskStatus[] = ['merged', 'deployed', 'deploy_failed', 'pr_open', 'done_local', 'no_changes', 'failed', 'cancelled'];
 
 export interface Task {
   id: number;

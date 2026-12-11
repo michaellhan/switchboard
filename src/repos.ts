@@ -1,5 +1,5 @@
 // Per-repo rules from config/repos.json: first matching rule overrides the defaults.
-export interface RepoRule { auto_merge: boolean; base: string | null; test: string | null; deny?: boolean }
+export interface RepoRule { auto_merge: boolean; require_review?: boolean; base: string | null; test: string | null; deploy?: string | null; deny?: boolean }
 
 function globMatch(pattern: string, path: string): boolean {
   const re = new RegExp('^' + pattern.split('/').map((seg) => seg.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '[^/]*')).join('/') + '$');

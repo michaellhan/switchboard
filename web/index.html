@@ -61,8 +61,8 @@
   .tasks .t .top { display: flex; justify-content: space-between; gap: 10px; }
   .tasks .t .p { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .st { font-size: 12px; font-weight: 600; white-space: nowrap; }
-  .st-merged, .st-pr_open, .st-done_local { color: var(--green); } .st-failed { color: var(--red); }
-  .st-held, .st-queued { color: var(--amber); } .st-running, .st-testing, .st-reviewing, .st-merging { color: var(--surplus); }
+  .st-merged, .st-deployed, .st-pr_open, .st-done_local { color: var(--green); } .st-failed, .st-deploy_failed { color: var(--red); }
+  .st-held, .st-queued { color: var(--amber); } .st-running, .st-testing, .st-reviewing, .st-merging, .st-deploying { color: var(--surplus); }
   .st-cancelled, .st-no_changes { color: var(--dim); }
   .detail { padding: 6px 0 14px; }
   .log { max-height: 420px; overflow: auto; }
@@ -184,9 +184,9 @@ async function load() {
   if (cls.options.length === 1) for (const c of Object.keys(lastState.routes)) cls.add(new Option(c.replace('_', ' '), c));
 }
 
-const STATUS = { queued: 'queued', running: 'running', testing: 'testing', reviewing: 'in review', merging: 'merging',
-  merged: 'merged', pr_open: 'PR open', done_local: 'committed', no_changes: 'no changes', held: 'held', failed: 'failed', cancelled: 'cancelled' };
-const LIVE = ['queued', 'running', 'testing', 'reviewing', 'merging'];
+const STATUS = { queued: 'queued', running: 'running', testing: 'testing', reviewing: 'in review', merging: 'merging', deploying: 'deploying',
+  merged: 'merged', deployed: 'deployed', deploy_failed: 'deploy failed', pr_open: 'PR open', done_local: 'committed', no_changes: 'no changes', held: 'held', failed: 'failed', cancelled: 'cancelled' };
+const LIVE = ['queued', 'running', 'testing', 'reviewing', 'merging', 'deploying'];
 let open = null, openAfter = 0, openLog = [];
 
 async function loadTasks() {
