@@ -78,3 +78,15 @@ vendors before it merges. Settings live in `config/routing.json` under `extra`.
   `install` models and saves each under a `sb-` name with a context window Codex fits in. One local task runs
   at a time. `planned` lists larger models for a Mac with more memory: `bin/local-models.sh sb-qwen3.5:27b`
   prepares one by name, `bin/local-models.sh --list` shows them all.
+
+## Apps (Mac and iPhone)
+
+Native SwiftUI apps live in `app/` (one codebase, targets `Switchboard_macOS` and `Switchboard_iOS`). They talk to the
+daemon's API with the same token as the dashboard: Tasks and approvals, New task, Quota and routing, Settings.
+
+- Build: `cd app && xcodegen` (the `.xcodeproj` is generated, not committed), then
+  `xcodebuild -scheme Switchboard_macOS -configuration Release -jobs 4 build` or the `Switchboard_iOS` scheme for a device.
+- The Mac app reads the server address and token from `~/.switchboard/client.json`. The iPhone is paired from the Mac
+  app: Settings → "Show a pairing code", scanned with the phone's camera (`switchboard://pair?...`). The phone must be
+  on the tailnet.
+- `app/make-icon.swift` redraws the app icon.

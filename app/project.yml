@@ -1,0 +1,57 @@
+# XcodeGen spec. `xcodegen generate` (in this folder) writes Switchboard.xcodeproj from this file.
+# One SwiftUI codebase, two targets: Switchboard_iOS and Switchboard_macOS.
+name: Switchboard
+options:
+  bundleIdPrefix: com.mhan
+  developmentLanguage: en
+  deploymentTarget:
+    iOS: "18.0"
+    macOS: "15.0"
+  xcodeVersion: "27.2"
+settings:
+  base:
+    DEVELOPMENT_TEAM: 964VY7RPK4
+    CODE_SIGN_STYLE: Automatic
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    PRODUCT_BUNDLE_IDENTIFIER: com.mhan.switchboard
+    PRODUCT_NAME: Switchboard
+    ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+targets:
+  Switchboard:
+    type: application
+    platform: [iOS, macOS]
+    sources:
+      - path: Switchboard
+    scheme: {}
+    settings:
+      base:
+        TARGETED_DEVICE_FAMILY: "1,2"
+    info:
+      path: Switchboard/Info.plist
+      properties:
+        CFBundleDisplayName: Switchboard
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSApplicationCategoryType: public.app-category.developer-tools
+        ITSAppUsesNonExemptEncryption: false
+        # The daemon is plain http on the private Tailscale network.
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
+        NSLocalNetworkUsageDescription: Switchboard talks to the Mac that runs your switchboard daemon.
+        # switchboard://pair?url=…&token=… sets a device up from another one's pairing code.
+        CFBundleURLTypes:
+          - CFBundleURLName: com.mhan.switchboard
+            CFBundleURLSchemes: [switchboard]
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
