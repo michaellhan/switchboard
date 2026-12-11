@@ -47,6 +47,17 @@ export async function embedNew(b: Brain, embed: Embedder = ollamaEmbed, budgetMs
   const setMeta = (k: string, v: string) => b.db.prepare('INSERT INTO vec_meta VALUES (?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v').run(k, v);
   if (meta('model') && meta('model') !== MODEL) { b.db.exec('DELETE FROM vec_chunks'); setMeta('upto', '0'); }
   setMeta('model', MODEL);
+  // One embedding run at a time per Mac (a manual run and the 30-minute job could overlap).
+  const nowS = () => Math.floor(Date.now() / 1000);
+  const held = Number(meta('lock') ?? 0);
+  if (held && nowS() - held < 10 * 60) { log('another embedding run is active'); return 0; }
+  setMeta('lock', String(nowS()));
+  try { return await embedLocked(b, embed, budgetMs, log, meta, setMeta, () => setMeta('lock', String(nowS()))); }
+  finally { b.db.prepare("DELETE FROM vec_meta WHERE k='lock'").run(); }
+}
+
+async function embedLocked(b: Brain, embed: Embedder, budgetMs: number, log: (s: string) => void,
+  meta: (k: string) => any, setMeta: (k: string, v: string) => void, touch: () => void): Promise<number> {
   // Chunks whose docs were re-indexed or dropped; their new docs have higher ids and get embedded below.
   b.db.exec('DELETE FROM vec_chunks WHERE NOT EXISTS (SELECT 1 FROM docs WHERE docs.id = vec_chunks.first_doc)');
   const t0 = Date.now();
@@ -82,6 +93,7 @@ export async function embedNew(b: Brain, embed: Embedder = ollamaEmbed, budgetMs
     }
     upto = rows[rows.length - 1].id;
     setMeta('upto', String(upto));
+    touch();
   }
   const left = (b.db.prepare("SELECT COUNT(*) n FROM docs WHERE id > ? AND role IN ('user','assistant','title')").get(upto) as any).n;
   log(`embedded ${added} chunks${left ? `, ${left} docs left for the next run` : ''}`);
