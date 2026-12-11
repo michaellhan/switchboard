@@ -172,6 +172,9 @@ async function api(path, opts = {}) {
   return body;
 }
 
+// Redraw only what changed, so taps and the log's scroll position survive the 4-second refresh.
+function setHTML(el, html) { if (el && el._h !== html) { el.innerHTML = html; el._h = html; } }
+
 let lastState = null;
 async function load() {
   const r = await fetch('/api/state');
@@ -188,27 +191,27 @@ let open = null, openAfter = 0, openLog = [];
 
 async function loadTasks() {
   let d;
-  try { d = await api('/api/tasks'); } catch (e) { document.getElementById('tasks').innerHTML = `<p class="dim">${esc(e.message)}</p>`; return; }
+  try { d = await api('/api/tasks'); } catch (e) { setHTML(document.getElementById('tasks'), `<p class="dim">${esc(e.message)}</p>`); return; }
   const repo = document.getElementById('repo');
   const have = new Set([...repo.options].map((o) => o.value));
   for (const r of d.repos) if (!have.has(r)) repo.add(new Option(r, r));
   if (!repo.value && localStorage.sbRepo && d.repos.includes(localStorage.sbRepo)) repo.value = localStorage.sbRepo;
 
-  document.getElementById('approvals').innerHTML = d.approvals.map((a) => `<div class="card approval">
+  setHTML(document.getElementById('approvals'), d.approvals.map((a) => `<div class="card approval">
     <div class="dim">Task #${a.task_id} · ${NAMES[a.vendor] || esc(a.vendor)} asks</div>
     <div class="pick">${esc(a.summary)}</div>
     ${a.detail ? `<pre>${esc(a.detail)}</pre>` : ''}
-    <div class="actions"><button class="allow" onclick="decide(${a.id},'allow')">Allow</button><button class="deny" onclick="decide(${a.id},'deny')">Deny</button></div></div>`).join('');
+    <div class="actions"><button class="allow" onclick="decide(${a.id},'allow')">Allow</button><button class="deny" onclick="decide(${a.id},'deny')">Deny</button></div></div>`).join(''));
 
-  document.getElementById('workers').innerHTML = d.workers.map((w) => {
+  setHTML(document.getElementById('workers'), d.workers.map((w) => {
     const fresh = d.now - w.seenAt < 60;
     return `${esc(w.host)}: ${fresh ? `${(w.vendors || []).map((v) => NAMES[v]).join(', ') || 'no vendor signed in'} · ${(w.running || []).length}/${w.maxRunning} running · load ${w.load}` : `offline (${ago(w.seenAt, d.now)})`}`;
-  }).join('<br>') || 'No workers have checked in yet.';
+  }).join('<br>') || 'No workers have checked in yet.');
 
-  document.getElementById('tasks').innerHTML = d.tasks.map((t) => `<div class="t" onclick="toggle(${t.id})">
+  setHTML(document.getElementById('tasks'), d.tasks.map((t) => `<div class="t" onclick="toggle(${t.id})">
     <div class="top"><span class="p">#${t.id} ${esc(t.prompt.split('\n')[0])}</span><span class="st st-${t.status}">${STATUS[t.status] || t.status}</span></div>
     <div class="dim">${esc(t.repo)}${t.vendor ? ` · <span class="v-${t.vendor}">${NAMES[t.vendor]} ${esc(t.model || '')}</span>` : ''}${t.host ? ` · ${esc(t.host)}` : ''} · ${ago(t.updatedAt, d.now)}</div>
-    ${t.id === open ? `<div class="detail" onclick="event.stopPropagation()" id="detail"></div>` : ''}</div>`).join('') || '<p class="dim">No tasks yet.</p>';
+    ${t.id === open ? `<div class="detail" onclick="event.stopPropagation()" id="detail"></div>` : ''}</div>`).join('') || '<p class="dim">No tasks yet.</p>');
   if (open) await loadDetail(true);
 }
 
@@ -224,11 +227,11 @@ async function loadDetail(redraw) {
   const url = t.url && /^https?:/.test(t.url) ? `<a href="${esc(t.url)}" target="_blank" rel="noopener">${esc(t.url)}</a>` : '';
   const logEl = el.querySelector('.log');
   const stick = !logEl || logEl.scrollTop + logEl.clientHeight >= logEl.scrollHeight - 30;
-  el.innerHTML = `<div class="dim">${esc(t.taskClass.replace('_', ' '))}${t.vendorPin ? ` · pinned to ${NAMES[t.vendorPin]}` : ''}${t.branch ? ` · ${esc(t.branch)}` : ''}</div>
+  setHTML(el, `<div class="dim">${esc(t.taskClass.replace('_', ' '))}${t.vendorPin ? ` · pinned to ${NAMES[t.vendorPin]}` : ''}${t.branch ? ` · ${esc(t.branch)}` : ''}</div>
     <div class="log">${esc(t.prompt)}</div>
     ${t.result ? `<div>${esc(t.result)}</div>` : ''}${url}
     <div class="log">${openLog.map((e) => `<span class="k k-${esc(e.kind)}">${new Date(e.at * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })} ${esc(e.kind)}</span> ${esc(e.text)}`).join('\n') || 'No events yet.'}</div>
-    <div class="actions">${btns.join('')}</div>`;
+    <div class="actions">${btns.join('')}</div>`);
   const nl = [...el.querySelectorAll('.log')].at(-1);
   if (stick && nl) nl.scrollTop = nl.scrollHeight;
 }
