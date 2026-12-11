@@ -1,0 +1,17 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "gradient-text",
+        "value": "*",
+        "files": [
+          "web/index.html"
+        ],
+        "createdAt": "2026-12-11T16:52:19.103Z",
+        "reason": "The Working/Thinking shimmer is a loading state, not decorative heading text; it is off under reduced motion"
+      }
+    ]
+  }
+}

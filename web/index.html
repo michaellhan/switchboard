@@ -978,7 +978,8 @@ function drawSide(messages) {
   if (!sideOpen) return;
   const log = $('s-log'), side = messages.filter((m) => m.kind === 'side'), stick = log.scrollTop + log.clientHeight >= log.scrollHeight - 60;
   setHTML(log, side.length ? side.map((m) => `<div><div class="you">${esc(m.text)}</div></div><div>${m.answer == null
-    ? `<div class="working"><span class="shim">${m.state === 'dropped' ? 'No answer' : 'Thinking'}</span><span class="wt" data-since="${m.at}"></span></div>`
+    ? (m.state === 'dropped' ? `<div class="working">No answer came back. Ask again.</div>`
+      : `<div class="working"><span class="shim">Thinking</span><span class="wt" data-since="${m.at}"></span></div>`)
     : `<div class="msg">${md(m.answer)}</div>`}</div>`).join('')
     : `<div class="empty"><b>Ask without interrupting</b>What it's doing, why it chose something, what a file is for. A copy of the session answers, with everything the task knows so far, and the task carries on.</div>`);
   if (stick) log.scrollTop = log.scrollHeight;
