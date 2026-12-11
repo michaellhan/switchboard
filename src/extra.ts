@@ -1,8 +1,9 @@
 // Extra model sources beyond the three subscriptions: a hosted OpenAI-compatible API (OpenUncensored) and local
 // Ollama models. They run through the Codex CLI, so they get the same sandbox and approvals as Codex, and they
 // are used only when the user picks one for a task. Configured in config/routing.json under "extra".
-import { readFileSync } from 'node:fs';
+import { readFileSync, mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
+import { join } from 'node:path';
 
 export interface ExtraCfg {
   name: string;
@@ -39,6 +40,13 @@ export function codexArgs(cfg: any): string[] {
     if (e.key_file) set('env_key', keyEnv(id));
   }
   return a;
+}
+// A Codex profile of their own: the user's Codex plugins, MCP servers and instructions add over 100k tokens to
+// every request, which overflows a local model and is billed per token on a hosted one.
+export function codexHome(): string {
+  const d = join(homedir(), '.switchboard', 'codex-extra');
+  mkdirSync(d, { recursive: true });
+  return d;
 }
 export function codexEnv(cfg: any): Record<string, string> {
   const env: Record<string, string> = {};

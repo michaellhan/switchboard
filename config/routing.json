@@ -239,8 +239,7 @@
       "base_url": "http://127.0.0.1:11434/v1",
       "max_running": 1,
       "top": [
-        "sb-gemma4:12b",
-        "sb-qwen3.5:9b"
+        "sb-gemma4:12b"
       ],
       "planned": [
         {
@@ -248,7 +247,8 @@
           "from": "huihui_ai/qwen3.5-abliterated:27b",
           "num_ctx": 32768,
           "size_gb": 17,
-          "needs_gb": 32
+          "needs_gb": 32,
+          "note": "unverified: the 9b build of this family failed to load on Ollama 0.40.21"
         },
         {
           "id": "sb-qwen3.8:27b",
@@ -288,13 +288,6 @@
           "num_ctx": 16384,
           "size_gb": 7.6,
           "note": "general"
-        },
-        {
-          "id": "sb-qwen3.5:9b",
-          "from": "huihui_ai/qwen3.5-abliterated:9b",
-          "num_ctx": 16384,
-          "size_gb": 6.6,
-          "note": "faster, good at code"
         }
       ]
     }

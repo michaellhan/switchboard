@@ -15,7 +15,7 @@ import { REVIEW_SCHEMA, reviewPrompt, cleanReview, fixPrompt, type Review } from
 import type { Task } from './tasks.ts';
 import { repoRule } from './repos.ts';
 import { resolveModel } from './models.ts';
-import { extras, codexArgs, codexEnv, readKey, listModels, allowed, type Price } from './extra.ts';
+import { extras, codexArgs, codexEnv, codexHome, readKey, listModels, allowed, type Price } from './extra.ts';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const HOME = homedir();
@@ -109,7 +109,7 @@ async function refreshCaps() {
 async function addExtras(vendors: string[], models: Record<string, string[]>) {
   const cfg = routingCfg();
   const codexOk = onPath('codex') || CODEX_BIN !== 'codex';
-  extraClient.configure(codexArgs(cfg), codexEnv(cfg));
+  extraClient.configure(codexArgs(cfg), extraEnv(cfg));
   for (const [id, e] of Object.entries(extras(cfg))) {
     delete models[id];
     if (!codexOk || (e.key_file && !readKey(e))) continue;
@@ -157,7 +157,8 @@ const DRIVERS: Record<string, Driver> = { claude: claudeDriver(), codex: withMod
 // Extra models (config/routing.json "extra") run on a second Codex app-server that knows their providers.
 // Every run's token cost goes to the spend ledger here, so the monthly cap counts fixes and retries too.
 const PRICES: Record<string, Record<string, Price>> = {};
-const extraClient = new CodexClient(() => {}, CODEX_BIN, codexArgs(routingCfg()), codexEnv(routingCfg()));
+const extraEnv = (cfg: any) => ({ ...codexEnv(cfg), CODEX_HOME: codexHome() });
+const extraClient = new CodexClient(() => {}, CODEX_BIN, codexArgs(routingCfg()), extraEnv(routingCfg()));
 const withSpend = (vendor: string, d: Driver): Driver => ({
   vendor,
   async run(o) {
