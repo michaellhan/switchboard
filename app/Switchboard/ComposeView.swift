@@ -21,6 +21,10 @@ struct ComposeView: View {
     // The Uncensored switch stays on until it's tapped again, and remembers the model last picked.
     @AppStorage("uncensored") private var unc = false
     @AppStorage("uncensoredPick") private var uncPick = ""
+    /// How much it may do without asking (ask | auto | bypass | plan); the last pick is remembered.
+    @AppStorage("mode") private var savedMode = "ask"
+    /// The tools menu: "auto", "none", one connector's name, "drive" (the Drive family) or "all".
+    @State private var tools = "auto"
 
     private var uncModels: [ModelOpt] { store.state?.uncensored?.options ?? [] }
     private var uncOn: Bool { unc && !uncModels.isEmpty }
@@ -35,6 +39,28 @@ struct ComposeView: View {
     private var runExtra: ExtraSource? { store.state?.extra?[runVendor] }
     private var extras: [(id: String, source: ExtraSource)] {
         (store.state?.extra ?? [:]).filter { !$0.value.models.isEmpty }.sorted { $0.key < $1.key }.map { ($0.key, $0.value) }
+    }
+    private var mode: String { Modes.all.contains(savedMode) ? savedMode : "ask" }
+    private var connectors: [String] { store.tasks?.connectors ?? [] }
+    private var driveFamily: [String] { connectors.filter { Connectors.drive.contains($0) } }
+    /// The connectors picked by hand: nil when the daemon should read the prompt (Auto tools), [] for none.
+    private var toolsPick: [String]? {
+        guard !connectors.isEmpty else { return nil }
+        switch tools {
+        case "none": return []
+        case "all": return connectors
+        case "drive": return driveFamily.isEmpty ? nil : driveFamily
+        default: return connectors.contains(tools) ? [tools] : nil
+        }
+    }
+    private var toolsLabel: String {
+        guard let pick = toolsPick else { return "Auto tools" }
+        return pick.isEmpty ? "No tools" : tools == "all" ? "All connected" : tools == "drive" ? "Drive and Docs" : Connectors.short(tools)
+    }
+    /// The connectors this task would use. They live in Claude Code, so only when Claude can take it.
+    private var uses: [String] {
+        guard runVendor.isEmpty || runVendor == "claude" else { return [] }
+        return toolsPick ?? (trimmed.isEmpty ? [] : plan?.tools ?? [])
     }
     private var trimmed: String { prompt.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var ready: Bool { !trimmed.isEmpty && newOk && (runExtra == nil || !(runModel ?? "").isEmpty) }
@@ -61,6 +87,9 @@ struct ComposeView: View {
                 composer
                 whereLine.padding(.horizontal, 4)
                 route.padding(.horizontal, 4)
+                if let note = Modes.note[mode] {
+                    Text(note).font(.caption).foregroundStyle(Theme.muted).padding(.horizontal, 4)
+                }
                 if let problem {
                     Text(problem).font(.callout).foregroundStyle(Theme.bad).padding(.horizontal, 4)
                 }
@@ -90,9 +119,9 @@ struct ComposeView: View {
             defer { guessing = false }
             if var g = try? await store.guess(prompt: trimmed), !Task.isCancelled { g.prompt = trimmed; guess = g }
         }
-        // Ask the router who would take it, a moment after typing stops.
+        // Ask the router who would take it (and which connectors the prompt turns on), a moment after typing stops.
         .task(id: "\(runVendor)|\(cls)|\(trimmed)") {
-            guard runVendor.isEmpty, !trimmed.isEmpty else { plan = nil; return }
+            guard runVendor.isEmpty || runVendor == "claude", !trimmed.isEmpty else { plan = nil; return }
             try? await Task.sleep(for: .milliseconds(700))
             guard !Task.isCancelled else { return }
             if let d = try? await store.preview(prompt: trimmed, cls: cls) { plan = d }
@@ -162,23 +191,24 @@ struct ComposeView: View {
                                 }
                             }
                         }
+                        menu(Modes.icon[mode] ?? "hand.raised", Modes.label[mode] ?? mode, tint: mode == "bypass" ? Theme.warn : Theme.text, selection: $savedMode) {
+                            ForEach(Modes.all, id: \.self) { Text(Modes.label[$0] ?? $0).tag($0) }
+                        }
+                        .help("How much it may do without asking")
+                        if !connectors.isEmpty {
+                            menu("puzzlepiece.extension", toolsLabel, selection: Binding(get: { toolsPick == nil ? "auto" : tools }, set: { tools = $0 })) {
+                                Text("Auto tools").tag("auto")
+                                Text("No tools").tag("none")
+                                ForEach(connectors.filter { !Connectors.drive.contains($0) }, id: \.self) { Text(Connectors.short($0)).tag($0) }
+                                if !driveFamily.isEmpty { Text("Drive and Docs").tag("drive") }
+                                Text("All connected").tag("all")
+                            }
+                        }
                         if !uncModels.isEmpty { uncSwitch }
                     }
                     .padding(.vertical, 1)
                 }
-                Button { Task { await run() } } label: {
-                    Group {
-                        if busy {
-                            ProgressView().controlSize(.small)
-                        } else {
-                            Image(systemName: "arrow.up").font(.system(size: 14, weight: .bold))
-                        }
-                    }
-                    .foregroundStyle(Theme.bg)
-                    .frame(width: 36, height: 36)
-                    .background(Theme.text.opacity(ready && !busy ? 1 : 0.25), in: Circle())
-                    .contentShape(Circle())
-                }
+                Button { Task { await run() } } label: { SendFace(ready: ready, busy: busy) }
                 .buttonStyle(.plain)
                 .disabled(!ready || busy)
                 .keyboardShortcut(.return, modifiers: .command)
@@ -252,6 +282,13 @@ struct ComposeView: View {
                     .font(.caption)
                     .foregroundStyle(Theme.muted)
             }
+        } else if !uses.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                PatchLine(pick: Pick(vendor: "claude", model: "has your connectors", billing: nil))
+                Text("Uses \(uses.joined(separator: ", ")): runs on Claude. It can read without asking; sending or changing anything asks you first\(mode == "bypass" ? " (not in bypass mode)" : "").")
+                    .font(.caption)
+                    .foregroundStyle(Theme.muted)
+            }
         } else if !vendor.isEmpty {
             PatchLine(pick: Pick(vendor: vendor, model: "picked by you", billing: nil))
         } else if let plan {
@@ -266,16 +303,8 @@ struct ComposeView: View {
         }
     }
 
-    private func menu<V: View>(_ icon: String, _ text: String, selection: Binding<String>, @ViewBuilder options: () -> V) -> some View {
-        Menu {
-            Picker(text, selection: selection) { options() }.pickerStyle(.inline).labelsHidden()
-        } label: {
-            Chip(icon: icon, text: text)
-        }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .menuIndicator(.hidden)
-        .fixedSize()
+    private func menu<V: View>(_ icon: String, _ text: String, tint: Color = Theme.text, selection: Binding<String>, @ViewBuilder options: () -> V) -> some View {
+        ChipMenu(icon: icon, text: text, tint: tint, selection: selection, options: options)
     }
 
     private func pretty(_ cls: String) -> String { cls.replacingOccurrences(of: "_", with: " ") }
@@ -284,7 +313,10 @@ struct ComposeView: View {
         busy = true
         defer { busy = false }
         do {
-            try await store.submit(repo: repo == "new" ? "new:" + newClean : repo, prompt: trimmed, cls: cls, vendor: runVendor, model: runModel)
+            let picked: Any
+            if let pick = toolsPick { picked = pick.isEmpty ? "none" as Any : pick as Any } else { picked = "auto" }
+            try await store.submit(repo: repo == "new" ? "new:" + newClean : repo, prompt: trimmed, cls: cls, vendor: runVendor, model: runModel,
+                                   mode: mode, tools: picked)
             prompt = ""
             repo = ""
             newName = ""

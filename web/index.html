@@ -598,7 +598,8 @@ async function loadDetail() {
   let d;
   try { d = await api(`/api/tasks/${id}?after=${openAfter}`); } catch (e) { if (!e.needToken) setHTML($('t-body'), `<p class="bad">${esc(e.message)}</p>`); return; }
   if (id !== open) return;
-  if (d.events.length) { openLog.push(...d.events); openAfter = d.events.at(-1).id; }
+  const fresh = d.events.filter(e => e.id > openAfter); // two loads can overlap (a click and the poll)
+  if (fresh.length) { openLog.push(...fresh); openAfter = fresh.at(-1).id; }
   const t = d.task, live = LIVE.includes(t.status), pane = $('pane');
   openVendor = t.vendor || '';
   const stick = el._h ? pane.scrollTop + pane.clientHeight >= pane.scrollHeight - 40 : live;

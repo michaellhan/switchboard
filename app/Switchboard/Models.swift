@@ -41,6 +41,19 @@ struct Decision: Codable {
     let pick: Pick?
     let reviewer: Pick?
     let reasons: [String]
+    /// Connectors the prompt would turn on (only on a route preview).
+    let tools: [String]
+}
+
+extension Decision {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        taskClass = try c.decode(String.self, forKey: .taskClass)
+        pick = try c.decodeIfPresent(Pick.self, forKey: .pick)
+        reviewer = try c.decodeIfPresent(Pick.self, forKey: .reviewer)
+        reasons = try c.decode([String].self, forKey: .reasons)
+        tools = try c.decodeIfPresent([String].self, forKey: .tools) ?? []
+    }
 }
 
 struct ExtraSource: Codable {
@@ -112,7 +125,22 @@ struct TaskItem: Codable, Identifiable, Hashable {
     let branch: String?
     let result: String?
     let url: String?
+    /// Older daemons leave these out: see `mode` and `tools`.
+    private let sentMode: String?
+    private let sentTools: [String]?
+    let sideSession: String?
 
+    enum CodingKeys: String, CodingKey {
+        case id, createdAt, updatedAt, repo, prompt, taskClass, vendorPin, modelPin, status, host, vendor, model, branch, result, url
+        case sentMode = "mode", sentTools = "tools", sideSession
+    }
+
+    /// How much it may do without asking: ask | auto | bypass | plan.
+    var mode: String { sentMode ?? "ask" }
+    /// The connectors it may use, e.g. "Gmail", "Google Calendar".
+    var tools: [String] { sentTools ?? [] }
+    /// A plan-only task that has answered: its result is a plan waiting for a go-ahead.
+    var planned: Bool { mode == "plan" && status == "answered" }
     var title: String { prompt.split(separator: "\n").first.map(String.init) ?? prompt }
     var isLive: Bool { ["queued", "running", "testing", "reviewing", "merging", "deploying"].contains(status) }
     var canRetry: Bool { ["held", "failed", "cancelled", "no_changes"].contains(status) }
@@ -131,7 +159,21 @@ struct TasksResp: Codable {
     let workers: [Worker]
     let approvals: [Approval]
     let repos: [String]
+    /// Connectors a Claude worker has signed in (Gmail, Google Calendar, Google Drive…).
+    let connectors: [String]
     let now: Double
+}
+
+extension TasksResp {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        tasks = try c.decode([TaskItem].self, forKey: .tasks)
+        workers = try c.decode([Worker].self, forKey: .workers)
+        approvals = try c.decode([Approval].self, forKey: .approvals)
+        repos = try c.decode([String].self, forKey: .repos)
+        connectors = try c.decodeIfPresent([String].self, forKey: .connectors) ?? []
+        now = try c.decode(Double.self, forKey: .now)
+    }
 }
 
 struct TaskEvent: Codable, Identifiable {
@@ -141,12 +183,53 @@ struct TaskEvent: Codable, Identifiable {
     let text: String
 }
 
+/// A message the user sent to a task's session: queued for the end of its turn, sent now, or a side question.
+struct SessionMessage: Codable, Identifiable, Hashable {
+    let id: Int
+    let taskId: Int
+    let at: Double
+    let kind: String      // queue | now | side
+    let text: String
+    let state: String     // pending | sent | done | dropped
+    let answer: String?
+    let answeredAt: Double?
+}
+
 struct TaskDetail: Codable {
     let task: TaskItem
     let events: [TaskEvent]
+    let messages: [SessionMessage]
+}
+
+extension TaskDetail {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        task = try c.decode(TaskItem.self, forKey: .task)
+        events = try c.decode([TaskEvent].self, forKey: .events)
+        messages = try c.decodeIfPresent([SessionMessage].self, forKey: .messages) ?? []
+    }
 }
 
 struct Empty: Codable {}
+
+/// Permission modes, and the connectors a task may use. Same words as the web dashboard.
+enum Modes {
+    static let all = ["ask", "auto", "bypass", "plan"]
+    static let label = ["ask": "Ask first", "auto": "Auto mode", "bypass": "Bypass permissions", "plan": "Plan only"]
+    static let name = ["ask": "ask first", "auto": "auto mode", "bypass": "bypass permissions", "plan": "plan only"]
+    static let note = [
+        "auto": "Auto mode: no questions. The agent's own reviewer decides what is safe to run.",
+        "bypass": "Bypass permissions: no sandbox and no questions. It can change anything on the Mac that runs it.",
+        "plan": "Plan only: it reads, changes nothing, and ends with a plan. Say go ahead to run it.",
+    ]
+    static let icon = ["ask": "hand.raised", "auto": "bolt", "bypass": "exclamationmark.shield", "plan": "list.bullet.clipboard"]
+}
+
+enum Connectors {
+    static let drive = ["Google Drive", "Google Docs", "Google Sheets", "Google Slides"]
+    /// "Google Calendar" reads as "Calendar".
+    static func short(_ name: String) -> String { name.hasPrefix("Google ") ? String(name.dropFirst(7)) : name }
+}
 
 enum Names {
     static let vendors = ["claude": "Claude", "codex": "Codex", "agy": "Antigravity"]

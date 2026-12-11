@@ -137,8 +137,9 @@ final class Store: ObservableObject {
         }
     }
 
-    func submit(repo: String, prompt: String, cls: String, vendor: String, model: String?) async throws {
-        var body: [String: Any] = ["repo": repo, "prompt": prompt]
+    /// `tools` is "auto" (the daemon reads the prompt), "none", or a list of connector names.
+    func submit(repo: String, prompt: String, cls: String, vendor: String, model: String?, mode: String = "ask", tools: Any = "auto") async throws {
+        var body: [String: Any] = ["repo": repo, "prompt": prompt, "mode": mode, "tools": tools]
         if !cls.isEmpty { body["class"] = cls }
         if !vendor.isEmpty { body["vendor"] = vendor }
         if let model { body["model"] = model }
@@ -170,6 +171,27 @@ final class Store: ObservableObject {
         do {
             let _: Empty = try await request("/api/tasks/\(task)/\(action)", method: "POST", body: [:])
         } catch { self.error = error.localizedDescription }
+        await refresh()
+    }
+
+    /// Message a task's session. how: "queue" (after its turn, or a follow-up once it has finished), "now"
+    /// (steers it as it works) or "side" (answered apart from the task). `mode` switches its permission mode too.
+    func message(task: Int, text: String, how: String? = nil, mode: String? = nil) async throws {
+        var body: [String: Any] = ["text": text]
+        if let how { body["how"] = how }
+        if let mode { body["mode"] = mode }
+        let _: Empty = try await request("/api/tasks/\(task)/message", method: "POST", body: body)
+        await refresh()
+    }
+
+    /// Take back a message that hasn't reached the agent yet.
+    func unqueue(task: Int, message: Int) async throws {
+        let _: Empty = try await request("/api/tasks/\(task)/unqueue", method: "POST", body: ["message": message])
+        await refresh()
+    }
+
+    func setMode(task: Int, mode: String) async throws {
+        let _: Empty = try await request("/api/tasks/\(task)/mode", method: "POST", body: ["mode": mode])
         await refresh()
     }
 

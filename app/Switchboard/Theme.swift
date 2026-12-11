@@ -202,6 +202,7 @@ struct SectionLabel: View {
 struct Chip: View {
     let icon: String
     let text: String
+    var tint: Color = Theme.text
 
     var body: some View {
         HStack(spacing: 5) {
@@ -210,12 +211,61 @@ struct Chip: View {
             Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold)).foregroundStyle(Theme.faint)
         }
         .font(.callout)
-        .foregroundStyle(Theme.text)
+        .foregroundStyle(tint)
         .padding(.horizontal, 10)
         .padding(.vertical, Theme.tap)
         .background(Theme.inset, in: Capsule())
         .overlay(Capsule().stroke(Theme.rule))
         .contentShape(Capsule())
+    }
+}
+
+/// A chip that opens a menu of choices: the composer's pickers, and the reply box's.
+struct ChipMenu<Options: View>: View {
+    let icon: String
+    let text: String
+    var tint: Color = Theme.text
+    @Binding var selection: String
+    let options: Options
+
+    init(icon: String, text: String, tint: Color = Theme.text, selection: Binding<String>, @ViewBuilder options: () -> Options) {
+        self.icon = icon
+        self.text = text
+        self.tint = tint
+        _selection = selection
+        self.options = options()
+    }
+
+    var body: some View {
+        Menu {
+            Picker(text, selection: $selection) { options }.pickerStyle(.inline).labelsHidden()
+        } label: {
+            Chip(icon: icon, text: text, tint: tint)
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+    }
+}
+
+/// The round arrow that sends a composer's text.
+struct SendFace: View {
+    let ready: Bool
+    let busy: Bool
+
+    var body: some View {
+        Group {
+            if busy {
+                ProgressView().controlSize(.small)
+            } else {
+                Image(systemName: "arrow.up").font(.system(size: 14, weight: .bold))
+            }
+        }
+        .foregroundStyle(Theme.bg)
+        .frame(width: 36, height: 36)
+        .background(Theme.text.opacity(ready && !busy ? 1 : 0.25), in: Circle())
+        .contentShape(Circle())
     }
 }
 
