@@ -146,9 +146,9 @@ struct ComposeView: View {
                     if ready, !busy { Task { await run() } }
                 }
                 #endif
-            HStack(spacing: 8) {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
+            HStack(alignment: .bottom, spacing: 8) {
+                // The chips wrap onto a second row rather than run out of the box.
+                Flow(spacing: 2, lineSpacing: 4) {
                         menu(repoIcon, repoLabel, selection: $repo) {
                             Text("Auto project").tag("")
                             Text("No repo").tag("none")
@@ -205,12 +205,8 @@ struct ComposeView: View {
                             }
                         }
                         if !uncModels.isEmpty { uncSwitch }
-                    }
-                    .padding(.vertical, 1)
-                    .padding(.trailing, 20)
                 }
-                // More chips than fit scroll sideways; the last one fades out instead of being cut.
-                .mask(LinearGradient(stops: [.init(color: .black, location: 0), .init(color: .black, location: 0.94), .init(color: .clear, location: 1)], startPoint: .leading, endPoint: .trailing))
+                .frame(maxWidth: .infinity, alignment: .leading)
                 Button { Task { await run() } } label: { SendFace(ready: ready, busy: busy) }
                 .buttonStyle(.plain)
                 .disabled(!ready || busy)
@@ -241,7 +237,7 @@ struct ComposeView: View {
             }
             .font(.callout)
             .foregroundStyle(uncOn ? Theme.bg : Theme.text)
-            .padding(.horizontal, 10)
+            .padding(.horizontal, 8)
             .padding(.vertical, Theme.tap)
             .background(uncOn ? Theme.text : Theme.text.opacity(uncOver ? 0.07 : 0), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
             .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))

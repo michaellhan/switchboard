@@ -213,6 +213,51 @@ struct SectionLabel: View {
 
 /// What a menu sits behind in a composer: an icon, the choice and a small chevron, with nothing drawn around
 /// them, so the pickers sit as quietly as other harnesses' model and mode chips.
+/// Lays its children out in rows, starting a new row when the next one wouldn't fit: the composer's chips,
+/// so none of them ends up out of reach.
+struct Flow: Layout {
+    var spacing: CGFloat = 2
+    var lineSpacing: CGFloat = 4
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let rows = rows(width: proposal.width ?? .infinity, subviews)
+        let width = rows.map { $0.width }.max() ?? 0
+        let height = rows.map { $0.height }.reduce(0, +) + lineSpacing * CGFloat(max(rows.count - 1, 0))
+        return CGSize(width: proposal.width.map { min($0, width) } ?? width, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var y = bounds.minY
+        for row in rows(width: bounds.width, subviews) {
+            var x = bounds.minX
+            for i in row.items {
+                let size = subviews[i].sizeThatFits(.unspecified)
+                subviews[i].place(at: CGPoint(x: x, y: y + (row.height - size.height) / 2), proposal: ProposedViewSize(size))
+                x += size.width + spacing
+            }
+            y += row.height + lineSpacing
+        }
+    }
+
+    private struct Row { var items: [Int] = []; var width: CGFloat = 0; var height: CGFloat = 0 }
+
+    private func rows(width: CGFloat, _ subviews: Subviews) -> [Row] {
+        var rows: [Row] = [Row()]
+        for i in subviews.indices {
+            let size = subviews[i].sizeThatFits(.unspecified)
+            let add = rows[rows.count - 1].items.isEmpty ? size.width : size.width + spacing
+            if !rows[rows.count - 1].items.isEmpty && rows[rows.count - 1].width + add > width {
+                rows.append(Row())
+            }
+            let last = rows.count - 1
+            rows[last].width += rows[last].items.isEmpty ? size.width : size.width + spacing
+            rows[last].height = max(rows[last].height, size.height)
+            rows[last].items.append(i)
+        }
+        return rows.filter { !$0.items.isEmpty }
+    }
+}
+
 struct Chip: View {
     let icon: String
     let text: String
@@ -226,7 +271,7 @@ struct Chip: View {
         }
         .font(.callout)
         .foregroundStyle(tint)
-        .padding(.horizontal, 10)
+        .padding(.horizontal, 8)
         .padding(.vertical, Theme.tap)
         .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
     }
