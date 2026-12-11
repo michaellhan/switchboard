@@ -56,16 +56,49 @@ preference). Free-text tasks are classified by keywords for now.
 - `GET /api/history/<vendor>/<window>`: 8 days of readings, for tuning thresholds
 - `GET /api/raw/agy-usage`: last raw `agy /usage` text (its format is undocumented)
 
-Optional `SB_TOKEN` (in `~/.switchboard/daemon.env` on the mini and `token` in each client.json) guards POSTs.
+Tasks (all need the `x-sb-token` header when `SB_TOKEN` is set, reads included):
+
+- `POST /api/tasks {repo, prompt, class?, vendor?}`: queue a task; `repo` is a path under `~/projects`
+- `GET /api/tasks`: recent tasks, workers, pending approvals, known repos; `GET /api/tasks/:id?after=N`: task + new log lines
+- `POST /api/tasks/:id/cancel`, `POST /api/tasks/:id/retry`
+- `POST /api/approvals/:id/decide {decision: allow|deny}`
+- Worker side: `POST /api/worker/heartbeat` (returns a task and plan when the host has room),
+  `/api/tasks/:id/{events,update,reroute}`, `POST /api/approvals`, `GET /api/approvals/:id`,
+  `POST /api/quota/{snapshots,mark-limited}`, `POST /api/spend`
+
+`SB_TOKEN` lives in `~/.switchboard/daemon.env` on the mini and as `token` in each Mac's client.json; the
+dashboard asks for it once and keeps it in the browser. Optional `SB_NTFY_TOPIC` pushes approval requests
+to ntfy.sh; off unless set.
+
+## Tasks (phase 2–3)
+
+A worker (`src/worker.ts`, launchd `local.switchboard-worker`) runs on each Mac. Every 10 s it reports which
+vendors are signed in, its repos, load and free memory; the daemon hands it the oldest queued task it can run,
+routed with the vendors it lacks masked out. Limits per host are in `config/repos.json`.
+
+1. Worktree `~/.switchboard/wt/<id>` on branch `sb/task-<id>` from `origin/<base>`; dependency folders are
+   symlinked from the main checkout.
+2. The agent works inside it: Claude with `acceptEdits` and its Bash sandbox, Codex with `workspace-write`
+   and approvals on request, Antigravity in `auto` mode with `--sandbox` (it has no approval channel in print
+   mode). Anything outside the sandbox becomes an approval on the dashboard; no answer in 30 min = deny.
+3. Usage limit hit: the vendor is marked red for an hour and the task continues on the next vendor in the
+   same worktree with the diff so far (3 attempts).
+4. The worker runs the repo's tests under `calm`, then a second vendor reviews the diff read-only with a JSON
+   schema; findings without file, line and evidence are dropped. One fix round on blocking findings or
+   failing tests.
+5. Commit (no attribution). **Auto-merge** (rebase on `origin/<base>`, push to it) only when the repo allows
+   it, the second-vendor review is clean, and tests pass where they exist. Otherwise push the branch and open
+   a PR. `markets/*` and `archive/*` always get a PR; `archive/combatrobotics` is closed.
+6. Claude runs only for tasks the user submits; nothing schedules Claude by itself.
 
 ## Phases
 
 1. **Done in v0.1:** quota collection from all three vendors, pace scoring, routing table and API, dashboard,
    status-line feed, rules sync, launchd deploy on the mini.
-2. **Drivers + queue:** submit a task from the phone; the daemon runs it in a git worktree on the chosen
+2. **Done in v0.2:** drivers + queue: submit a task from the phone; the daemon runs it in a git worktree on the chosen
    vendor (`claude -p` stream-json, app-server threads, `agy -p` stream-json), streams output, phone approvals,
    diff view, 3–4 agents at most, `heavy` for builds, treat mem-guard-paused (`T`) processes as waiting.
-3. **Review + handoff + overflow:** second-vendor review with file/line/repro required per finding; handoff to
+3. **Done in v0.2, except model-list validation and per-class cost tuning:** review + handoff + overflow: second-vendor review with file/line/repro required per finding; handoff to
    the next vendor on a rate-limit error; API overflow with a hard $50 ledger; model-list validation at
    startup; log measured quota cost per task class and tune thresholds.
 4. **Memory:** cass MCP over all local transcripts; ChatGPT `conversations.json` importer into SQLite FTS5 +

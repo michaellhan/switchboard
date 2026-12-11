@@ -11,6 +11,10 @@ import { route } from './router.ts';
 import { parseStatusline } from './readers/claude.ts';
 import { CodexClient } from './readers/codex.ts';
 import { readAgyUsage } from './readers/agy.ts';
+import { Tasks, ACTIVE, type Task } from './tasks.ts';
+import { classify } from './router.ts';
+import { repoRule } from './repos.ts';
+import type { Snapshot } from './pace.ts';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const DATA = process.env.SB_DATA ?? join(homedir(), '.switchboard');
@@ -24,6 +28,9 @@ const VENDORS: Vendor[] = ['claude', 'codex', 'agy'];
 const now = () => Math.floor(Date.now() / 1000);
 const loadCfg = () => JSON.parse(readFileSync(join(ROOT, 'config', 'routing.json'), 'utf8'));
 const store = new Store(join(DATA, 'switchboard.db'));
+const tasks = new Tasks(store.db);
+const loadRepos = () => JSON.parse(readFileSync(join(ROOT, 'config', 'repos.json'), 'utf8'));
+const NTFY = process.env.SB_NTFY_TOPIC ?? ''; // optional phone push for approvals; off unless set
 const status: Record<string, { ok: boolean; at: number; msg: string }> = {};
 const plural = (n: number) => `${n} window${n === 1 ? "" : "s"}`;
 const mark = (k: string, ok: boolean, msg: string) => { status[k] = { ok, at: now(), msg }; };
@@ -71,6 +78,232 @@ async function pollAgy() {
   }
 }
 
+
+// --- coordinator: task queue, worker assignment, approvals ------------------
+// Vendors a host can't run, or that already hit a limit on this task, count as red for routing.
+function masked(v: Record<Vendor, VendorVerdict>, opts: { exclude?: string[]; only?: string[]; pin?: string | null }) {
+  const out = { ...v };
+  for (const k of VENDORS) {
+    const off = opts.exclude?.includes(k) || (opts.only && !opts.only.includes(k)) || (opts.pin && opts.pin !== k);
+    if (off) out[k] = { ...v[k], state: 'red' };
+    else if (opts.pin === k && v[k].state === 'red') out[k] = { ...v[k], state: 'amber' }; // user insisted
+  }
+  return out;
+}
+
+function overflowLeft(cfg: any) {
+  return Math.max(0, (cfg.overflow?.monthly_cap_usd ?? 0) - store.spentThisMonth(now()));
+}
+
+function planFor(t: Task, w: any, exclude: string[] = []) {
+  const cfg = loadCfg();
+  const v = masked(verdicts(cfg), { exclude, only: w.vendors ?? [], pin: t.vendorPin });
+  const d = route({ cls: t.taskClass, text: t.prompt }, v, cfg, overflowLeft(cfg));
+  if (d.pick?.billing === 'api' && !w.apiKey) d.pick = null;
+  return d;
+}
+
+function workerFresh(host: string) {
+  const w = tasks.workers().find((x) => x.host === host);
+  return w && now() - w.seenAt < 120 ? w : null;
+}
+
+function heartbeat(b: any) {
+  const host = String(b.host ?? '').slice(0, 64);
+  if (!/^[\w.-]+$/.test(host)) throw new Error('bad host');
+  const t = now();
+  tasks.seenWorker(host, {
+    vendors: b.vendors ?? [], repos: (b.repos ?? []).slice(0, 2000), xcode: !!b.xcode, running: b.running ?? [],
+    load: b.load, freeMemPct: b.freeMemPct, room: !!b.room, maxRunning: b.maxRunning, apiKey: !!b.apiKey,
+  }, t);
+  const running = new Set<number>((b.running ?? []).map(Number));
+  for (const id of running) tasks.update(id, { heartbeat: t }, t);
+  // Tasks this host was running that it no longer reports: the worker restarted mid-task.
+  for (const a of tasks.active(host)) {
+    if (!running.has(a.id) && t - (a.heartbeat ?? 0) > 30) {
+      tasks.update(a.id, { status: 'held', result: `the worker on ${host} restarted mid-task; press Retry (the worktree is kept)` }, t);
+      tasks.addEvent(a.id, 'error', 'worker restarted mid-task', t);
+    }
+  }
+  if (!b.room) return {};
+  const repos = new Set<string>(b.repos ?? []);
+  for (const q of tasks.queued()) {
+    if (!repos.has(q.repo)) continue;
+    if (q.taskClass === 'ios' && !b.xcode) continue;
+    if (q.host && q.host !== host && workerFresh(q.host)) continue; // a retry prefers the host that has its worktree
+    const d = planFor(q, b);
+    if (!d.pick) {
+      const why = `waiting: ${d.reasons.at(-1) ?? 'no vendor available'}`;
+      if (q.result !== why) tasks.update(q.id, { result: why }, t);
+      continue;
+    }
+    const cfg = loadCfg();
+    if (!tasks.claim(q.id, host, { vendor: d.pick.vendor, model: d.pick.model, billing: d.pick.billing, result: null }, t)) continue;
+    tasks.addEvent(q.id, 'route', `${host}: ${d.pick.vendor}/${d.pick.model} (${d.pick.billing}); reviewer ${d.reviewer ? `${d.reviewer.vendor}/${d.reviewer.model}` : 'none'}\n${d.reasons.join('\n')}`, t);
+    return {
+      task: tasks.get(q.id),
+      plan: { ...d.pick, reviewer: d.reviewer, budgetUsd: Math.min(5, overflowLeft(cfg)) },
+    };
+  }
+  return {};
+}
+
+function knownRepos(): string[] {
+  const all = new Set<string>();
+  for (const w of tasks.workers()) if (now() - w.seenAt < 3600) for (const r of w.repos ?? []) all.add(r);
+  return [...all].sort();
+}
+
+function notify(title: string, body: string) {
+  if (!NTFY) return;
+  fetch(`https://ntfy.sh/${encodeURIComponent(NTFY)}`, { method: 'POST', headers: { title }, body }).catch(() => {});
+}
+
+const SNAP_WINDOW = /^[a-z0-9_]{1,32}$/;
+function cleanSnaps(raw: any[]): Snapshot[] {
+  return (Array.isArray(raw) ? raw : []).filter((s) =>
+    s && VENDORS.includes(s.vendor) && SNAP_WINDOW.test(s.window) && Number.isFinite(s.usedPct) && s.usedPct >= 0 && s.usedPct <= 100,
+  ).slice(0, 20).map((s) => ({
+    vendor: s.vendor, window: s.window, usedPct: s.usedPct, resetsAt: Number.isFinite(s.resetsAt) ? s.resetsAt : null,
+    durationMins: Number.isFinite(s.durationMins) ? s.durationMins : null, observedAt: now(), source: String(s.source ?? 'worker').slice(0, 64),
+  }));
+}
+
+const WORKER_PATCH = ['status', 'vendor', 'model', 'billing', 'branch', 'sessionId', 'attempts', 'result', 'review', 'url'];
+const STATUSES = new Set(['running', 'testing', 'reviewing', 'merging', 'merged', 'pr_open', 'done_local', 'no_changes', 'held', 'failed']);
+
+async function handleTasks(req: IncomingMessage, res: ServerResponse, p: string, url: URL): Promise<boolean> {
+  const json = async () => JSON.parse((await readBody(req)) || '{}');
+  const t = now();
+  const m = p.match(/^\/api\/tasks\/(\d+)(?:\/(\w+))?$/);
+  if (req.method === 'POST' && p === '/api/worker/heartbeat') { send(res, 200, heartbeat(await json())); return true; }
+  if (req.method === 'GET' && p === '/api/tasks') {
+    send(res, 200, { tasks: tasks.list(60), workers: tasks.workers(), approvals: tasks.pendingApprovals(), repos: knownRepos(), now: t });
+    return true;
+  }
+  if (req.method === 'POST' && p === '/api/tasks') {
+    const b = await json();
+    const repo = String(b.repo ?? '').trim();
+    const prompt = String(b.prompt ?? '').trim();
+    if (!/^[\w.-]+(\/[\w.-]+)?$/.test(repo) || repo.includes('..')) { send(res, 400, { error: 'repo must be a folder under ~/projects, like sites/website' }); return true; }
+    if (!prompt) { send(res, 400, { error: 'empty prompt' }); return true; }
+    if (repoRule(loadRepos(), repo).deny) { send(res, 400, { error: `${repo} is closed to switchboard tasks (config/repos.json)` }); return true; }
+    const cfg = loadCfg();
+    const cls = b.class && cfg.routes[b.class] ? String(b.class) : classify(prompt, cfg).cls;
+    const pin = VENDORS.includes(b.vendor) ? b.vendor : null;
+    const task = tasks.create({ repo, prompt: prompt.slice(0, 20000), taskClass: cls, vendorPin: pin }, t);
+    tasks.addEvent(task.id, 'info', `submitted: ${repo}, class ${cls}${pin ? `, pinned to ${pin}` : ''}`, t);
+    send(res, 200, task);
+    return true;
+  }
+  if (m) {
+    const id = Number(m[1]);
+    const task = tasks.get(id);
+    if (!task) { send(res, 404, { error: 'no such task' }); return true; }
+    const action = m[2];
+    if (req.method === 'GET' && !action) {
+      const after = Number(url.searchParams.get('after') ?? 0);
+      const approvals = store.db.prepare('SELECT * FROM approvals WHERE task_id=? ORDER BY id').all(id);
+      send(res, 200, { task, events: tasks.events(id, after), approvals });
+      return true;
+    }
+    if (req.method !== 'POST') return false;
+    if (action === 'retry') {
+      if (ACTIVE.includes(task.status) || task.status === 'queued') { send(res, 409, { error: `task is ${task.status}` }); return true; }
+      tasks.update(id, { status: 'queued', result: null, url: null }, t);
+      tasks.addEvent(id, 'info', 'retry requested', t);
+      send(res, 200, tasks.get(id));
+      return true;
+    }
+    if (action === 'cancel') {
+      tasks.update(id, { status: 'cancelled' }, t);
+      tasks.addEvent(id, 'info', 'cancelled from the dashboard', t);
+      for (const a of store.db.prepare('SELECT id FROM approvals WHERE task_id=? AND decision IS NULL').all(id) as any[]) tasks.decide(a.id, 'deny', t);
+      send(res, 200, tasks.get(id));
+      return true;
+    }
+    if (action === 'events') {
+      const b = await json();
+      for (const e of (b.events ?? []).slice(0, 500)) tasks.addEvent(id, String(e.kind ?? 'info').slice(0, 16), String(e.text ?? ''), Number(e.at) || t);
+      if (b.heartbeat && ACTIVE.includes(task.status)) tasks.update(id, { heartbeat: t }, t);
+      send(res, 200, { cancelled: task.status === 'cancelled' });
+      return true;
+    }
+    if (action === 'update') {
+      const b = await json();
+      if (task.status === 'cancelled') { send(res, 200, { cancelled: true }); return true; }
+      const patch: any = {};
+      for (const k of WORKER_PATCH) if (k in b) patch[k] = b[k];
+      if (patch.status && !STATUSES.has(patch.status)) delete patch.status;
+      tasks.update(id, { ...patch, heartbeat: t }, t);
+      if (patch.status && patch.status !== task.status) tasks.addEvent(id, 'status', patch.status, t);
+      send(res, 200, { ok: true });
+      return true;
+    }
+    if (action === 'reroute') {
+      const b = await json();
+      const w = workerFresh(task.host ?? '') ?? { vendors: b.vendors ?? [] };
+      const d = planFor(task, w, (b.exclude ?? []).map(String));
+      if (d.pick) tasks.addEvent(id, 'route', `handoff to ${d.pick.vendor}/${d.pick.model}\n${d.reasons.join('\n')}`, t);
+      send(res, 200, d);
+      return true;
+    }
+    return false;
+  }
+  if (req.method === 'POST' && p === '/api/approvals') {
+    const b = await json();
+    const task = tasks.get(Number(b.taskId));
+    if (!task) { send(res, 404, { error: 'no such task' }); return true; }
+    if (task.status === 'cancelled') { send(res, 200, { id: tasks.addApproval({ taskId: task.id, vendor: String(b.vendor), summary: String(b.summary ?? ''), detail: String(b.detail ?? '') }, t), cancelled: true }); return true; }
+    const id = tasks.addApproval({ taskId: task.id, vendor: String(b.vendor ?? ''), summary: String(b.summary ?? ''), detail: String(b.detail ?? '') }, t);
+    notify(`switchboard #${task.id} needs approval`, String(b.summary ?? '').slice(0, 200));
+    send(res, 200, { id });
+    return true;
+  }
+  const am = p.match(/^\/api\/approvals\/(\d+)(?:\/(decide))?$/);
+  if (am) {
+    const id = Number(am[1]);
+    const a = tasks.approval(id);
+    if (!a) { send(res, 404, { error: 'no such approval' }); return true; }
+    if (req.method === 'GET' && !am[2]) {
+      const task = tasks.get(a.task_id);
+      if (!a.decision && task?.status === 'cancelled') { tasks.decide(id, 'deny', t); a.decision = 'deny'; }
+      send(res, 200, a);
+      return true;
+    }
+    if (req.method === 'POST' && am[2]) {
+      const d = (await json()).decision === 'allow' ? 'allow' : 'deny';
+      const ok = tasks.decide(id, d, t);
+      if (ok) tasks.addEvent(a.task_id, 'approval', `${d === 'allow' ? 'allowed' : 'denied'} from the dashboard: ${a.summary}`, t);
+      send(res, 200, { ok, decision: ok ? d : a.decision });
+      return true;
+    }
+  }
+  if (req.method === 'POST' && p === '/api/quota/snapshots') {
+    const snaps = cleanSnaps((await json()).snaps);
+    for (const s of snaps) store.addSnapshot(s);
+    send(res, 200, { stored: snaps.length });
+    return true;
+  }
+  if (req.method === 'POST' && p === '/api/quota/mark-limited') {
+    const v = String((await json()).vendor);
+    if (!VENDORS.includes(v as Vendor)) { send(res, 400, { error: 'bad vendor' }); return true; }
+    // A task hit this vendor's limit: treat it as red for an hour, or until a fresher reading says otherwise.
+    store.addSnapshot({ vendor: v as Vendor, window: 'limit_hit', usedPct: 100, resetsAt: t + 3600, durationMins: 60, observedAt: t, source: 'task' });
+    send(res, 200, { ok: true });
+    return true;
+  }
+  if (req.method === 'POST' && p === '/api/spend') {
+    const b = await json();
+    const usd = Number(b.usd);
+    if (!(usd > 0 && usd < 100)) { send(res, 400, { error: 'bad amount' }); return true; }
+    store.db.prepare('INSERT INTO spend (at, vendor, usd, note) VALUES (?,?,?,?)').run(t, String(b.vendor ?? '').slice(0, 16), usd, String(b.note ?? '').slice(0, 200));
+    send(res, 200, { ok: true });
+    return true;
+  }
+  return false;
+}
+
 // --- http ----------------------------------------------------------------
 function send(res: ServerResponse, code: number, body: any, type = 'application/json') {
   res.writeHead(code, { 'content-type': type, 'cache-control': 'no-store' });
@@ -94,7 +327,12 @@ function readBody(req: IncomingMessage, limit = 1 << 20): Promise<string> {
 async function handle(req: IncomingMessage, res: ServerResponse) {
   const url = new URL(req.url ?? '/', 'http://x');
   const p = url.pathname;
-  if (req.method === 'POST' && TOKEN && req.headers['x-sb-token'] !== TOKEN) return send(res, 401, { error: 'bad token' });
+  // Every write needs the token, and so does reading tasks and approvals (prompts, diffs, logs).
+  const guarded = req.method === 'POST' || /^\/api\/(tasks|approvals|worker)/.test(p);
+  if (guarded && TOKEN && req.headers['x-sb-token'] !== TOKEN) return send(res, 401, { error: 'bad token' });
+  if (p.startsWith('/api/tasks') || p.startsWith('/api/approvals') || p.startsWith('/api/worker') || p === '/api/spend' || p.startsWith('/api/quota/s') || p === '/api/quota/mark-limited') {
+    if (await handleTasks(req, res, p, url)) return;
+  }
 
   if (req.method === 'GET' && (p === '/' || p === '/index.html')) {
     return send(res, 200, readFileSync(join(ROOT, 'web', 'index.html'), 'utf8'), 'text/html; charset=utf-8');
@@ -156,6 +394,7 @@ function main() {
     sync();
     setInterval(sync, 600000);
   }
+  setInterval(() => { for (const id of tasks.requeueStale(now())) console.log(`task ${id}: worker went quiet; held`); }, 60000);
   if (head) setInterval(() => { const h = gitHead(); if (h && h !== head) { console.log(`HEAD moved to ${h.slice(0, 7)}; restarting`); codex.stop(); process.exit(0); } }, 60000);
   for (const sig of ['SIGINT', 'SIGTERM'] as const) process.on(sig, () => { codex.stop(); process.exit(0); });
 }

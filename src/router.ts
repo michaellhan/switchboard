@@ -98,7 +98,9 @@ export function route(
   let pick = candidates[0] ?? null;
   if (!pick) {
     if (cfg.overflow?.enabled && overflowLeftUsd > 0) {
-      pick = resolve(r.red ?? r.green, cfg, 'api');
+      // API overflow is Claude only: use the route's Claude model if it has one, else the fast one.
+      const ref = [r.override, r.green, r.amber, r.red].find((x: string) => x?.startsWith('claude.')) ?? 'claude.fast';
+      pick = resolve(ref === 'claude.deep' ? 'claude.default' : ref, cfg, 'api');
       reasons.push(`all subscriptions red: API overflow ($${overflowLeftUsd.toFixed(2)} left this month)`);
     } else {
       reasons.push('all subscriptions red and overflow is off or spent: queue until the first reset');

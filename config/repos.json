@@ -1,0 +1,20 @@
+{
+  "_doc": "Per-repo rules, matched in order against the path under ~/projects (glob * = one path segment). First match wins over defaults.",
+  "defaults": {
+    "auto_merge": true,
+    "base": null,
+    "test": null,
+    "_test_doc": "null = detect (npm test / pytest / make test); \"\" = no tests; any other string = shell command run in the worktree"
+  },
+  "rules": [
+    { "match": "markets/*", "auto_merge": false, "_why": "live trading and Kalshi money: open a PR, merge by hand" },
+    { "match": "archive/*", "auto_merge": false },
+    { "match": "archive/combatrobotics", "deny": true, "_why": "hucrc is retired" }
+  ],
+  "limits": {
+    "macbook": { "max_running": 2, "max_load_per_core": 0.6, "min_free_mem_pct": 25 },
+    "mini": { "max_running": 3, "max_load_per_core": 0.8, "min_free_mem_pct": 20 },
+    "default": { "max_running": 2, "max_load_per_core": 0.7, "min_free_mem_pct": 20 }
+  },
+  "task": { "timeout_min": 90, "review_min_diff_lines": 1, "fix_rounds": 1 }
+}

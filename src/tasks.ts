@@ -1,0 +1,158 @@
+// Task queue, per-task event log and pending approvals, in the daemon's SQLite file.
+import type { DatabaseSync } from 'node:sqlite';
+
+export type TaskStatus =
+  | 'queued' | 'running' | 'testing' | 'reviewing' | 'merging'
+  | 'merged' | 'pr_open' | 'done_local' | 'no_changes' | 'held' | 'failed' | 'cancelled';
+
+export const ACTIVE: TaskStatus[] = ['running', 'testing', 'reviewing', 'merging'];
+export const FINAL: TaskStatus[] = ['merged', 'pr_open', 'done_local', 'no_changes', 'failed', 'cancelled'];
+
+export interface Task {
+  id: number;
+  createdAt: number;
+  updatedAt: number;
+  repo: string;          // path relative to ~/projects, e.g. sites/website
+  prompt: string;
+  taskClass: string;
+  vendorPin: string | null; // user forced a vendor
+  status: TaskStatus;
+  host: string | null;
+  vendor: string | null;
+  model: string | null;
+  billing: string | null;
+  branch: string | null;
+  sessionId: string | null;
+  attempts: number;
+  result: string | null; // final summary / error
+  review: string | null; // JSON from reviewer
+  url: string | null;    // PR URL or merged commit
+  heartbeat: number | null;
+}
+
+const row = (r: any): Task => ({
+  id: r.id, createdAt: r.created_at, updatedAt: r.updated_at, repo: r.repo, prompt: r.prompt,
+  taskClass: r.task_class, vendorPin: r.vendor_pin, status: r.status, host: r.host, vendor: r.vendor,
+  model: r.model, billing: r.billing, branch: r.branch, sessionId: r.session_id, attempts: r.attempts,
+  result: r.result, review: r.review, url: r.url, heartbeat: r.heartbeat,
+});
+
+const COLS: Record<string, string> = {
+  status: 'status', host: 'host', vendor: 'vendor', model: 'model', billing: 'billing', branch: 'branch',
+  sessionId: 'session_id', attempts: 'attempts', result: 'result', review: 'review', url: 'url',
+  heartbeat: 'heartbeat', taskClass: 'task_class',
+};
+
+export class Tasks {
+  db: DatabaseSync;
+  constructor(db: DatabaseSync) {
+    this.db = db;
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS tasks (
+        id INTEGER PRIMARY KEY, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+        repo TEXT NOT NULL, prompt TEXT NOT NULL, task_class TEXT NOT NULL, vendor_pin TEXT,
+        status TEXT NOT NULL, host TEXT, vendor TEXT, model TEXT, billing TEXT, branch TEXT, session_id TEXT,
+        attempts INTEGER NOT NULL DEFAULT 0, result TEXT, review TEXT, url TEXT, heartbeat INTEGER);
+      CREATE INDEX IF NOT EXISTS tasks_status ON tasks(status);
+      CREATE TABLE IF NOT EXISTS events (
+        id INTEGER PRIMARY KEY, task_id INTEGER NOT NULL, at INTEGER NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS events_task ON events(task_id, id);
+      CREATE TABLE IF NOT EXISTS approvals (
+        id INTEGER PRIMARY KEY, task_id INTEGER NOT NULL, at INTEGER NOT NULL, vendor TEXT NOT NULL,
+        summary TEXT NOT NULL, detail TEXT NOT NULL, decision TEXT, decided_at INTEGER);
+      CREATE TABLE IF NOT EXISTS workers (
+        host TEXT PRIMARY KEY, seen_at INTEGER NOT NULL, info TEXT NOT NULL);
+    `);
+  }
+
+  create(t: { repo: string; prompt: string; taskClass: string; vendorPin?: string | null }, now: number): Task {
+    const r = this.db.prepare(
+      'INSERT INTO tasks (created_at, updated_at, repo, prompt, task_class, vendor_pin, status) VALUES (?,?,?,?,?,?,?) RETURNING *',
+    ).get(now, now, t.repo, t.prompt, t.taskClass, t.vendorPin ?? null, 'queued');
+    return row(r);
+  }
+
+  get(id: number): Task | null {
+    const r = this.db.prepare('SELECT * FROM tasks WHERE id=?').get(id);
+    return r ? row(r) : null;
+  }
+
+  list(limit = 50): Task[] {
+    return (this.db.prepare('SELECT * FROM tasks ORDER BY id DESC LIMIT ?').all(limit) as any[]).map(row);
+  }
+
+  queued(): Task[] {
+    return (this.db.prepare("SELECT * FROM tasks WHERE status='queued' ORDER BY id").all() as any[]).map(row);
+  }
+
+  active(host?: string): Task[] {
+    const q = `SELECT * FROM tasks WHERE status IN (${ACTIVE.map(() => '?').join(',')})${host ? ' AND host=?' : ''}`;
+    return (this.db.prepare(q).all(...ACTIVE, ...(host ? [host] : [])) as any[]).map(row);
+  }
+
+  update(id: number, patch: Partial<Task>, now: number) {
+    const sets: string[] = ['updated_at=?'];
+    const vals: any[] = [now];
+    for (const [k, v] of Object.entries(patch)) {
+      const c = COLS[k];
+      if (!c) continue;
+      sets.push(`${c}=?`);
+      vals.push(v ?? null);
+    }
+    this.db.prepare(`UPDATE tasks SET ${sets.join(',')} WHERE id=?`).run(...vals, id);
+  }
+
+  // Atomically move a queued task to running for a host; false if someone else got it.
+  claim(id: number, host: string, patch: Partial<Task>, now: number): boolean {
+    const r = this.db.prepare("UPDATE tasks SET status='running', host=?, heartbeat=?, updated_at=? WHERE id=? AND status='queued'")
+      .run(host, now, now, id);
+    if (Number(r.changes) !== 1) return false;
+    this.update(id, patch, now);
+    return true;
+  }
+
+  addEvent(taskId: number, kind: string, text: string, now: number) {
+    this.db.prepare('INSERT INTO events (task_id, at, kind, text) VALUES (?,?,?,?)').run(taskId, now, kind, text.slice(0, 20000));
+  }
+
+  events(taskId: number, after = 0, limit = 500) {
+    return this.db.prepare('SELECT id, at, kind, text FROM events WHERE task_id=? AND id>? ORDER BY id LIMIT ?').all(taskId, after, limit);
+  }
+
+  addApproval(a: { taskId: number; vendor: string; summary: string; detail: string }, now: number): number {
+    const r = this.db.prepare('INSERT INTO approvals (task_id, at, vendor, summary, detail) VALUES (?,?,?,?,?) RETURNING id')
+      .get(a.taskId, now, a.vendor, a.summary.slice(0, 500), a.detail.slice(0, 8000)) as any;
+    return r.id;
+  }
+
+  approval(id: number) {
+    return this.db.prepare('SELECT * FROM approvals WHERE id=?').get(id) as any;
+  }
+
+  pendingApprovals() {
+    return this.db.prepare('SELECT * FROM approvals WHERE decision IS NULL ORDER BY id').all();
+  }
+
+  decide(id: number, decision: 'allow' | 'deny', now: number): boolean {
+    const r = this.db.prepare('UPDATE approvals SET decision=?, decided_at=? WHERE id=? AND decision IS NULL').run(decision, now, id);
+    return Number(r.changes) === 1;
+  }
+
+  seenWorker(host: string, info: any, now: number) {
+    this.db.prepare('INSERT INTO workers (host, seen_at, info) VALUES (?,?,?) ON CONFLICT(host) DO UPDATE SET seen_at=excluded.seen_at, info=excluded.info')
+      .run(host, now, JSON.stringify(info));
+  }
+
+  workers() {
+    return (this.db.prepare('SELECT * FROM workers').all() as any[]).map((w) => ({ host: w.host, seenAt: w.seen_at, ...JSON.parse(w.info) }));
+  }
+
+  // Tasks whose worker stopped heartbeating go back to the queue (worktree is kept on that host).
+  requeueStale(now: number, maxAge = 600): number[] {
+    const stale = (this.db.prepare(
+      `SELECT id FROM tasks WHERE status IN (${ACTIVE.map(() => '?').join(',')}) AND heartbeat < ?`,
+    ).all(...ACTIVE, now - maxAge) as any[]).map((r) => r.id);
+    for (const id of stale) this.update(id, { status: 'held', result: 'worker stopped responding; press Retry to run it again' } as any, now);
+    return stale;
+  }
+}

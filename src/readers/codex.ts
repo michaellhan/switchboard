@@ -1,4 +1,5 @@
-// Codex quota via the official `codex app-server` (JSON-RPC over stdio, signed in with ChatGPT).
+// Codex via the official `codex app-server` (JSON-RPC over stdio, signed in with ChatGPT).
+// Used for quota (account/rateLimits/*) and, in drivers/codex.ts, for running tasks.
 // Field names checked against `codex app-server generate-json-schema` for codex-cli 0.177.1.
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createInterface } from 'node:readline';
@@ -22,54 +23,83 @@ export function parseRateLimits(res: any, now: number, source = 'codex-app-serve
   return out;
 }
 
+type Listener = (method: string, params: any) => void;
+type RequestHandler = (method: string, params: any) => Promise<any>;
+
 export class CodexClient {
   proc: ChildProcessWithoutNullStreams | null = null;
+  starting: Promise<void> | null = null;
   nextId = 1;
   pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>();
+  listeners = new Set<Listener>();
+  requestHandlers = new Map<string, RequestHandler>(); // by threadId
   onRateLimits: (snaps: Snapshot[]) => void;
   lastError = '';
+  bin: string;
 
-  constructor(onRateLimits: (snaps: Snapshot[]) => void) {
+  constructor(onRateLimits: (snaps: Snapshot[]) => void = () => {}, bin = 'codex') {
     this.onRateLimits = onRateLimits;
+    this.bin = bin;
   }
 
-  async start(bin = 'codex') {
-    const p = spawn(bin, ['app-server'], { stdio: ['pipe', 'pipe', 'pipe'] });
+  ensure(): Promise<void> {
+    if (this.proc) return Promise.resolve();
+    if (!this.starting) this.starting = this.start().finally(() => { this.starting = null; });
+    return this.starting;
+  }
+
+  private async start() {
+    const p = spawn(this.bin, ['app-server'], { stdio: ['pipe', 'pipe', 'pipe'] });
     this.proc = p;
     p.on('exit', (code) => {
       this.lastError = `app-server exited (${code})`;
       for (const { reject } of this.pending.values()) reject(new Error(this.lastError));
       this.pending.clear();
-      this.proc = null;
+      if (this.proc === p) this.proc = null;
+      for (const l of this.listeners) l('app-server/exited', { code });
     });
     p.on('error', (e) => { this.lastError = String(e); });
     p.stderr.on('data', () => {});
     createInterface({ input: p.stdout }).on('line', (line) => this.onLine(line));
-    await this.request('initialize', { clientInfo: { name: 'switchboard', title: 'switchboard', version: '0.1.0' } });
+    await this.request('initialize', { clientInfo: { name: 'switchboard', title: 'switchboard', version: '0.2.0' } });
     this.send({ method: 'initialized' });
   }
 
   private onLine(line: string) {
     let msg: any;
     try { msg = JSON.parse(line); } catch { return; }
-    if (msg.id != null && this.pending.has(msg.id)) {
-      const h = this.pending.get(msg.id)!;
+    // Response to one of our requests.
+    if (msg.id != null && msg.method == null) {
+      const h = this.pending.get(msg.id);
+      if (!h) return;
       this.pending.delete(msg.id);
       if (msg.error) h.reject(new Error(msg.error.message ?? JSON.stringify(msg.error)));
       else h.resolve(msg.result);
       return;
     }
+    // Server-to-client request (approvals etc.): route by thread.
+    if (msg.id != null && msg.method) {
+      const handler = this.requestHandlers.get(msg.params?.threadId) ;
+      const reply = handler ? handler(msg.method, msg.params) : Promise.resolve(defaultReply(msg.method));
+      reply.then(
+        (result) => this.send({ id: msg.id, result }),
+        (e) => this.send({ id: msg.id, error: { code: -32000, message: String(e?.message ?? e) } }),
+      );
+      return;
+    }
     if (msg.method === 'account/rateLimits/updated') {
       this.onRateLimits(parseRateLimits(msg.params, Math.floor(Date.now() / 1000), 'codex-notify'));
     }
+    for (const l of this.listeners) l(msg.method, msg.params);
   }
 
   private send(obj: any) {
     this.proc?.stdin.write(JSON.stringify(obj) + '\n');
   }
 
-  request(method: string, params?: any, timeoutMs = 15000): Promise<any> {
-    if (!this.proc) return Promise.reject(new Error('app-server not running'));
+  async request(method: string, params?: any, timeoutMs = 30000): Promise<any> {
+    if (method !== 'initialize') await this.ensure();
+    if (!this.proc) throw new Error('app-server not running');
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
       const t = setTimeout(() => { this.pending.delete(id); reject(new Error(`${method} timed out`)); }, timeoutMs);
@@ -82,7 +112,6 @@ export class CodexClient {
   }
 
   async poll(): Promise<Snapshot[]> {
-    if (!this.proc) await this.start();
     const res = await this.request('account/rateLimits/read', null);
     const snaps = parseRateLimits(res, Math.floor(Date.now() / 1000));
     this.onRateLimits(snaps);
@@ -90,4 +119,9 @@ export class CodexClient {
   }
 
   stop() { this.proc?.kill('SIGINT'); }
+}
+
+function defaultReply(method: string): any {
+  if (method.includes('Approval') || method.endsWith('requestApproval')) return { decision: 'decline' };
+  return {};
 }

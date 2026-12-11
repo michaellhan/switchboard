@@ -94,6 +94,8 @@ test('everything red queues unless overflow is enabled', () => {
   const on = { ...cfg, overflow: { ...cfg.overflow, enabled: true } };
   const d = route({ cls: 'feature' }, v, on, 30);
   assert.equal(d.pick?.billing, 'api');
+  assert.equal(d.pick?.vendor, 'claude'); // overflow is Claude only
+  assert.equal(route({ cls: 'quick_edit' }, v, on, 30).pick?.vendor, 'claude');
 });
 
 test('reviewer is always a different vendor', () => {

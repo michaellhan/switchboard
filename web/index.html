@@ -44,6 +44,33 @@
   th { color: var(--dim); font-weight: 500; font-size: 12px; }
   .v-claude { color: #e8a87c; } .v-codex { color: #8fd3c1; } .v-agy { color: #9db8ff; }
   .api { font-size: 11px; color: var(--amber); margin-left: 4px; }
+  textarea, select { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 9px 12px; font: inherit; }
+  textarea { width: 100%; min-height: 84px; resize: vertical; display: block; }
+  form.task { display: grid; gap: 8px; }
+  form.task .opts { display: flex; gap: 8px; flex-wrap: wrap; }
+  form.task .opts select { flex: 1; min-width: 120px; }
+  form.task .opts select#repo { flex: 2; min-width: 200px; }
+  .actions { display: flex; gap: 8px; }
+  .primary { background: #2a5bd7; border-color: #2a5bd7; color: #fff; font-weight: 600; }
+  .allow { background: var(--green); border-color: var(--green); color: #0f1115; font-weight: 600; }
+  .deny { color: var(--red); }
+  .approval { border-color: var(--amber); margin-bottom: 10px; }
+  .approval pre, .log { background: #0b0d11; border-radius: 8px; padding: 10px; font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; word-break: break-word; margin: 8px 0; }
+  .approval pre { max-height: 180px; overflow: auto; }
+  .tasks .t { padding: 10px 4px; border-bottom: 1px solid var(--line); cursor: pointer; }
+  .tasks .t .top { display: flex; justify-content: space-between; gap: 10px; }
+  .tasks .t .p { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .st { font-size: 12px; font-weight: 600; white-space: nowrap; }
+  .st-merged, .st-pr_open, .st-done_local { color: var(--green); } .st-failed { color: var(--red); }
+  .st-held, .st-queued { color: var(--amber); } .st-running, .st-testing, .st-reviewing, .st-merging { color: var(--surplus); }
+  .st-cancelled, .st-no_changes { color: var(--dim); }
+  .detail { padding: 6px 0 14px; }
+  .log { max-height: 420px; overflow: auto; }
+  .log .k { color: var(--dim); }
+  .log .k-error { color: var(--red); } .log .k-review, .log .k-route { color: var(--surplus); } .log .k-approval, .log .k-limit { color: var(--amber); }
+  .workers { font-size: 13px; color: var(--dim); }
+  details summary { cursor: pointer; color: var(--dim); font-size: 13px; text-transform: uppercase; letter-spacing: 0.06em; font-weight: 600; margin: 28px 0 10px; }
+  a { color: var(--surplus); }
 </style>
 </head>
 <body>
@@ -53,21 +80,34 @@
     <div><span class="dim" id="updated"></span> <button id="refresh">Refresh</button></div>
   </header>
 
+  <div id="approvals"></div>
+
   <section class="vendors" id="vendors"></section>
 
-  <h2>Who should do this?</h2>
-  <form id="ask">
-    <input id="task" placeholder="e.g. fix the nav overlap on the website" autocomplete="off">
-    <button>Route</button>
+  <h2>New task</h2>
+  <form class="task" id="ask">
+    <div class="opts">
+      <select id="repo" required><option value="">Repo…</option></select>
+      <select id="cls"><option value="">Auto class</option></select>
+      <select id="pin"><option value="">Auto vendor</option><option value="claude">Claude</option><option value="codex">Codex</option><option value="agy">Antigravity</option></select>
+    </div>
+    <textarea id="task" placeholder="e.g. fix the nav overlap on the website's mobile menu" autocomplete="off"></textarea>
+    <div class="actions"><button type="submit" class="primary">Run</button><button type="button" id="preview">Who would do it?</button></div>
   </form>
   <div class="result" id="result"></div>
 
-  <h2>Current routing</h2>
-  <table>
-    <thead><tr><th>Task class</th><th>Implementer</th><th>Reviewer</th></tr></thead>
-    <tbody id="routes"></tbody>
-  </table>
-  <p class="dim" id="overflow"></p>
+  <h2>Tasks</h2>
+  <div class="workers" id="workers"></div>
+  <div class="tasks" id="tasks"><p class="dim">Loading…</p></div>
+
+  <details>
+    <summary>Current routing</summary>
+    <table>
+      <thead><tr><th>Task class</th><th>Implementer</th><th>Reviewer</th></tr></thead>
+      <tbody id="routes"></tbody>
+    </table>
+    <p class="dim" id="overflow"></p>
+  </details>
 </main>
 <script>
 const NAMES = { claude: 'Claude', codex: 'Codex', agy: 'Antigravity' };
@@ -116,26 +156,132 @@ function render(s) {
   document.getElementById('updated').textContent = new Date(s.now * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 }
 
+// The daemon's token guards tasks and approvals; asked for once and kept on this device.
+async function api(path, opts = {}) {
+  const headers = { 'content-type': 'application/json', 'x-sb-token': localStorage.sbToken || '' };
+  let r = await fetch(path, { ...opts, headers });
+  if (r.status === 401) {
+    const t = prompt('switchboard token (from ~/.switchboard/daemon.env on the mini)');
+    if (!t) throw new Error('no token');
+    localStorage.sbToken = t.trim();
+    headers['x-sb-token'] = localStorage.sbToken;
+    r = await fetch(path, { ...opts, headers });
+  }
+  const body = await r.json();
+  if (!r.ok) throw new Error(body.error || r.status);
+  return body;
+}
+
+let lastState = null;
 async function load() {
   const r = await fetch('/api/state');
-  render(await r.json());
+  lastState = await r.json();
+  render(lastState);
+  const cls = document.getElementById('cls');
+  if (cls.options.length === 1) for (const c of Object.keys(lastState.routes)) cls.add(new Option(c.replace('_', ' '), c));
+}
+
+const STATUS = { queued: 'queued', running: 'running', testing: 'testing', reviewing: 'in review', merging: 'merging',
+  merged: 'merged', pr_open: 'PR open', done_local: 'committed', no_changes: 'no changes', held: 'held', failed: 'failed', cancelled: 'cancelled' };
+const LIVE = ['queued', 'running', 'testing', 'reviewing', 'merging'];
+let open = null, openAfter = 0, openLog = [];
+
+async function loadTasks() {
+  let d;
+  try { d = await api('/api/tasks'); } catch (e) { document.getElementById('tasks').innerHTML = `<p class="dim">${esc(e.message)}</p>`; return; }
+  const repo = document.getElementById('repo');
+  const have = new Set([...repo.options].map((o) => o.value));
+  for (const r of d.repos) if (!have.has(r)) repo.add(new Option(r, r));
+  if (!repo.value && localStorage.sbRepo && d.repos.includes(localStorage.sbRepo)) repo.value = localStorage.sbRepo;
+
+  document.getElementById('approvals').innerHTML = d.approvals.map((a) => `<div class="card approval">
+    <div class="dim">Task #${a.task_id} · ${NAMES[a.vendor] || esc(a.vendor)} asks</div>
+    <div class="pick">${esc(a.summary)}</div>
+    ${a.detail ? `<pre>${esc(a.detail)}</pre>` : ''}
+    <div class="actions"><button class="allow" onclick="decide(${a.id},'allow')">Allow</button><button class="deny" onclick="decide(${a.id},'deny')">Deny</button></div></div>`).join('');
+
+  document.getElementById('workers').innerHTML = d.workers.map((w) => {
+    const fresh = d.now - w.seenAt < 60;
+    return `${esc(w.host)}: ${fresh ? `${(w.vendors || []).map((v) => NAMES[v]).join(', ') || 'no vendor signed in'} · ${(w.running || []).length}/${w.maxRunning} running · load ${w.load}` : `offline (${ago(w.seenAt, d.now)})`}`;
+  }).join('<br>') || 'No workers have checked in yet.';
+
+  document.getElementById('tasks').innerHTML = d.tasks.map((t) => `<div class="t" onclick="toggle(${t.id})">
+    <div class="top"><span class="p">#${t.id} ${esc(t.prompt.split('\n')[0])}</span><span class="st st-${t.status}">${STATUS[t.status] || t.status}</span></div>
+    <div class="dim">${esc(t.repo)}${t.vendor ? ` · <span class="v-${t.vendor}">${NAMES[t.vendor]} ${esc(t.model || '')}</span>` : ''}${t.host ? ` · ${esc(t.host)}` : ''} · ${ago(t.updatedAt, d.now)}</div>
+    ${t.id === open ? `<div class="detail" onclick="event.stopPropagation()" id="detail"></div>` : ''}</div>`).join('') || '<p class="dim">No tasks yet.</p>';
+  if (open) await loadDetail(true);
+}
+
+async function loadDetail(redraw) {
+  const d = await api(`/api/tasks/${open}?after=${openAfter}`);
+  if (d.events.length) { openLog.push(...d.events); openAfter = d.events.at(-1).id; }
+  const el = document.getElementById('detail');
+  if (!el) return;
+  const t = d.task;
+  const btns = [];
+  if (LIVE.includes(t.status)) btns.push(`<button class="deny" onclick="act(${t.id},'cancel')">Cancel</button>`);
+  if (['held', 'failed', 'cancelled', 'no_changes'].includes(t.status)) btns.push(`<button onclick="act(${t.id},'retry')">Retry</button>`);
+  const url = t.url && /^https?:/.test(t.url) ? `<a href="${esc(t.url)}" target="_blank" rel="noopener">${esc(t.url)}</a>` : '';
+  const logEl = el.querySelector('.log');
+  const stick = !logEl || logEl.scrollTop + logEl.clientHeight >= logEl.scrollHeight - 30;
+  el.innerHTML = `<div class="dim">${esc(t.taskClass.replace('_', ' '))}${t.vendorPin ? ` · pinned to ${NAMES[t.vendorPin]}` : ''}${t.branch ? ` · ${esc(t.branch)}` : ''}</div>
+    <div class="log">${esc(t.prompt)}</div>
+    ${t.result ? `<div>${esc(t.result)}</div>` : ''}${url}
+    <div class="log">${openLog.map((e) => `<span class="k k-${esc(e.kind)}">${new Date(e.at * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })} ${esc(e.kind)}</span> ${esc(e.text)}`).join('\n') || 'No events yet.'}</div>
+    <div class="actions">${btns.join('')}</div>`;
+  const nl = [...el.querySelectorAll('.log')].at(-1);
+  if (stick && nl) nl.scrollTop = nl.scrollHeight;
+}
+
+function toggle(id) {
+  if (open === id) { open = null; } else { open = id; openAfter = 0; openLog = []; }
+  loadTasks();
+}
+async function decide(id, decision) {
+  try { await api(`/api/approvals/${id}/decide`, { method: 'POST', body: JSON.stringify({ decision }) }); } catch (e) { alert(e.message); }
+  loadTasks();
+}
+async function act(id, action) {
+  if (action === 'cancel' && !confirm(`Cancel task #${id}?`)) return;
+  try { await api(`/api/tasks/${id}/${action}`, { method: 'POST' }); } catch (e) { alert(e.message); }
+  openAfter = 0; openLog = [];
+  loadTasks();
 }
 document.getElementById('refresh').onclick = async (e) => {
   e.target.disabled = true;
-  try { await fetch('/api/refresh', { method: 'POST' }); await load(); } finally { e.target.disabled = false; }
+  try { await api('/api/refresh', { method: 'POST' }); await load(); } finally { e.target.disabled = false; }
 };
-document.getElementById('ask').onsubmit = async (e) => {
-  e.preventDefault();
-  const task = document.getElementById('task').value.trim();
-  if (!task) return;
-  const d = await (await fetch('/api/route?task=' + encodeURIComponent(task))).json();
+function showRoute(d) {
   document.getElementById('result').innerHTML = `<div class="card">
     <div class="pick">${pick(d.pick)}</div>
     <div class="dim">${esc(d.taskClass.replace('_', ' '))}${d.reviewer ? ' · reviewed by ' + pick(d.reviewer) : ''}</div>
     <ul class="reasons">${d.reasons.map((r) => `<li>${esc(r)}</li>`).join('')}</ul></div>`;
+}
+document.getElementById('preview').onclick = async () => {
+  const task = document.getElementById('task').value.trim();
+  const cls = document.getElementById('cls').value;
+  showRoute(await (await fetch(`/api/route?task=${encodeURIComponent(task)}&class=${encodeURIComponent(cls)}`)).json());
+};
+document.getElementById('ask').onsubmit = async (e) => {
+  e.preventDefault();
+  const prompt_ = document.getElementById('task').value.trim();
+  const repo = document.getElementById('repo').value;
+  if (!prompt_ || !repo) return;
+  const btn = e.submitter; btn.disabled = true;
+  try {
+    const t = await api('/api/tasks', { method: 'POST', body: JSON.stringify({
+      repo, prompt: prompt_, class: document.getElementById('cls').value || undefined, vendor: document.getElementById('pin').value || undefined }) });
+    localStorage.sbRepo = repo;
+    document.getElementById('task').value = '';
+    document.getElementById('result').innerHTML = '';
+    open = t.id; openAfter = 0; openLog = [];
+    await loadTasks();
+  } catch (err) { alert(err.message); } finally { btn.disabled = false; }
 };
 load();
+loadTasks();
 setInterval(load, 60000);
+setInterval(() => { if (!document.hidden) loadTasks(); }, 4000);
 </script>
 </body>
 </html>

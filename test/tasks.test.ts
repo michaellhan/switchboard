@@ -1,0 +1,79 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { Store } from '../src/store.ts';
+import { Tasks } from '../src/tasks.ts';
+import { repoRule } from '../src/repos.ts';
+import { cleanReview } from '../src/review.ts';
+import { claudeArgs } from '../src/drivers/claude.ts';
+import { agyArgs } from '../src/drivers/agy.ts';
+
+const repos = JSON.parse(readFileSync(new URL('../config/repos.json', import.meta.url), 'utf8'));
+const base = { cwd: '/x', prompt: 'do it', model: 'sonnet', billing: 'subscription' as const, timeoutMs: 1000, onEvent() {}, approve: async () => true };
+
+test('tasks: claim is atomic and stale tasks are held', () => {
+  const t = new Tasks(new Store(':memory:').db);
+  const a = t.create({ repo: 'sites/website', prompt: 'x', taskClass: 'feature' }, 100);
+  assert.equal(t.queued().length, 1);
+  assert.equal(t.claim(a.id, 'macbook', { vendor: 'codex' }, 101), true);
+  assert.equal(t.claim(a.id, 'mini', {}, 102), false);
+  assert.equal(t.get(a.id)?.host, 'macbook');
+  assert.equal(t.get(a.id)?.vendor, 'codex');
+  assert.deepEqual(t.requeueStale(200, 600), []);
+  assert.deepEqual(t.requeueStale(800, 600), [a.id]);
+  assert.equal(t.get(a.id)?.status, 'held');
+});
+
+test('tasks: approvals are decided once', () => {
+  const t = new Tasks(new Store(':memory:').db);
+  const a = t.create({ repo: 'r', prompt: 'x', taskClass: 'feature' }, 1);
+  const id = t.addApproval({ taskId: a.id, vendor: 'claude', summary: 'Bash: curl', detail: '{}' }, 2);
+  assert.equal(t.pendingApprovals().length, 1);
+  assert.equal(t.decide(id, 'allow', 3), true);
+  assert.equal(t.decide(id, 'deny', 4), false);
+  assert.equal(t.approval(id).decision, 'allow');
+  assert.equal(t.pendingApprovals().length, 0);
+});
+
+test('repo rules: markets need a PR, hucrc is closed, exact beats glob', () => {
+  assert.equal(repoRule(repos, 'sites/website').auto_merge, true);
+  assert.equal(repoRule(repos, 'markets/kalshi').auto_merge, false);
+  assert.equal(repoRule(repos, 'archive/combatrobotics').deny, true);
+  assert.equal(repoRule(repos, 'archive/other').deny, undefined);
+  assert.equal(repoRule(repos, 'markets').auto_merge, true); // * is one segment
+});
+
+test('review: findings without evidence or outside the diff are dropped', () => {
+  const raw = { verdict: 'request_changes', summary: 's', findings: [
+    { severity: 'high', file: 'src/a.ts', line: 3, claim: 'null deref', evidence: 'call a(null) → throws' },
+    { severity: 'high', file: 'src/b.ts', line: 3, claim: 'not in diff', evidence: 'call b(null) → throws' },
+    { severity: 'medium', file: 'src/a.ts', line: 0, claim: 'no line', evidence: 'something long enough' },
+    { severity: 'medium', file: 'src/a.ts', line: 9, claim: 'vague', evidence: 'trust' },
+  ] };
+  const r = cleanReview(raw, 'codex/x', [' M src/a.ts'])!;
+  assert.equal(r.findings.length, 1);
+  assert.equal(r.dropped, 3);
+  assert.equal(r.verdict, 'request_changes');
+  const lowOnly = cleanReview({ ...raw, findings: [{ ...raw.findings[0], severity: 'low' }] }, 'codex/x', [' M src/a.ts'])!;
+  assert.equal(lowOnly.verdict, 'approve');
+  assert.equal(cleanReview({ verdict: 'approve' }, 'x', []), null);
+});
+
+test('claude args: sandboxed edits with phone approvals; API billing is capped', () => {
+  const a = claudeArgs(base);
+  assert.ok(a.includes('acceptEdits') && a.includes('host') && a.includes('stdio'));
+  assert.ok(!a.includes('--bare'));
+  assert.match(a[a.indexOf('--settings') + 1], /"sandbox":\{"enabled":true/);
+  const r = claudeArgs({ ...base, readOnly: true, schema: { type: 'object' } });
+  assert.ok(r.includes('plan') && r.includes('--json-schema') && !r.includes('--settings'));
+  const api = claudeArgs({ ...base, billing: 'api', budgetUsd: 2.5 });
+  assert.ok(api.includes('--bare'));
+  assert.equal(api[api.indexOf('--max-budget-usd') + 1], '2.50');
+});
+
+test('agy args: sandboxed auto mode, plan mode for review', () => {
+  const a = agyArgs({ ...base, model: 'neon' });
+  assert.ok(a.includes('--sandbox') && a[a.indexOf('--mode') + 1] === 'auto');
+  const r = agyArgs({ ...base, model: 'neon', readOnly: true, sessionId: 'c1' });
+  assert.ok(!r.includes('--sandbox') && r[r.indexOf('--mode') + 1] === 'plan' && r.includes('c1'));
+});

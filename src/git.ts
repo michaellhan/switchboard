@@ -1,0 +1,103 @@
+// Git and shell helpers for task worktrees. Never touches the repo's own checkout or its main branch locally:
+// work happens on sb/task-N in ~/.switchboard/wt/N, and merges reach main only by pushing to origin.
+import { execFile, spawn } from 'node:child_process';
+import { existsSync, lstatSync, symlinkSync, readFileSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+
+export interface Sh { code: number; out: string; err: string }
+
+export function sh(cmd: string, args: string[], cwd: string, timeoutMs = 120000, env?: NodeJS.ProcessEnv): Promise<Sh> {
+  return new Promise((resolve) => {
+    execFile(cmd, args, { cwd, timeout: timeoutMs, maxBuffer: 32 << 20, env: env ?? process.env }, (e: any, out, err) => {
+      resolve({ code: e ? (typeof e.code === 'number' ? e.code : 1) : 0, out: String(out), err: String(err) });
+    });
+  });
+}
+
+export const git = (cwd: string, ...args: string[]) => sh('git', args, cwd);
+
+// Run a shell command line (test suites), keeping only the tail of the output.
+export function shell(line: string, cwd: string, timeoutMs: number): Promise<Sh> {
+  return new Promise((resolve) => {
+    const p = spawn('/bin/bash', ['-lc', line], { cwd, stdio: ['ignore', 'pipe', 'pipe'] });
+    let out = '';
+    const keep = (d: Buffer) => { out = (out + d).slice(-20000); };
+    p.stdout.on('data', keep);
+    p.stderr.on('data', keep);
+    const t = setTimeout(() => { p.kill('SIGTERM'); out += '\n[switchboard: test command timed out]'; }, timeoutMs);
+    p.on('close', (code) => { clearTimeout(t); resolve({ code: code ?? 1, out, err: '' }); });
+  });
+}
+
+export async function hasOrigin(repo: string): Promise<boolean> {
+  return (await git(repo, 'remote', 'get-url', 'origin')).code === 0;
+}
+
+export async function baseBranch(repo: string, configured: string | null): Promise<string> {
+  if (configured) return configured;
+  const r = await git(repo, 'symbolic-ref', '--short', 'refs/remotes/origin/HEAD');
+  if (r.code === 0 && r.out.trim()) return r.out.trim().replace(/^origin\//, '');
+  for (const b of ['main', 'master']) if ((await git(repo, 'rev-parse', '--verify', '-q', `refs/heads/${b}`)).code === 0) return b;
+  return (await git(repo, 'rev-parse', '--abbrev-ref', 'HEAD')).out.trim() || 'main';
+}
+
+// Dependency folders are symlinked from the main checkout so worktrees don't each reinstall (disk is tight).
+const SHARED = ['node_modules', '.venv', 'venv', 'Pods', '.build'];
+
+export async function makeWorktree(repo: string, wt: string, branch: string, base: string, origin: boolean): Promise<void> {
+  if (existsSync(join(wt, '.git'))) return; // retry of the same task: keep its work
+  if (origin) await git(repo, 'fetch', '-q', 'origin', base);
+  const start = origin ? `origin/${base}` : base;
+  let r = await git(repo, 'worktree', 'add', '-q', '-b', branch, wt, start);
+  if (r.code !== 0 && /already exists/.test(r.err)) r = await git(repo, 'worktree', 'add', '-q', wt, branch);
+  if (r.code !== 0) throw new Error(`git worktree add failed: ${r.err.trim()}`);
+  for (const d of SHARED) {
+    const src = join(repo, d);
+    const dst = join(wt, d);
+    if (existsSync(src) && !existsSync(dst)) {
+      const tracked = (await git(repo, 'ls-files', '--error-unmatch', d)).code === 0;
+      if (!tracked) try { symlinkSync(src, dst); } catch {}
+    }
+  }
+}
+
+export async function removeWorktree(repo: string, wt: string, branch: string, deleteBranch: boolean) {
+  await git(repo, 'worktree', 'remove', '--force', wt);
+  if (existsSync(wt)) rmSync(wt, { recursive: true, force: true });
+  await git(repo, 'worktree', 'prune');
+  if (deleteBranch) await git(repo, 'branch', '-D', branch);
+}
+
+export async function changedFiles(wt: string): Promise<string[]> {
+  const r = await git(wt, 'status', '--porcelain');
+  return r.out.split('\n').filter(Boolean).filter((l) => !SHARED.some((d) => l.slice(3).replace(/\/$/, '') === d));
+}
+
+export async function diffText(wt: string, base: string, maxChars = 60000): Promise<{ text: string; lines: number }> {
+  await git(wt, 'add', '-A', '--', '.', ...SHARED.map((d) => `:(exclude)${d}`));
+  const r = await git(wt, 'diff', '--cached', base === 'HEAD' ? 'HEAD' : base);
+  const lines = r.out.split('\n').filter((l) => /^[+-][^+-]/.test(l)).length;
+  return { text: r.out.length > maxChars ? r.out.slice(0, maxChars) + '\n[diff truncated]' : r.out, lines };
+}
+
+// Pick a test command: explicit config, else package.json "test", pytest, or `make test`.
+export function detectTest(wt: string, configured: string | null): string | null {
+  if (configured !== null && configured !== undefined) return configured || null;
+  const pj = join(wt, 'package.json');
+  if (existsSync(pj)) {
+    try {
+      const t = JSON.parse(readFileSync(pj, 'utf8')).scripts?.test;
+      if (t && !/no test specified/.test(t)) return 'npm test --silent';
+    } catch {}
+  }
+  if (['pytest.ini', 'conftest.py'].some((f) => existsSync(join(wt, f))) || existsSync(join(wt, 'tests'))) {
+    if (existsSync(join(wt, 'pyproject.toml')) || existsSync(join(wt, 'pytest.ini')) || existsSync(join(wt, 'conftest.py'))) return 'python3 -m pytest -q -x';
+  }
+  const mk = join(wt, 'Makefile');
+  if (existsSync(mk) && /^test:/m.test(readFileSync(mk, 'utf8'))) return 'make test';
+  return null;
+}
+
+export function isSymlink(p: string): boolean {
+  try { return lstatSync(p).isSymbolicLink(); } catch { return false; }
+}

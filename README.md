@@ -1,6 +1,8 @@
 # switchboard
 
-Quota-aware router for Claude Code, Codex and Antigravity on one person's subscriptions. Design: [docs/SPEC.md](docs/SPEC.md).
+Quota-aware router and task runner for Claude Code, Codex and Antigravity on one person's subscriptions:
+submit a task from the phone, it runs in a git worktree on whichever vendor has quota, gets tested and
+reviewed by a second vendor, then merges or opens a PR. Design: [docs/SPEC.md](docs/SPEC.md).
 
 No npm dependencies: Node 24+ runs the TypeScript directly and has SQLite built in.
 
@@ -29,3 +31,14 @@ Deploys: push to `main`. repo-sync fast-forwards the mini within 5 minutes and t
 ```
 
 Undo with `--uninstall`. Dashboard: http://100.101.212.102:7788 (any device on the tailnet; add to Home Screen on the phone).
+
+## Each Mac (worker)
+
+```bash
+sed "s#__HOME__#$HOME#g" ~/projects/ai/switchboard/launchd/local.switchboard-worker.plist > ~/Library/LaunchAgents/local.switchboard-worker.plist
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.switchboard-worker.plist
+```
+
+It reads the daemon url, host name and token from `~/.switchboard/client.json`; optional overrides go in
+`~/.switchboard/worker.env` (`SB_VENDORS=codex,agy` to keep a vendor off this Mac, `ANTHROPIC_API_KEY` to
+allow API overflow here). Log: `~/Library/Logs/switchboard-worker.log`. It only picks up new code when idle.
