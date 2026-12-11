@@ -239,7 +239,8 @@
       "base_url": "http://127.0.0.1:11434/v1",
       "max_running": 1,
       "top": [
-        "sb-gemma4:12b"
+        "sb-gemma4:12b",
+        "sb-gemma4-coder:12b"
       ],
       "planned": [
         {
@@ -288,6 +289,13 @@
           "num_ctx": 16384,
           "size_gb": 7.6,
           "note": "general"
+        },
+        {
+          "id": "sb-gemma4-coder:12b",
+          "from": "richardyoung/gemma-4-12b-coder-abliterated:Q4_K_M",
+          "num_ctx": 16384,
+          "size_gb": 7.4,
+          "note": "coding"
         }
       ]
     }
