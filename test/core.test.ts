@@ -142,6 +142,11 @@ test('parsers: Claude status line, rate_limit_event, Codex app-server, agy text'
   assert.equal(five.usedPct, 35);
   assert.equal(five.resetsAt, NOW + 2 * H + 600);
   assert.equal(agy.find((s) => s.window === 'weekly')!.usedPct, 40);
+  const real = parseUsage('Gemini Models\tWeekly Limit Remaining\t64%\t2026-12-17T03:43:38Z\nGemini Models\tFive Hour Limit Remaining\t100%\t2026-12-11T14:04:44Z\nClaude and GPT models\tWeekly Limit Remaining\t10%\t\n', NOW);
+  assert.equal(real.length, 2);
+  const wk = real.find((s) => s.window === 'weekly')!;
+  assert.equal(wk.usedPct, 36);
+  assert.equal(wk.resetsAt, Date.parse('2026-12-17T03:43:38Z') / 1000);
 });
 
 test('store keeps latest snapshot per window and dedupes repeats', () => {

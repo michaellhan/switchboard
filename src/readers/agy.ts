@@ -4,6 +4,23 @@ import { execFile } from 'node:child_process';
 import type { Snapshot } from '../pace.ts';
 
 export function parseUsage(text: string, now: number): Snapshot[] {
+  // agy 1.5 prints tab-separated rows: bucket, window, "NN%" remaining, ISO reset time (may be blank).
+  // Only the Gemini bucket counts: switchboard routes Gemini models to Antigravity.
+  const rows = text.split('\n').map((l) => l.split('\t').map((c) => c.trim())).filter((c) => c.length >= 3 && /%$/.test(c[2]));
+  if (rows.length) {
+    const out: Snapshot[] = [];
+    for (const [bucket, label, pctText, reset] of rows) {
+      if (!/gemini/i.test(bucket)) continue;
+      const window = /five|5/i.test(label) ? 'five_hour' : /week/i.test(label) ? 'weekly' : null;
+      if (!window) continue;
+      const pct = parseFloat(pctText);
+      const used = /remaining|left/i.test(label) ? 100 - pct : pct;
+      const ms = reset ? Date.parse(reset) : NaN;
+      out.push({ vendor: 'agy', window, usedPct: used, resetsAt: Number.isFinite(ms) ? Math.floor(ms / 1000) : null,
+        durationMins: window === 'five_hour' ? 300 : 10080, observedAt: now, source: 'agy-usage' });
+    }
+    if (out.length) return out;
+  }
   const found = new Map<string, Snapshot>();
   let section = '';
   for (const raw of text.split('\n')) {
