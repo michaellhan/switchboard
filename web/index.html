@@ -3,157 +3,223 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#0f1115">
+<meta name="theme-color" content="#eeeeea" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0a0a09" media="(prefers-color-scheme: dark)">
 <link rel="manifest" href="/manifest.webmanifest">
-<title>switchboard</title>
+<title>Switchboard</title>
 <style>
+  /* Same look as the Mac and iPhone apps (app/Switchboard/Theme.swift): warm neutral surfaces, ink buttons,
+     and colour only for the vendors' lines and for status lamps. */
   :root {
-    --bg: #0f1115; --panel: #171a21; --line: #262b35; --text: #e7e9ee; --dim: #8a92a3;
-    --green: #3fb27f; --amber: #d9a441; --red: #e0605a; --surplus: #6aa6ff; --unknown: #6b7280;
+    --bg: #f7f7f5; --side: #eeeeea; --surface: #fff; --inset: #f0f0ed; --rule: #e1e1dc;
+    --text: #1c1c1c; --muted: #6f6f6c; --faint: #a6a6a1; --ok: #2f9e63; --warn: #c0810b; --bad: #d1483e;
+    --claude: #d97757; --codex: #0f9d7a; --agy: #3b7bea; --local: #9a7b4f; --other: #8a5cd6;
+    --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0f0f0e; --side: #0a0a09; --surface: #181817; --inset: #131312; --rule: #2a2a28;
+      --text: #ededeb; --muted: #9a9a96; --faint: #5e5e5a; --ok: #4cc38a; --warn: #e5b045; --bad: #f0685e;
+      --claude: #e38d70; --codex: #2cc7a0; --agy: #6da0ff; --local: #c4a574; --other: #a98bf0;
+    }
   }
   * { box-sizing: border-box; }
-  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.45 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif; }
-  main { max-width: 860px; margin: 0 auto; padding: max(16px, env(safe-area-inset-top)) 16px 40px; }
-  header { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
-  h1 { font-size: 20px; margin: 0; letter-spacing: -0.01em; }
-  h2 { font-size: 13px; font-weight: 600; color: var(--dim); text-transform: uppercase; letter-spacing: 0.06em; margin: 28px 0 10px; }
-  .dim { color: var(--dim); font-size: 13px; }
-  button { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 7px 12px; font: inherit; font-size: 14px; cursor: pointer; }
-  button:active { transform: translateY(1px); }
-  .vendors { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; }
-  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px; }
-  .card h3 { margin: 0 0 10px; font-size: 16px; display: flex; justify-content: space-between; align-items: center; }
-  .pill { font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: 999px; color: #0f1115; }
-  .s-green { background: var(--green); } .s-amber { background: var(--amber); } .s-red { background: var(--red); }
-  .s-surplus { background: var(--surplus); } .s-unknown { background: var(--unknown); color: var(--text); }
-  .win { margin: 10px 0 0; }
-  .win .row { display: flex; justify-content: space-between; font-size: 13px; }
-  .bar { position: relative; height: 8px; background: #0b0d11; border-radius: 4px; margin-top: 5px; overflow: hidden; }
-  .bar .used { position: absolute; inset: 0 auto 0 0; border-radius: 4px; }
-  .bar .pace { position: absolute; top: -2px; bottom: -2px; width: 2px; background: var(--text); opacity: 0.7; }
-  .why { font-size: 12px; color: var(--dim); margin-top: 4px; }
-  .reader { font-size: 12px; margin-top: 10px; color: var(--dim); }
-  .reader.bad { color: var(--red); }
-  form { display: flex; gap: 8px; }
-  input { flex: 1; min-width: 0; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 9px 12px; font: inherit; }
-  .result { margin-top: 10px; }
-  .pick { font-size: 17px; font-weight: 600; }
-  ul.reasons { margin: 6px 0 0; padding-left: 18px; color: var(--dim); font-size: 13px; }
-  table { width: 100%; border-collapse: collapse; font-size: 14px; }
-  td, th { text-align: left; padding: 7px 6px; border-bottom: 1px solid var(--line); }
-  th { color: var(--dim); font-weight: 500; font-size: 12px; }
-  .v-claude { color: #e8a87c; } .v-codex { color: #8fd3c1; } .v-agy { color: #9db8ff; } .v-ou { color: #e58fd0; } .v-openrouter { color: #b9a7ff; } .v-local { color: #c9c9a0; }
-  .api { font-size: 11px; color: var(--amber); margin-left: 4px; }
-  textarea, select { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 9px 12px; font: inherit; }
-  textarea { width: 100%; min-height: 84px; resize: vertical; display: block; }
-  form.task { display: grid; gap: 8px; }
-  form.task .opts { display: flex; gap: 8px; flex-wrap: wrap; }
-  form.task .opts select { flex: 1; min-width: 120px; }
-  form.task .opts select#repo { flex: 2; min-width: 200px; }
+  html, body { height: 100%; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif; -webkit-font-smoothing: antialiased; }
+  a { color: inherit; }
+  code, time { font-family: var(--mono); }
+  h1 { font-size: 22px; line-height: 1.25; letter-spacing: -0.01em; margin: 0; }
+  .dim { color: var(--muted); font-size: 13px; margin: 4px 0 0; }
+  .bad { color: var(--bad); } .warn { color: var(--warn); }
+  .label { font: 600 11px/1 var(--mono); letter-spacing: 0.09em; text-transform: uppercase; color: var(--muted); margin: 16px 9px 6px; }
+
+  .app { display: grid; grid-template-columns: 288px minmax(0, 1fr); height: 100dvh; }
+  .side { background: var(--side); border-right: 1px solid var(--rule); display: flex; flex-direction: column; min-height: 0; padding-top: env(safe-area-inset-top); }
+  .brand { display: flex; align-items: center; gap: 8px; padding: 14px 16px 8px; font-weight: 600; font-size: 16px; }
+  .brand time { margin-left: auto; font-size: 11px; font-weight: 400; color: var(--muted); }
+  .mark { width: 20px; height: 20px; flex: none; }
+  .list { flex: 1; overflow: auto; padding: 0 8px 12px; }
+  .row { display: flex; gap: 9px; align-items: flex-start; padding: 7px 9px; border-radius: 8px; text-decoration: none; margin-bottom: 2px; }
+  .row:hover { background: color-mix(in srgb, var(--rule) 55%, transparent); }
+  .row.on { background: var(--rule); }
+  .row .lamp { margin-top: 7px; }
+  .row > span { min-width: 0; flex: 1; }
+  .row b, .row small { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .row b { font-weight: 400; }
+  .row small { color: var(--muted); font-size: 12px; }
+  .row.new { align-items: center; font-weight: 500; }
+  .row.new svg { width: 16px; height: 16px; flex: none; }
+  .pad { padding: 9px; }
+
+  /* A status light; a live one sends out a slow ring. */
+  .lamp { display: inline-block; flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--c); position: relative; }
+  .lamp.live::after { content: ""; position: absolute; inset: 0; border-radius: 50%; border: 1.5px solid var(--c); animation: ring 1.5s ease-out infinite; }
+  @keyframes ring { from { transform: scale(1); opacity: 0.7; } to { transform: scale(2.6); opacity: 0; } }
+  @media (prefers-reduced-motion: reduce) { .lamp.live::after { animation: none; opacity: 0; } }
+
+  /* Who runs it, patched through to who reviews it. */
+  .patch { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+  .jack { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+  .jack b { font-weight: 500; }
+  .jack code { font-size: 12px; color: var(--muted); }
+  .wire { width: 20px; height: 2px; border-radius: 1px; background: linear-gradient(90deg, var(--a), var(--b)); }
+  .api { font: 600 10px var(--mono); color: var(--warn); border: 1px solid currentColor; border-radius: 4px; padding: 0 4px; }
+
+  .strip { display: block; border-top: 1px solid var(--rule); padding: 12px 16px calc(12px + env(safe-area-inset-bottom)); text-decoration: none; }
+  .strip.on, .strip:hover { background: color-mix(in srgb, var(--rule) 55%, transparent); }
+  .strip .label { margin: 0 0 4px; display: flex; justify-content: space-between; }
+  .q { display: grid; grid-template-columns: 8px 76px 1fr 34px; gap: 8px; align-items: center; font-size: 12px; font-weight: 500; margin-top: 7px; }
+  .q code { text-align: right; color: var(--muted); font-size: 11px; font-weight: 400; }
+  .meter { display: block; height: 4px; border-radius: 2px; background: var(--rule); position: relative; }
+  .meter i { position: absolute; inset: 0 auto 0 0; border-radius: 2px; min-width: 3px; background: var(--c); }
+  .meter u { position: absolute; top: -3px; bottom: -3px; width: 2px; border-radius: 1px; background: var(--text); opacity: 0.5; }
+
+  .pane { overflow: auto; min-height: 0; }
+  .pane > section { max-width: 760px; margin: 0 auto; padding: 24px; }
+  .pane > #p-quota { max-width: 900px; }
+  .pane > #p-new { padding-top: min(14vh, 96px); }
+  .back { display: none; }
+
+  .ask { display: flex; align-items: center; gap: 10px; font-size: 28px; margin-bottom: 16px; }
+  .ask .mark { width: 28px; height: 28px; }
+  .composer { background: var(--surface); border: 1px solid var(--rule); border-radius: 16px; padding: 12px; box-shadow: 0 5px 14px rgb(0 0 0 / 0.06); }
+  .composer:focus-within { border-color: var(--faint); }
+  textarea { display: block; width: 100%; min-height: 110px; border: 0; outline: 0; resize: none; background: none; color: inherit; font: inherit; padding: 2px 4px; }
+  textarea::placeholder { color: var(--muted); }
+  .chips { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-top: 8px; }
+  select { appearance: none; -webkit-appearance: none; font: inherit; font-size: 14px; color: var(--text); cursor: pointer; max-width: 230px; text-overflow: ellipsis;
+    background: var(--inset) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23999' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") no-repeat right 10px center;
+    border: 1px solid var(--rule); border-radius: 999px; padding: 6px 28px 6px 12px; }
+  button { font: inherit; font-size: 14px; cursor: pointer; border-radius: 999px; padding: 6px 14px; }
+  button:disabled { opacity: 0.3; cursor: default; }
+  .ink { background: var(--text); color: var(--bg); border: 1px solid var(--text); font-weight: 600; }
+  .quiet { background: var(--inset); color: var(--text); border: 1px solid var(--rule); font-weight: 500; text-decoration: none; display: inline-block; }
+  .quiet.bad { color: var(--bad); }
+  .send { margin-left: auto; width: 36px; height: 36px; padding: 0; border: 0; border-radius: 50%; background: var(--text); color: var(--bg); display: grid; place-items: center; }
+  .send svg { width: 16px; height: 16px; }
+  #result { margin: 16px 4px 0; }
+
+  .card { background: var(--surface); border: 1px solid var(--rule); border-radius: 12px; padding: 14px; }
+  .card .label { margin: 0 0 6px; }
+  .approval { padding: 12px; margin-bottom: 8px; }
+  .approval .sum { font-weight: 500; margin: 6px 0; }
+  .approval pre { font: 12px/1.45 var(--mono); color: var(--muted); white-space: pre-wrap; word-break: break-word; max-height: 160px; overflow: auto; margin: 0 0 8px; }
   .actions { display: flex; gap: 8px; }
-  .primary { background: #2a5bd7; border-color: #2a5bd7; color: #fff; font-weight: 600; }
-  .allow { background: var(--green); border-color: var(--green); color: #0f1115; font-weight: 600; }
-  .deny { color: var(--red); }
-  .approval { border-color: var(--amber); margin-bottom: 10px; }
-  .approval pre, .log { background: #0b0d11; border-radius: 8px; padding: 10px; font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; word-break: break-word; margin: 8px 0; }
-  .approval pre { max-height: 180px; overflow: auto; }
-  .tasks .t { padding: 10px 4px; border-bottom: 1px solid var(--line); cursor: pointer; }
-  .tasks .t .top { display: flex; justify-content: space-between; gap: 10px; }
-  .tasks .t .p { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .st { font-size: 12px; font-weight: 600; white-space: nowrap; }
-  .st-merged, .st-deployed, .st-pr_open, .st-done_local { color: var(--green); } .st-failed, .st-deploy_failed { color: var(--red); }
-  .st-held, .st-queued { color: var(--amber); } .st-running, .st-testing, .st-reviewing, .st-merging, .st-deploying { color: var(--surplus); }
-  .st-cancelled, .st-no_changes { color: var(--dim); }
-  .detail { padding: 6px 0 14px; }
-  .log { max-height: 420px; overflow: auto; }
-  .log .k { color: var(--dim); }
-  .log .k-error { color: var(--red); } .log .k-review, .log .k-route { color: var(--surplus); } .log .k-approval, .log .k-limit { color: var(--amber); }
-  .workers { font-size: 13px; color: var(--dim); }
-  .workers.warn { color: #c77700; margin-top: 4px; }
-  details summary { cursor: pointer; color: var(--dim); font-size: 13px; text-transform: uppercase; letter-spacing: 0.06em; font-weight: 600; margin: 28px 0 10px; }
-  a { color: var(--surplus); }
+
+  .state { display: flex; align-items: center; gap: 8px; font-size: 14px; margin-bottom: 8px; }
+  .state b { font-weight: 600; }
+  .state code, .meta { color: var(--muted); }
+  .meta { font: 12px/1.5 var(--mono); margin: 8px 0 0; }
+  #p-task .patch { margin-top: 8px; }
+  .prompt { background: var(--inset); border-radius: 12px; padding: 12px; margin-top: 12px; white-space: pre-wrap; word-break: break-word; }
+  hr { border: 0; border-top: 1px solid var(--rule); margin: 16px 0; }
+  /* The log. An agent's own output hangs off a rule in its vendor's colour. */
+  .ev { margin: 10px 0; white-space: pre-wrap; word-break: break-word; font-size: 14px; }
+  .ev.say { padding-left: 12px; border-left: 2px solid var(--c); }
+  .ev.note { font-size: 12px; color: var(--muted); }
+  .ev.note time { font-size: 11px; color: var(--muted); margin-right: 6px; opacity: 0.8; }
+  .ev .label { margin: 0 0 5px; }
+  .bar { position: sticky; bottom: 0; display: flex; gap: 10px; align-items: center; background: var(--bg); border-top: 1px solid var(--rule); padding: 10px 0 calc(10px + env(safe-area-inset-bottom)); margin-top: 16px; }
+  .bar .grow { flex: 1; }
+
+  .head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 20px; }
+  .vendors { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px; align-items: start; }
+  .card h3 { margin: 0 0 4px; font-size: 16px; display: flex; align-items: center; gap: 8px; }
+  .card h3 em { margin-left: auto; font-style: normal; font-size: 12px; font-weight: 600; }
+  .win { margin-top: 12px; }
+  .wrow { display: flex; justify-content: space-between; align-items: baseline; font-size: 12px; color: var(--muted); margin-bottom: 5px; }
+  .wrow code { font-size: 14px; font-weight: 500; color: var(--text); }
+  .why { font-size: 11px; color: var(--muted); margin-top: 5px; }
+  .reader { font-size: 11px; color: var(--muted); margin-top: 10px; }
+  #p-quota .label { margin: 24px 0 8px; }
+  .rows { background: var(--surface); border: 1px solid var(--rule); border-radius: 12px; }
+  .rows > div { padding: 10px 14px; }
+  .rows > div + div { border-top: 1px solid var(--rule); }
+  .rows .jack b { font-weight: 500; }
+  .rows small { display: block; font-size: 12px; color: var(--muted); }
+
+  @media (max-width: 760px) {
+    .app { grid-template-columns: minmax(0, 1fr); }
+    .side { border-right: 0; }
+    body[data-pane=""] .pane, body:not([data-pane=""]) .side { display: none; }
+    .row { padding: 10px 9px; }
+    .row.new.on { background: none; }
+    .back { display: inline-flex; align-items: center; min-height: 44px; padding: env(safe-area-inset-top) 16px 0; color: var(--muted); text-decoration: none; font-size: 14px; }
+    .pane > section { padding: 8px 16px 24px; }
+    .pane > #p-new { padding-top: 8px; }
+    .ask { font-size: 24px; }
+    select, button { padding-top: 10px; padding-bottom: 10px; }
+    .send { width: 44px; height: 44px; }
+  }
 </style>
 </head>
-<body>
-<main>
-  <header>
-    <h1>switchboard</h1>
-    <div><span class="dim" id="updated"></span> <button id="refresh">Refresh</button></div>
-  </header>
+<body data-pane="">
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="mark" viewBox="0 0 24 24">
+    <g fill="none" stroke-width="2.2" stroke-linecap="round">
+      <path stroke="var(--claude)" d="M1.5 4C11 4 11 12 19 12"/><path stroke="var(--codex)" d="M1.5 12H19"/><path stroke="var(--agy)" d="M1.5 20C11 20 11 12 19 12"/>
+    </g>
+    <circle cx="19.4" cy="12" r="3.6" fill="var(--text)"/>
+  </symbol>
+</svg>
+<div class="app">
+  <aside class="side">
+    <div class="brand"><svg class="mark"><use href="#mark"/></svg>Switchboard<time id="updated"></time></div>
+    <nav class="list">
+      <a class="row new" id="newrow" href="#new">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-6"/><path d="M18.5 2.5a2.1 2.1 0 0 1 3 3L12 15l-4 1 1-4z"/></svg>
+        New task</a>
+      <div id="approvals"></div>
+      <div id="tasks"><p class="dim pad">Loading…</p></div>
+    </nav>
+    <a class="strip" id="strip" href="#quota" aria-label="Quota and routing"></a>
+  </aside>
 
-  <div id="approvals"></div>
-
-  <section class="vendors" id="vendors"></section>
-
-  <h2>New task</h2>
-  <form class="task" id="ask">
-    <div class="opts">
-      <select id="repo" required><option value="">Repo…</option></select>
-      <select id="cls"><option value="">Auto class</option></select>
-      <select id="pin"><option value="">Auto vendor</option><option value="claude">Claude</option><option value="codex">Codex</option><option value="agy">Antigravity</option></select>
-      <select id="mdl" hidden aria-label="Model"></select>
-    </div>
-    <textarea id="task" placeholder="e.g. fix the nav overlap on the website's mobile menu" autocomplete="off"></textarea>
-    <div class="actions"><button type="submit" class="primary">Run</button><button type="button" id="preview">Who would do it?</button></div>
-  </form>
-  <div class="result" id="result"></div>
-
-  <h2>Tasks</h2>
-  <div class="workers" id="workers"></div>
-  <div class="workers warn" id="modelwarn"></div>
-  <div class="workers" id="extrainfo"></div>
-  <div class="tasks" id="tasks"><p class="dim">Loading…</p></div>
-
-  <details>
-    <summary>Current routing</summary>
-    <table>
-      <thead><tr><th>Task class</th><th>Implementer</th><th>Reviewer</th></tr></thead>
-      <tbody id="routes"></tbody>
-    </table>
-    <p class="dim" id="overflow"></p>
-    <p class="dim" id="costs"></p>
-  </details>
-</main>
+  <main class="pane" id="pane">
+    <a class="back" href="#">‹ Tasks</a>
+    <section id="p-new">
+      <h1 class="ask"><svg class="mark"><use href="#mark"/></svg>What should get done?</h1>
+      <form class="composer" id="ask">
+        <textarea id="task" placeholder="Fix the nav overlap on the website's mobile menu…" autocomplete="off" aria-label="What should get done?"></textarea>
+        <div class="chips">
+          <select id="repo" required aria-label="Repo"><option value="">Choose repo</option></select>
+          <select id="cls" aria-label="Kind of task"><option value="">Auto kind</option></select>
+          <select id="pin" aria-label="Who runs it"><option value="">Auto by quota</option><option value="claude">Claude</option><option value="codex">Codex</option><option value="agy">Antigravity</option></select>
+          <select id="mdl" hidden aria-label="Model"></select>
+          <button type="submit" class="send" id="send" aria-label="Run task" disabled>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+          </button>
+        </div>
+      </form>
+      <div id="result"></div>
+    </section>
+    <section id="p-task" hidden></section>
+    <section id="p-quota" hidden></section>
+  </main>
+</div>
 <script>
 const NAMES = { claude: 'Claude', codex: 'Codex', agy: 'Antigravity' };
-// Extra model sources (OpenUncensored, local Ollama): pick the source, then one of its models.
-function fillExtras(s) {
-  const pin = document.getElementById('pin'), info = [];
-  for (const [id, e] of Object.entries(s.extra || {})) {
-    NAMES[id] = e.name;
-    const opt = pin.querySelector(`option[value="${id}"]`);
-    if (e.models.length && !opt) pin.add(new Option(e.name, id));
-    if (!e.models.length && opt && pin.value !== id) opt.remove();
-    info.push(`${esc(e.name)}: ` + (e.models.length
-      ? `${e.models.length} models on ${esc(e.hosts.join(', '))}` + (e.cap != null ? ` · $${e.spent.toFixed(2)} of $${e.cap} this month` : '')
-      : (e.cap != null ? 'waiting for its API key' : 'no model downloaded yet'))
-      + (e.planned.length ? ` · ${e.planned.length} larger models listed for a Mac with more memory` : ''));
-  }
-  setHTML(document.getElementById('extrainfo'), info.join(' · '));
-  fillModels();
-}
-function fillModels() {
-  const id = document.getElementById('pin').value, e = ((lastState || {}).extra || {})[id], sel = document.getElementById('mdl');
-  sel.hidden = !e;
-  if (!e) return;
-  const top = (e.top || []).filter((m) => e.models.includes(m));
-  const all = [...top, ...e.models.filter((m) => !top.includes(m)).sort()];
-  const key = id + '\n' + all.join('\n');
-  if (sel.dataset.k === key) return;
-  sel.dataset.k = key;
-  const keep = sel.value;
-  sel.replaceChildren(...all.map((m) => new Option(m, m)));
-  if (all.includes(keep)) sel.value = keep;
-}
-addEventListener('DOMContentLoaded', () => document.getElementById('pin').addEventListener('change', fillModels));
+const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-const color = (s) => `var(--${s})`;
+const name = (v) => esc(NAMES[v] || v);
+const pretty = (c) => esc(String(c).replace(/_/g, ' '));
+const vcolor = (v) => `var(--${['claude', 'codex', 'agy', 'local'].includes(v) ? v : 'other'})`;
+const scolor = (s) => `var(--${{ green: 'ok', surplus: 'ok', amber: 'warn', red: 'bad' }[s] || 'faint'})`;
+const SWORD = { green: 'OK', surplus: 'Spare', amber: 'Tight', red: 'Held back' };
+const lamp = (c, live) => `<i class="lamp${live ? ' live' : ''}" style="--c:${c}"></i>`;
+const jack = (p, note) => `<span class="jack">${lamp(vcolor(p.vendor))}<b>${name(p.vendor)}</b><code>${esc(note ?? p.model)}</code>${p.billing === 'api' ? '<span class="api">API</span>' : ''}</span>`;
+// "● Codex gpt-x ── ● Antigravity reviews"
+const patch = (p, r, full) => p
+  ? jack(p) + (r ? `<i class="wire" style="--a:${vcolor(p.vendor)};--b:${vcolor(r.vendor)}"></i>` + jack(r, full ? `reviews · ${r.model}` : 'reviews') : '')
+  : `<span class="jack">${lamp('var(--faint)')}<span class="dim">waits for a quota reset</span></span>`;
+const HINT = '<p class="dim" style="font-size:15px">Switchboard gives it to whichever plan has quota to spare, and a second vendor reviews the work.</p>';
 
 function ago(t, now) {
   const d = now - t;
   if (d < 90) return 'just now';
   if (d < 5400) return `${Math.round(d / 60)} min ago`;
-  return `${Math.round(d / 3600)} h ago`;
+  if (d < 172800) return `${Math.round(d / 3600)} h ago`;
+  return `${Math.round(d / 86400)} d ago`;
 }
 function until(t, now) {
   if (!t) return '';
@@ -163,33 +229,10 @@ function until(t, now) {
   if (d < 172800) return `resets in ${(d / 3600).toFixed(1)} h`;
   return `resets in ${(d / 86400).toFixed(1)} d`;
 }
-const pick = (p) => p ? `<span class="v-${p.vendor}">${NAMES[p.vendor]} · ${esc(p.model)}</span>${p.billing === 'api' ? '<span class="api">API</span>' : ''}` : '<span class="dim">queue</span>';
+const clock = (at) => new Date(at * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 
-function render(s) {
-  const snaps = s.snapshots;
-  document.getElementById('vendors').innerHTML = Object.values(s.vendors).map((v) => {
-    const wins = v.windows.map((w) => {
-      const snap = snaps.find((x) => `${x.vendor}.${x.window}` === w.key) || {};
-      const dur = (snap.durationMins || (w.key.includes('five') || w.key.endsWith('primary') ? 300 : 10080)) * 60;
-      const elapsed = w.resetsAt ? Math.min(1, Math.max(0, 1 - (w.resetsAt - s.now) / dur)) : null;
-      return `<div class="win">
-        <div class="row"><span>${esc(w.key.split('.')[1].replace('_', ' '))}</span><span>${Math.round(w.usedPct)}% used · ${until(w.resetsAt, s.now)}</span></div>
-        <div class="bar"><div class="used" style="width:${Math.min(100, w.usedPct)}%;background:${color(w.state)}"></div>
-        ${elapsed != null ? `<div class="pace" style="left:${elapsed * 100}%" title="time elapsed"></div>` : ''}</div>
-        <div class="why">${esc(w.why)}</div></div>`;
-    }).join('') || '<div class="why">No readings yet.</div>';
-    const r = s.readers[v.vendor];
-    const latest = snaps.filter((x) => x.vendor === v.vendor).sort((a, b) => b.observedAt - a.observedAt)[0];
-    const reader = r ? `<div class="reader ${r.ok ? '' : 'bad'}">${esc(r.msg)}</div>` : '';
-    return `<div class="card"><h3>${NAMES[v.vendor]} <span class="pill s-${v.state}">${v.state}</span></h3>${wins}
-      ${latest ? `<div class="reader">read ${ago(latest.observedAt, s.now)} via ${esc(latest.source)}</div>` : ''}${reader}</div>`;
-  }).join('');
-  document.getElementById('routes').innerHTML = Object.entries(s.routes).map(([c, d]) =>
-    `<tr><td>${esc(c.replace('_', ' '))}</td><td>${pick(d.pick)}</td><td>${d.reviewer ? pick(d.reviewer) : ''}</td></tr>`).join('');
-  document.getElementById('overflow').textContent =
-    `API overflow ${s.overflow.enabled ? 'on' : 'off'}: $${s.overflow.spent.toFixed(2)} spent this month, $${s.overflow.left.toFixed(2)} left.`;
-  document.getElementById('updated').textContent = new Date(s.now * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-}
+// Redraw only what changed, so taps, selections and scroll positions survive the refreshes.
+function setHTML(el, html) { if (el && el._h !== html) { el.innerHTML = html; el._h = html; } }
 
 // The daemon's token guards tasks and approvals; asked for once and kept on this device.
 async function api(path, opts = {}) {
@@ -207,79 +250,203 @@ async function api(path, opts = {}) {
   return body;
 }
 
-// Redraw only what changed, so taps and the log's scroll position survive the 4-second refresh.
-function setHTML(el, html) { if (el && el._h !== html) { el.innerHTML = html; el._h = html; } }
-
-let lastState = null;
-async function load() {
-  const r = await fetch('/api/state');
-  lastState = await r.json();
-  render(lastState);
-  const cr = lastState.costs || [];
-  setHTML(document.getElementById('costs'), cr.length ? 'Typical quota use per task (learned): ' + cr.map((r) =>
-    `${esc(r.cls.replace('_', ' '))} on ${NAMES[r.vendor] || esc(r.vendor)}${r.role === 'review' ? ' (review)' : ''}: ${esc(r.window.replace('_', ' '))} +${r.pct}% (${r.n})`).join(' · ')
-    : 'Typical quota use per task: learning from the first tasks.');
-  setHTML(document.getElementById('modelwarn'), (lastState.modelWarnings || []).map((w) => '⚠ ' + esc(w)).join('<br>'));
-  fillExtras(lastState);
-  const cls = document.getElementById('cls');
-  if (cls.options.length === 1) for (const c of Object.keys(lastState.routes)) cls.add(new Option(c.replace('_', ' '), c));
-}
-
-const STATUS = { queued: 'queued', running: 'running', testing: 'testing', reviewing: 'in review', merging: 'merging', deploying: 'deploying',
-  merged: 'merged', deployed: 'deployed', deploy_failed: 'deploy failed', pr_open: 'PR open', done_local: 'committed', no_changes: 'no changes', held: 'held', failed: 'failed', cancelled: 'cancelled' };
-const LIVE = ['queued', 'running', 'testing', 'reviewing', 'merging', 'deploying'];
+let lastState = null, lastTasks = null;
 let open = null, openAfter = 0, openLog = [];
 
-async function loadTasks() {
+// ---- the composer ----
+// Extra model sources (OpenUncensored, OpenRouter, local Ollama): pick the source, then one of its models.
+function fillExtras(s) {
+  const pin = $('pin');
+  for (const [id, e] of Object.entries(s.extra || {})) {
+    NAMES[id] = e.name;
+    const opt = pin.querySelector(`option[value="${id}"]`);
+    if (e.models.length && !opt) pin.add(new Option(e.name, id));
+    if (!e.models.length && opt && pin.value !== id) opt.remove();
+  }
+  fillModels();
+}
+function fillModels() {
+  const id = $('pin').value, e = ((lastState || {}).extra || {})[id], sel = $('mdl');
+  sel.hidden = !e;
+  if (!e) return;
+  const top = (e.top || []).filter((m) => e.models.includes(m));
+  const all = [...top, ...e.models.filter((m) => !top.includes(m)).sort()];
+  const key = id + '\n' + all.join('\n');
+  if (sel.dataset.k === key) return;
+  sel.dataset.k = key;
+  const keep = sel.value;
+  sel.replaceChildren(...all.map((m) => new Option(m, m)));
+  if (all.includes(keep)) sel.value = keep;
+}
+
+// Under the box: who would take it. Asked of the router a moment after typing stops.
+let previewTimer;
+function preview() {
+  clearTimeout(previewTimer);
+  const task = $('task').value.trim(), cls = $('cls').value, pin = $('pin').value;
+  $('send').disabled = !task || !$('repo').value;
+  const e = ((lastState || {}).extra || {})[pin];
+  if (e) {
+    $('result').innerHTML = `<div class="patch">${jack({ vendor: pin, model: $('mdl').value })}</div><p class="dim">${
+      e.cap != null ? `Paid per token: $${e.spent.toFixed(2)} of $${e.cap} used this month.` : 'Runs on your own Mac, one task at a time.'} Reviewed before it merges.</p>`;
+    return;
+  }
+  if (pin) { $('result').innerHTML = `<div class="patch">${jack({ vendor: pin, model: 'picked by you' })}</div>`; return; }
+  if (!task) { $('result').innerHTML = HINT; return; }
+  previewTimer = setTimeout(async () => {
+    try {
+      const d = await (await fetch(`/api/route?task=${encodeURIComponent(task)}&class=${encodeURIComponent(cls)}`)).json();
+      if ($('task').value.trim() !== task || $('pin').value) return;
+      $('result').innerHTML = `<div class="patch">${patch(d.pick, d.reviewer)}</div><p class="dim">Kind: ${pretty(d.taskClass)}</p>`
+        + d.reasons.map((r) => `<p class="dim">${esc(r)}</p>`).join('');
+    } catch {}
+  }, 700);
+}
+$('task').addEventListener('input', preview);
+$('task').addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); $('ask').requestSubmit(); } });
+for (const id of ['repo', 'cls', 'mdl']) $(id).addEventListener('change', preview);
+$('pin').addEventListener('change', () => { fillModels(); preview(); });
+$('ask').onsubmit = async (e) => {
+  e.preventDefault();
+  const text = $('task').value.trim(), repo = $('repo').value;
+  if (!text || !repo) return;
+  $('send').disabled = true;
+  try {
+    const t = await api('/api/tasks', { method: 'POST', body: JSON.stringify({
+      repo, prompt: text, class: $('cls').value || undefined, vendor: $('pin').value || undefined,
+      model: $('mdl').hidden ? undefined : $('mdl').value }) });
+    localStorage.sbRepo = repo;
+    $('task').value = '';
+    preview();
+    await loadTasks();
+    location.hash = `#task/${t.id}`;
+  } catch (err) { alert(err.message); $('send').disabled = false; }
+};
+
+// ---- the sidebar ----
+const STATUS = { queued: 'Queued', running: 'Running', testing: 'Testing', reviewing: 'In review', merging: 'Merging', deploying: 'Deploying',
+  merged: 'Merged', deployed: 'Deployed', deploy_failed: 'Deploy failed', pr_open: 'PR open', done_local: 'Done, not pushed', no_changes: 'No changes', held: 'Held', failed: 'Failed', cancelled: 'Cancelled' };
+const LIVE = ['queued', 'running', 'testing', 'reviewing', 'merging', 'deploying'];
+// A task's lamp: the colour of whoever is running it while it's live, then the outcome.
+function taskLamp(t) {
+  const s = t.status;
+  if (['merged', 'deployed', 'done_local'].includes(s)) return lamp('var(--ok)');
+  if (['pr_open', 'held', 'no_changes'].includes(s)) return lamp('var(--warn)');
+  if (['failed', 'deploy_failed'].includes(s)) return lamp('var(--bad)');
+  if (s === 'queued' || s === 'cancelled') return lamp('var(--faint)');
+  return lamp(t.vendor ? vcolor(t.vendor) : 'var(--faint)', true);
+}
+const approvalCard = (a) => `<div class="card approval">
+  <div class="dim">${lamp('var(--warn)', true)} ${name(a.vendor)} asks · #${a.task_id}</div>
+  <div class="sum">${esc(a.summary)}</div>
+  ${a.detail ? `<pre>${esc(a.detail)}</pre>` : ''}
+  <div class="actions"><button class="ink" onclick="decide(${a.id},'allow')">Allow</button><button class="quiet bad" onclick="decide(${a.id},'deny')">Deny</button></div></div>`;
+
+function drawList() {
+  const d = lastTasks;
+  if (!d) return;
+  const row = (t) => `<a class="row${t.id === open ? ' on' : ''}" href="#task/${t.id}">${taskLamp(t)}<span><b>${esc(t.prompt.split('\n')[0])}</b>
+    <small>${STATUS[t.status] || esc(t.status)} · ${esc(t.repo)} · ${ago(t.updatedAt, d.now)}</small></span></a>`;
+  const live = d.tasks.filter((t) => LIVE.includes(t.status)), rest = d.tasks.filter((t) => !LIVE.includes(t.status));
+  setHTML($('approvals'), d.approvals.length ? '<div class="label">Needs you</div>' + d.approvals.map(approvalCard).join('') : '');
+  setHTML($('tasks'), (live.length ? '<div class="label">Running</div>' + live.map(row).join('') : '')
+    + (rest.length ? '<div class="label">Earlier</div>' + rest.map(row).join('') : '') || '<p class="dim pad">No tasks yet.</p>');
+}
+
+function drawStrip() {
+  const s = lastState;
+  if (!s) return;
+  setHTML($('strip'), '<div class="label"><span>Quota</span><span>›</span></div>' + ['claude', 'codex', 'agy'].map((id) => {
+    const v = s.vendors[id];
+    const used = v && v.windows.length ? Math.max(...v.windows.map((w) => w.usedPct ?? 0)) : null;
+    return `<div class="q">${lamp(vcolor(id))}<span>${name(id)}</span><span class="meter" style="--c:${scolor(v ? v.state : '')}"><i style="width:${Math.min(100, used ?? 0)}%"></i></span><code>${used == null ? '–' : Math.round(used) + '%'}</code></div>`;
+  }).join(''));
+  $('updated').textContent = clock(s.now);
+}
+
+// ---- the quota pane ----
+function drawQuota() {
+  const s = lastState;
+  if (!s) return;
+  const snaps = s.snapshots || [];
+  const cards = Object.values(s.vendors).map((v) => {
+    const wins = v.windows.map((w) => {
+      const snap = snaps.find((x) => `${x.vendor}.${x.window}` === w.key) || {};
+      const dur = (snap.durationMins || (w.key.includes('five') || w.key.endsWith('primary') ? 300 : 10080)) * 60;
+      const elapsed = w.resetsAt ? Math.min(1, Math.max(0, 1 - (w.resetsAt - s.now) / dur)) : null;
+      return `<div class="win">
+        <div class="wrow"><span>${pretty(w.key.split('.')[1])}</span><code>${Math.round(w.usedPct ?? 0)}%</code></div>
+        <div class="meter" style="--c:${scolor(w.state)}"><i style="width:${Math.min(100, w.usedPct ?? 0)}%"></i>${elapsed != null ? `<u style="left:${elapsed * 100}%" title="time elapsed in this window"></u>` : ''}</div>
+        <div class="why">${[until(w.resetsAt, s.now), w.why].filter(Boolean).map(esc).join(' · ')}</div></div>`;
+    }).join('') || '<div class="why">No readings yet.</div>';
+    const r = (s.readers || {})[v.vendor];
+    const latest = snaps.filter((x) => x.vendor === v.vendor).sort((a, b) => b.observedAt - a.observedAt)[0];
+    return `<div class="card"><h3>${lamp(vcolor(v.vendor))}${name(v.vendor)}<em style="color:${scolor(v.state)}">${SWORD[v.state] || 'No reading'}</em></h3>${wins}
+      ${latest ? `<div class="reader">Read ${ago(latest.observedAt, s.now)} via ${esc(latest.source)}</div>` : ''}
+      ${r ? `<div class="reader${r.ok ? '' : ' bad'}">${esc(r.msg)}</div>` : ''}</div>`;
+  }).join('');
+  const routes = Object.entries(s.routes).map(([c, d]) => `<div><div>${pretty(c)}</div><div class="patch">${patch(d.pick, d.reviewer, true)}</div></div>`).join('');
+  const extras = Object.entries(s.extra || {}).map(([id, e]) => `<div><span class="jack">${lamp(vcolor(id))}<b>${esc(e.name)}</b></span><small>${
+    (e.models.length
+      ? `${e.models.length} model${e.models.length === 1 ? '' : 's'} on ${esc(e.hosts.join(', '))}` + (e.cap != null ? ` · $${e.spent.toFixed(2)} of $${e.cap} this month` : '')
+      : (e.cap != null ? 'Waiting for its API key' : 'No model downloaded yet'))
+    + (e.planned.length ? ` · ${e.planned.length} larger models listed for a Mac with more memory` : '')}</small></div>`).join('');
+  const macs = ((lastTasks || {}).workers || []).map((w) => {
+    const fresh = lastTasks.now - w.seenAt < 120;
+    return `<div><span class="jack">${lamp(fresh ? 'var(--ok)' : 'var(--faint)')}<b>${esc(w.host)}</b></span><small>${fresh
+      ? `${(w.vendors || []).map(name).join(', ') || 'No vendor signed in'} · ${(w.running || []).length} of ${w.maxRunning} running · load ${esc(w.load)}`
+      : `Offline, last seen ${ago(w.seenAt, lastTasks.now)}`}</small></div>`;
+  }).join('');
+  const costs = s.costs || [];
+  setHTML($('p-quota'), `<div class="head"><h1>Quota and routing</h1><button class="quiet" onclick="readNow(this)">Read now</button></div>
+    <div class="vendors">${cards}</div>
+    ${(s.modelWarnings || []).map((w) => `<p class="warn">⚠ ${esc(w)}</p>`).join('')}
+    <div class="label">Who gets each kind of task now</div><div class="rows">${routes}</div>
+    <p class="dim">API overflow ${s.overflow.enabled ? 'on' : 'off'}: $${s.overflow.spent.toFixed(2)} spent this month, $${s.overflow.left.toFixed(2)} left.</p>
+    <p class="dim">${costs.length ? 'Typical quota use per task (learned): ' + costs.map((r) =>
+      `${pretty(r.cls)} on ${name(r.vendor)}${r.role === 'review' ? ' (review)' : ''}: ${pretty(r.window)} +${r.pct}% (${r.n})`).join(' · ')
+      : 'Typical quota use per task: learning from the first tasks.'}</p>
+    ${extras ? `<div class="label">Extra models</div><div class="rows">${extras}</div>` : ''}
+    <div class="label">Macs</div><div class="rows">${macs || '<div class="dim">No workers have checked in yet.</div>'}</div>`);
+}
+async function readNow(btn) {
+  btn.disabled = true;
+  try { await api('/api/refresh', { method: 'POST' }); await load(); } catch (e) { alert(e.message); } finally { btn.disabled = false; }
+}
+
+// ---- one task, as a transcript ----
+function eventRow(e) {
+  const t = esc(e.text);
+  if (['info', 'route', 'status'].includes(e.kind)) return `<div class="ev note"><time>${clock(e.at)}</time>${t}</div>`;
+  if (e.kind === 'error' || e.kind === 'limit') return `<div class="ev bad">${t}</div>`;
+  if (e.kind === 'approval') return `<div class="ev warn">${t}</div>`;
+  if (e.kind === 'review' || e.kind === 'result') return `<div class="ev"><div class="label">${esc(e.kind)}</div>${t}</div>`;
+  return `<div class="ev say" style="--c:${vcolor(e.kind)}">${t}</div>`; // an agent's own output, tagged with its vendor
+}
+async function loadDetail() {
+  if (!open) return;
+  const id = open, el = $('p-task');
   let d;
-  try { d = await api('/api/tasks'); } catch (e) { setHTML(document.getElementById('tasks'), `<p class="dim">${esc(e.message)}</p>`); return; }
-  const repo = document.getElementById('repo');
-  const have = new Set([...repo.options].map((o) => o.value));
-  for (const r of d.repos) if (!have.has(r)) repo.add(new Option(r, r));
-  if (!repo.value && localStorage.sbRepo && d.repos.includes(localStorage.sbRepo)) repo.value = localStorage.sbRepo;
-
-  setHTML(document.getElementById('approvals'), d.approvals.map((a) => `<div class="card approval">
-    <div class="dim">Task #${a.task_id} · ${NAMES[a.vendor] || esc(a.vendor)} asks</div>
-    <div class="pick">${esc(a.summary)}</div>
-    ${a.detail ? `<pre>${esc(a.detail)}</pre>` : ''}
-    <div class="actions"><button class="allow" onclick="decide(${a.id},'allow')">Allow</button><button class="deny" onclick="decide(${a.id},'deny')">Deny</button></div></div>`).join(''));
-
-  setHTML(document.getElementById('workers'), d.workers.map((w) => {
-    const fresh = d.now - w.seenAt < 60;
-    return `${esc(w.host)}: ${fresh ? `${(w.vendors || []).map((v) => NAMES[v]).join(', ') || 'no vendor signed in'} · ${(w.running || []).length}/${w.maxRunning} running · load ${w.load}` : `offline (${ago(w.seenAt, d.now)})`}`;
-  }).join('<br>') || 'No workers have checked in yet.');
-
-  setHTML(document.getElementById('tasks'), d.tasks.map((t) => `<div class="t" onclick="toggle(${t.id})">
-    <div class="top"><span class="p">#${t.id} ${esc(t.prompt.split('\n')[0])}</span><span class="st st-${t.status}">${STATUS[t.status] || t.status}</span></div>
-    <div class="dim">${esc(t.repo)}${t.vendor ? ` · <span class="v-${t.vendor}">${NAMES[t.vendor]} ${esc(t.model || '')}</span>` : ''}${t.host ? ` · ${esc(t.host)}` : ''} · ${ago(t.updatedAt, d.now)}</div>
-    ${t.id === open ? `<div class="detail" onclick="event.stopPropagation()" id="detail"></div>` : ''}</div>`).join('') || '<p class="dim">No tasks yet.</p>');
-  if (open) await loadDetail(true);
-}
-
-async function loadDetail(redraw) {
-  const d = await api(`/api/tasks/${open}?after=${openAfter}`);
+  try { d = await api(`/api/tasks/${id}?after=${openAfter}`); } catch (e) { setHTML(el, `<p class="bad">${esc(e.message)}</p>`); return; }
+  if (id !== open) return;
   if (d.events.length) { openLog.push(...d.events); openAfter = d.events.at(-1).id; }
-  const el = document.getElementById('detail');
-  if (!el) return;
-  const t = d.task;
-  const btns = [];
-  if (LIVE.includes(t.status)) btns.push(`<button class="deny" onclick="act(${t.id},'cancel')">Cancel</button>`);
-  if (['held', 'failed', 'cancelled', 'no_changes'].includes(t.status)) btns.push(`<button onclick="act(${t.id},'retry')">Retry</button>`);
-  const url = t.url && /^https?:/.test(t.url) ? `<a href="${esc(t.url)}" target="_blank" rel="noopener">${esc(t.url)}</a>` : '';
-  const logEl = el.querySelector('.log');
-  const stick = !logEl || logEl.scrollTop + logEl.clientHeight >= logEl.scrollHeight - 30;
-  setHTML(el, `<div class="dim">${esc(t.taskClass.replace('_', ' '))}${t.vendorPin ? ` · pinned to ${NAMES[t.vendorPin]}` : ''}${t.branch ? ` · ${esc(t.branch)}` : ''}</div>
-    <div class="log">${esc(t.prompt)}</div>
-    ${t.result ? `<div>${esc(t.result)}</div>` : ''}${url}
-    <div class="log">${openLog.map((e) => `<span class="k k-${esc(e.kind)}">${new Date(e.at * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })} ${esc(e.kind)}</span> ${esc(e.text)}`).join('\n') || 'No events yet.'}</div>
-    <div class="actions">${btns.join('')}</div>`);
-  const nl = [...el.querySelectorAll('.log')].at(-1);
-  if (stick && nl) nl.scrollTop = nl.scrollHeight;
-}
-
-function toggle(id) {
-  if (open === id) { open = null; } else { open = id; openAfter = 0; openLog = []; }
-  loadTasks();
+  const t = d.task, live = LIVE.includes(t.status), pane = $('pane');
+  const stick = el._h ? pane.scrollTop + pane.clientHeight >= pane.scrollHeight - 40 : live;
+  const url = t.url && /^https?:/.test(t.url) ? `<a class="quiet" href="${esc(t.url)}" target="_blank" rel="noopener">Open link ↗</a>` : '';
+  const btns = (live ? `<button class="quiet bad" onclick="act(${t.id},'cancel')">Cancel task</button>` : '')
+    + (['held', 'failed', 'cancelled', 'no_changes'].includes(t.status) ? `<button class="ink" onclick="act(${t.id},'retry')">Retry</button>` : '');
+  const meta = [esc(t.repo), pretty(t.taskClass), t.host && esc(t.host), t.vendorPin && `picked ${name(t.vendorPin)}`, t.branch && esc(t.branch)].filter(Boolean).join(' · ');
+  setHTML(el, `<div class="state">${taskLamp(t)}<b>${STATUS[t.status] || esc(t.status)}</b><code>#${t.id}</code></div>
+    <h1>${esc(t.prompt.split('\n')[0])}</h1>
+    ${t.vendor ? `<div class="patch">${jack({ vendor: t.vendor, model: t.model || '' })}</div>` : ''}
+    <div class="meta">${meta}</div>
+    ${t.prompt.includes('\n') ? `<div class="prompt">${esc(t.prompt)}</div>` : ''}
+    <hr>
+    ${openLog.map(eventRow).join('') || `<p class="dim">${t.status === 'queued' ? 'Waiting for a free worker.' : 'Nothing logged yet.'}</p>`}
+    ${((lastTasks || {}).approvals || []).filter((a) => a.task_id === t.id).map(approvalCard).join('')}
+    ${t.result ? `<div class="card"><div class="label">Result</div><div style="white-space:pre-wrap">${esc(t.result)}</div></div>` : ''}
+    ${url || btns ? `<div class="bar">${url}<span class="grow"></span>${btns}</div>` : ''}`);
+  if (stick) pane.scrollTop = pane.scrollHeight;
 }
 async function decide(id, decision) {
   try { await api(`/api/approvals/${id}/decide`, { method: 'POST', body: JSON.stringify({ decision }) }); } catch (e) { alert(e.message); }
@@ -288,41 +455,44 @@ async function decide(id, decision) {
 async function act(id, action) {
   if (action === 'cancel' && !confirm(`Cancel task #${id}?`)) return;
   try { await api(`/api/tasks/${id}/${action}`, { method: 'POST' }); } catch (e) { alert(e.message); }
-  openAfter = 0; openLog = [];
   loadTasks();
 }
-document.getElementById('refresh').onclick = async (e) => {
-  e.target.disabled = true;
-  try { await api('/api/refresh', { method: 'POST' }); await load(); } finally { e.target.disabled = false; }
-};
-function showRoute(d) {
-  document.getElementById('result').innerHTML = `<div class="card">
-    <div class="pick">${pick(d.pick)}</div>
-    <div class="dim">${esc(d.taskClass.replace('_', ' '))}${d.reviewer ? ' · reviewed by ' + pick(d.reviewer) : ''}</div>
-    <ul class="reasons">${d.reasons.map((r) => `<li>${esc(r)}</li>`).join('')}</ul></div>`;
+
+// ---- loading and navigation ----
+async function load() {
+  lastState = await (await fetch('/api/state')).json();
+  fillExtras(lastState);
+  const cls = $('cls');
+  if (cls.options.length === 1) for (const c of Object.keys(lastState.routes)) cls.add(new Option(c.replace(/_/g, ' '), c));
+  drawStrip();
+  drawQuota();
 }
-document.getElementById('preview').onclick = async () => {
-  const task = document.getElementById('task').value.trim();
-  const cls = document.getElementById('cls').value;
-  showRoute(await (await fetch(`/api/route?task=${encodeURIComponent(task)}&class=${encodeURIComponent(cls)}`)).json());
-};
-document.getElementById('ask').onsubmit = async (e) => {
-  e.preventDefault();
-  const prompt_ = document.getElementById('task').value.trim();
-  const repo = document.getElementById('repo').value;
-  if (!prompt_ || !repo) return;
-  const btn = e.submitter; btn.disabled = true;
-  try {
-    const t = await api('/api/tasks', { method: 'POST', body: JSON.stringify({
-      repo, prompt: prompt_, class: document.getElementById('cls').value || undefined, vendor: document.getElementById('pin').value || undefined,
-      model: document.getElementById('mdl').hidden ? undefined : document.getElementById('mdl').value }) });
-    localStorage.sbRepo = repo;
-    document.getElementById('task').value = '';
-    document.getElementById('result').innerHTML = '';
-    open = t.id; openAfter = 0; openLog = [];
-    await loadTasks();
-  } catch (err) { alert(err.message); } finally { btn.disabled = false; }
-};
+async function loadTasks() {
+  try { lastTasks = await api('/api/tasks'); } catch (e) { setHTML($('tasks'), `<p class="dim pad">${esc(e.message)}</p>`); return; }
+  const repo = $('repo'), have = new Set([...repo.options].map((o) => o.value));
+  for (const r of lastTasks.repos) if (!have.has(r)) repo.add(new Option(r, r));
+  if (!repo.value && localStorage.sbRepo && lastTasks.repos.includes(localStorage.sbRepo)) { repo.value = localStorage.sbRepo; preview(); }
+  drawList();
+  drawQuota();
+  await loadDetail();
+}
+// #new, #task/12 and #quota pick the pane. On a phone an empty hash is the task list.
+function route() {
+  const h = location.hash.slice(1), m = h.match(/^task\/(\d+)$/);
+  const pane = m ? 'task' : h === 'quota' ? 'quota' : h === 'new' ? 'new' : '';
+  const id = m ? Number(m[1]) : null;
+  if (id !== open) { open = id; openAfter = 0; openLog = []; setHTML($('p-task'), ''); }
+  document.body.dataset.pane = pane;
+  for (const p of ['new', 'task', 'quota']) $('p-' + p).hidden = p !== (pane || 'new');
+  $('newrow').classList.toggle('on', pane === 'new' || pane === '');
+  $('strip').classList.toggle('on', pane === 'quota');
+  $('pane').scrollTop = 0;
+  drawList();
+  loadDetail();
+}
+addEventListener('hashchange', route);
+$('result').innerHTML = HINT;
+route();
 load();
 loadTasks();
 setInterval(load, 60000);

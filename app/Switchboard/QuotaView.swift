@@ -1,76 +1,120 @@
 import SwiftUI
 
+/// How much of each plan is left, and who would get each kind of task right now.
 struct QuotaView: View {
     @EnvironmentObject var store: Store
     @State private var refreshing = false
+    private let columns = [GridItem(.adaptive(minimum: 210), spacing: 12, alignment: .top)]
 
     var body: some View {
-        List {
-            if store.error != nil { ErrorBanner() }
-            if let s = store.state {
-                ForEach(["claude", "codex", "agy"], id: \.self) { id in
-                    if let v = s.vendors[id] { VendorCard(verdict: v, now: s.now) }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 24) {
+                HStack {
+                    Text("Quota and routing").font(.title2.weight(.semibold))
+                    Spacer()
+                    Button {
+                        Task { refreshing = true; await store.refreshQuota(); await store.refresh(); refreshing = false }
+                    } label: {
+                        Label(refreshing ? "Reading…" : "Read now", systemImage: "arrow.clockwise")
+                    }
+                    .buttonStyle(QuietButton())
+                    .disabled(refreshing)
                 }
-                if let extra = s.extra, !extra.isEmpty {
-                    Section("Extra models") {
-                        ForEach(extra.keys.sorted(), id: \.self) { id in
-                            if let e = extra[id] { LabeledContent(e.name, value: extraLine(e)) }
+                if let s = store.state {
+                    LazyVGrid(columns: columns, alignment: .leading, spacing: 12) {
+                        ForEach(["claude", "codex", "agy"], id: \.self) { id in
+                            if let v = s.vendors[id] { VendorCard(verdict: v, now: s.now) }
                         }
                     }
-                }
-                Section("Who gets each kind of task now") {
-                    ForEach(s.routes.keys.sorted(), id: \.self) { cls in
-                        if let d = s.routes[cls] {
-                            LabeledContent(cls.replacingOccurrences(of: "_", with: " "), value: routeLine(d, s))
+                    if let warn = s.modelWarnings, !warn.isEmpty {
+                        VStack(alignment: .leading, spacing: 6) {
+                            ForEach(warn, id: \.self) {
+                                Label($0, systemImage: "exclamationmark.triangle.fill").font(.callout).foregroundStyle(Theme.warn)
+                            }
                         }
                     }
-                }
-                if let workers = store.tasks?.workers, !workers.isEmpty {
-                    Section("Macs") {
-                        ForEach(workers) { w in LabeledContent(w.host, value: workerLine(w, now: store.tasks?.now ?? s.now, s)) }
+                    group("Who gets each kind of task now") {
+                        rows(s.routes.keys.sorted()) { cls in
+                            Text(cls.replacingOccurrences(of: "_", with: " ")).font(.callout)
+                            PatchLine(pick: s.routes[cls]?.pick, reviewer: s.routes[cls]?.reviewer)
+                        }
                     }
-                }
-                if let warn = s.modelWarnings, !warn.isEmpty {
-                    Section("Warnings") {
-                        ForEach(warn, id: \.self) { Label($0, systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
+                    if let extra = s.extra, !extra.isEmpty {
+                        group("Extra models") {
+                            rows(extra.keys.sorted()) { id in
+                                HStack(spacing: 7) {
+                                    Lamp(color: Tint.vendor(id))
+                                    Text(extra[id]?.name ?? id).font(.callout.weight(.medium))
+                                }
+                                Text(extra[id].map(extraLine) ?? "").font(.caption).foregroundStyle(Theme.muted)
+                            }
+                        }
                     }
+                    if let workers = store.tasks?.workers, !workers.isEmpty {
+                        group("Macs") {
+                            rows(workers.map(\.host)) { host in
+                                let w = workers.first { $0.host == host }
+                                let online = w.map { (store.tasks?.now ?? s.now) - $0.seenAt < 120 } ?? false
+                                HStack(spacing: 7) {
+                                    Lamp(color: online ? Theme.ok : Theme.faint)
+                                    Text(host).font(.callout.weight(.medium))
+                                }
+                                Text(w.map { workerLine($0, now: store.tasks?.now ?? s.now, s) } ?? "")
+                                    .font(.caption)
+                                    .foregroundStyle(Theme.muted)
+                            }
+                        }
+                    }
+                } else if let e = store.error {
+                    Text(e).font(.callout).foregroundStyle(Theme.bad)
+                } else {
+                    ProgressView()
                 }
-            } else if store.configured, store.error == nil {
-                ProgressView()
             }
+            .frame(maxWidth: 860, alignment: .leading)
+            .padding(24)
+            .frame(maxWidth: .infinity)
         }
+        .background(Theme.bg)
+        .refreshable { await store.refreshQuota(); await store.refresh() }
         .navigationTitle("Quota")
-        .refreshable { await store.refreshQuota() }
-        .toolbar {
-            ToolbarItem {
-                Button {
-                    Task { refreshing = true; await store.refreshQuota(); refreshing = false }
-                } label: {
-                    Label("Read quota now", systemImage: "arrow.clockwise")
-                }
-                .disabled(refreshing)
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
+    }
+
+    private func group<V: View>(_ title: String, @ViewBuilder content: () -> V) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            SectionLabel(title)
+            content()
+        }
+    }
+
+    /// A card of two-line rows separated by rules.
+    private func rows<V: View>(_ keys: [String], @ViewBuilder row: @escaping (String) -> V) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(keys.enumerated()), id: \.element) { i, key in
+                if i > 0 { Rectangle().fill(Theme.rule).frame(height: 1) }
+                VStack(alignment: .leading, spacing: 4) { row(key) }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
             }
         }
+        .card(padding: 0)
     }
 
     private func extraLine(_ e: ExtraSource) -> String {
-        if e.models.isEmpty { return e.cap != nil ? "waiting for its API key" : "no model downloaded" }
+        if e.models.isEmpty { return e.cap != nil ? "Waiting for its API key" : "No model downloaded" }
         var s = "\(e.models.count) model\(e.models.count == 1 ? "" : "s") on \(e.hosts.joined(separator: ", "))"
-        if let cap = e.cap { s += " · \(e.spent.formatted(.currency(code: "USD"))) of \(cap.formatted(.currency(code: "USD")))" }
+        if let cap = e.cap { s += " · \(e.spent.formatted(.currency(code: "USD"))) of \(cap.formatted(.currency(code: "USD"))) this month" }
         return s
     }
 
-    private func routeLine(_ d: Decision, _ s: StateResp) -> String {
-        guard let p = d.pick else { return "queue until a reset" }
-        var line = "\(Names.vendor(p.vendor, s)) · \(p.model)"
-        if let r = d.reviewer { line += ", reviewed by \(Names.vendor(r.vendor, s))" }
-        return line
-    }
-
     private func workerLine(_ w: Worker, now: Double, _ s: StateResp) -> String {
-        guard now - w.seenAt < 120 else { return "offline (\(When.ago(w.seenAt, now: now)))" }
+        guard now - w.seenAt < 120 else { return "Offline, last seen \(When.ago(w.seenAt, now: now))" }
         let who = (w.vendors ?? []).map { Names.vendor($0, s) }.joined(separator: ", ")
-        return "\(who.isEmpty ? "no vendor signed in" : who) · \(w.running?.count ?? 0)/\(w.maxRunning ?? 0) running"
+        return "\(who.isEmpty ? "No vendor signed in" : who) · \(w.running?.count ?? 0) of \(w.maxRunning ?? 0) running"
     }
 }
 
@@ -79,32 +123,39 @@ struct VendorCard: View {
     let now: Double
 
     var body: some View {
-        Section {
-            ForEach(verdict.windows) { w in
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        Text(w.label.capitalized).font(.subheadline.weight(.medium))
-                        Spacer()
-                        if let used = w.usedPct { Text("\(Int(used.rounded()))% used").font(.subheadline).monospacedDigit() }
-                    }
-                    ProgressView(value: min(max((w.usedPct ?? 0) / 100, 0), 1)).tint(Tint.quota(w.state))
-                    HStack {
-                        if let r = w.resetsAt { Text("Resets \(When.until(r, now: now))") }
-                        if w.stale == true { Text("· reading is old") }
-                        Spacer()
-                    }
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                }
-                .padding(.vertical, 2)
-            }
-            if verdict.windows.isEmpty { Text("No reading yet.").foregroundStyle(.secondary) }
-        } header: {
-            HStack {
-                Text(Names.vendors[verdict.vendor] ?? verdict.vendor)
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                Lamp(color: Tint.vendor(verdict.vendor), size: 10)
+                Text(Names.vendors[verdict.vendor] ?? verdict.vendor).font(.headline)
                 Spacer()
-                Pill(text: verdict.state, color: Tint.quota(verdict.state))
+                Text(Tint.quotaWord(verdict.state))
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Tint.quota(verdict.state))
+            }
+            ForEach(verdict.windows) { w in
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(alignment: .firstTextBaseline) {
+                        Text(w.label.capitalized).font(.caption).foregroundStyle(Theme.muted)
+                        Spacer()
+                        if let used = w.usedPct {
+                            Text("\(Int(used.rounded()))%").font(.callout.monospaced().weight(.medium))
+                        }
+                    }
+                    Meter(value: (w.usedPct ?? 0) / 100, color: Tint.quota(w.state))
+                    Text(resetLine(w)).font(.caption2).foregroundStyle(Theme.muted)
+                }
+            }
+            if verdict.windows.isEmpty {
+                Text("No reading yet.").font(.callout).foregroundStyle(Theme.muted)
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .card()
+    }
+
+    private func resetLine(_ w: QuotaWindow) -> String {
+        var s = w.resetsAt.map { "Resets \(When.until($0, now: now))" } ?? "No reset time"
+        if w.stale == true { s += " · reading is old" }
+        return s
     }
 }

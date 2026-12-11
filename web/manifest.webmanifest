@@ -1,8 +1,8 @@
 {
-  "name": "switchboard",
-  "short_name": "switchboard",
+  "name": "Switchboard",
+  "short_name": "Switchboard",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#0f1115",
-  "theme_color": "#0f1115"
+  "background_color": "#0f0f0e",
+  "theme_color": "#0f0f0e"
 }
