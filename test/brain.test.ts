@@ -86,3 +86,53 @@ test('mcp server answers initialize, tools/list and a search', async () => {
   assert.match(out[2].result.content[0].text, /«ramen»/);
   rmSync(dir, { recursive: true });
 });
+
+test('chatgpt export streams: elements split across chunks, brackets and escapes inside strings', async () => {
+  const { jsonArrayItems } = await import('../src/brain/sources.ts');
+  const text = JSON.stringify([{ a: 'x]}{["\\"', n: [1, { b: 2 }] }, { a: 'é 🍜' }, []]);
+  async function* chunks() { for (let i = 0; i < text.length; i += 3) yield text.slice(i, i + 3); }
+  const got: any[] = [];
+  for await (const x of jsonArrayItems(chunks())) got.push(x);
+  assert.deepEqual(got, JSON.parse(text));
+});
+
+test('chatgpt export in an unzipped folder is indexed', async () => {
+  const { indexChatGPT } = await import('../src/brain/sources.ts');
+  const dir = mkdtempSync(join(tmpdir(), 'brain-'));
+  mkdirSync(join(dir, 'export-2026'));
+  writeFileSync(join(dir, 'export-2026', 'conversations.json'), JSON.stringify([{ conversation_id: 'g9', title: 'Ramen', current_node: 'a', mapping: { a: { message: { author: { role: 'user' }, content: { parts: ['best tonkotsu near Harvard'] }, create_time: 1790000000 }, parent: null } } }]));
+  const b = new Brain(':memory:');
+  assert.equal(await indexChatGPT(b, [dir]), 1);
+  assert.equal(b.search('tonkotsu')[0].source, 'chatgpt');
+  assert.equal(await indexChatGPT(b, [dir]), 0);
+  rmSync(dir, { recursive: true });
+});
+
+test('sync between Macs: new docs copy over, re-indexed docs are replaced, copies are not sent back', async () => {
+  const { PassThrough } = await import('node:stream');
+  const { writeExport, readImport } = await import('../src/brain/cli.ts');
+  const mini = new Brain(':memory:');
+  const mac = new Brain(':memory:');
+  const copy = async (from: Brain, to: Brain, host: string) => {
+    const pipe = new PassThrough();
+    const done = readImport(to, host, pipe);
+    await writeExport(from, to.peerMax(host), pipe);
+    return done;
+  };
+  mini.add({ source: 'agy', session: 'a1', project: 'x', role: 'user', at: 1, text: 'first draft of the menu parser' });
+  mini.add({ source: 'claude', session: 'c1', project: 'x', role: 'user', at: 2, text: 'deploy bergmenu' });
+  mac.add({ source: 'codex', session: 'k1', project: 'y', role: 'user', at: 3, text: 'tune the solver' });
+  assert.deepEqual(await copy(mini, mac, 'mini'), { added: 2, pruned: 0 });
+  assert.equal(mac.search('bergmenu')[0].host, 'mini');
+  // Nothing new: nothing copied.
+  assert.deepEqual(await copy(mini, mac, 'mini'), { added: 0, pruned: 0 });
+  // The mini re-indexes a1: the old copy goes, the new one arrives.
+  mini.dropSession('agy', 'a1');
+  mini.add({ source: 'agy', session: 'a1', project: 'x', role: 'user', at: 4, text: 'final menu parser' });
+  assert.deepEqual(await copy(mini, mac, 'mini'), { added: 1, pruned: 1 });
+  assert.equal(mac.search('draft').length, 0);
+  // Pushing back sends only the MacBook's own doc.
+  assert.deepEqual(await copy(mac, mini, 'macbook'), { added: 1, pruned: 0 });
+  assert.equal(mini.search('solver')[0].host, 'macbook');
+  assert.equal(mini.search('bergmenu').length, 1);
+});

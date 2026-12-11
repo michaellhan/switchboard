@@ -3,9 +3,14 @@
 //   node src/brain/cli.ts search <words> search from the shell
 //   node src/brain/cli.ts stats
 //   node src/brain/cli.ts mcp            stdio MCP server for Claude Code, Codex and Antigravity
+//   node src/brain/cli.ts sync           (hub Mac only) swap new docs with the other Macs over ssh
+//   export --after N | import <host> | peer-max <host>   the two ends of sync
 import { join } from 'node:path';
-import { homedir } from 'node:os';
+import { homedir, hostname } from 'node:os';
+import { readFileSync } from 'node:fs';
+import { spawn, execFileSync } from 'node:child_process';
 import { createInterface } from 'node:readline';
+import type { Readable, Writable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { Brain, type Hit } from './db.ts';
 import { indexClaude, indexCodex, indexAgy, indexChatGPT } from './sources.ts';
@@ -17,7 +22,7 @@ export async function indexAll(b: Brain, log = console.log) {
   const t0 = Date.now();
   const r: Record<string, number | string> = {};
   for (const [name, fn] of [
-    ['claude', () => indexClaude(b)], ['codex', () => indexCodex(b)], ['agy', () => indexAgy(b)], ['chatgpt', () => indexChatGPT(b)],
+    ['claude', () => indexClaude(b)], ['codex', () => indexCodex(b)], ['agy', () => indexAgy(b)], ['chatgpt', () => indexChatGPT(b, undefined, log)],
   ] as const) {
     try { r[name] = await fn(); } catch (e: any) { r[name] = `error: ${e.message}`; }
   }
@@ -27,7 +32,7 @@ export async function indexAll(b: Brain, log = console.log) {
 
 export function formatHits(hits: Hit[]): string {
   if (!hits.length) return 'No matches.';
-  return hits.map((h) => `[${h.source} ${day(h.at)} ${h.project || '-'}] session=${h.session} doc=${h.id} ${h.role}${h.title ? ` — "${h.title}"` : ''}\n  ${h.snippet.replace(/\s+/g, ' ')}`).join('\n');
+  return hits.map((h) => `[${h.source}${h.host ? '@' + h.host : ''} ${day(h.at)} ${h.project || '-'}] session=${h.session} doc=${h.id} ${h.role}${h.title ? ` — "${h.title}"` : ''}\n  ${h.snippet.replace(/\s+/g, ' ')}`).join('\n');
 }
 
 // --- MCP (JSON-RPC 2.0, one message per line on stdio) ----------------------------------------------------
@@ -74,7 +79,7 @@ function callTool(b: Brain, name: string, a: any): string {
   }
   if (name === 'recent_sessions') {
     const rows = b.recent({ project: a.project, source: a.source, limit: a.limit }) as any[];
-    return rows.map((r) => `[${r.source} ${day(r.updated)} ${r.project || '-'}] session=${r.session} ${r.title}`).join('\n') || 'None.';
+    return rows.map((r) => `[${r.source}${r.host ? '@' + r.host : ''} ${day(r.updated)} ${r.project || '-'}] session=${r.session} ${r.title}`).join('\n') || 'None.';
   }
   throw new Error(`unknown tool ${name}`);
 }
@@ -105,13 +110,92 @@ export function serveMcp(b: Brain) {
   });
 }
 
+// --- copying docs between the Macs ----------------------------------------------------------------------
+// The hub (config/brain.json) starts every transfer over ssh, so the other Mac needs no way to reach it.
+// Each side sends only docs it indexed itself (host ''), newer than what the other already holds, plus its
+// id list so the other drops docs it re-indexed or deleted.
+const REPO = join(import.meta.dirname, '..', '..');
+const REMOTE_BRAIN = '~/projects/ai/switchboard/bin/brain';
+
+export function selfName(): string {
+  try { return JSON.parse(readFileSync(join(homedir(), '.switchboard', 'client.json'), 'utf8')).host || hostname(); } catch { return hostname(); }
+}
+
+export function writeExport(b: Brain, after: number, out: Writable): Promise<void> {
+  return new Promise((resolve, reject) => {
+    out.on('error', reject);
+    const it = b.localDocsAfter(after);
+    out.write(JSON.stringify({ ids: b.localIdDeltas() }) + '\n');
+    const pump = () => {
+      for (;;) {
+        const r = it.next();
+        if (r.done) { out.end(resolve); return; }
+        if (!out.write(JSON.stringify(r.value) + '\n')) { out.once('drain', pump); return; }
+      }
+    };
+    pump();
+  });
+}
+
+export async function readImport(b: Brain, host: string, input: Readable): Promise<{ added: number; pruned: number }> {
+  let first = true, added = 0, pruned = 0, batch: any[] = [];
+  const max = b.peerMax(host);
+  const flush = () => { const rows = batch; batch = []; b.tx(() => { for (const r of rows) b.add(r, null, host, r.id); }); };
+  for await (const line of createInterface({ input, crlfDelay: Infinity })) {
+    if (!line) continue;
+    const m = JSON.parse(line);
+    if (first) { first = false; pruned = b.prunePeer(host, m.ids ?? []); continue; }
+    if (m.id <= max) continue;
+    batch.push(m); added++;
+    if (batch.length >= 2000) flush();
+  }
+  flush();
+  if (first) throw new Error('empty export');
+  return { added, pruned };
+}
+
+const SSH = ['-C', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10'];
+
+export async function syncPeers(b: Brain, log = console.log) {
+  let cfg: any = {};
+  try { cfg = JSON.parse(readFileSync(join(REPO, 'config', 'brain.json'), 'utf8')); } catch {}
+  const me = selfName();
+  if (!cfg.hub || cfg.hub !== me) return;
+  for (const [peer, alias] of Object.entries<string>(cfg.peers ?? {})) {
+    if (peer === me) continue;
+    try {
+      // Pull what the peer indexed.
+      const pull = spawn('ssh', [...SSH, alias, `${REMOTE_BRAIN} export --after ${b.peerMax(peer)}`], { stdio: ['ignore', 'pipe', 'pipe'] });
+      let err = '';
+      pull.stderr.on('data', (d) => { err += d; });
+      const exited = new Promise<number>((r) => pull.on('close', (c) => r(c ?? 1)));
+      const got = await readImport(b, peer, pull.stdout);
+      if (await exited) throw new Error(`pull: ${err.trim().slice(-300)}`);
+      // Push what this Mac indexed.
+      const theirs = Number(execFileSync('ssh', [...SSH, alias, `${REMOTE_BRAIN} peer-max ${me}`], { encoding: 'utf8', timeout: 60000 }).trim()) || 0;
+      const push = spawn('ssh', [...SSH, alias, `${REMOTE_BRAIN} import ${me}`], { stdio: ['pipe', 'pipe', 'pipe'] });
+      let out = '';
+      push.stdout.on('data', (d) => { out += d; });
+      push.stderr.on('data', (d) => { out += d; });
+      const pushed = new Promise<number>((r) => push.on('close', (c) => r(c ?? 1)));
+      await writeExport(b, theirs, push.stdin);
+      if (await pushed) throw new Error(`push: ${out.trim().slice(-300)}`);
+      log(`brain sync ${peer}: got ${got.added} (dropped ${got.pruned}); sent: ${out.trim()}`);
+    } catch (e: any) { log(`brain sync ${peer}: skipped (${e.message})`); }
+  }
+}
+
 async function main() {
   const [cmd, ...rest] = process.argv.slice(2);
-  if (cmd === 'index') { const b = new Brain(DB); await indexAll(b); return; }
+  if (cmd === 'index') { const b = new Brain(DB); await indexAll(b); if (rest.includes('--sync')) await syncPeers(b); return; }
+  if (cmd === 'sync') { await syncPeers(new Brain(DB)); return; }
+  if (cmd === 'export') { const i = rest.indexOf('--after'); await writeExport(new Brain(DB), i >= 0 ? Number(rest[i + 1]) || 0 : 0, process.stdout); return; }
+  if (cmd === 'import' && rest[0]) { const r = await readImport(new Brain(DB), rest[0], process.stdin); console.log(`added ${r.added}, dropped ${r.pruned}`); return; }
+  if (cmd === 'peer-max' && rest[0]) { console.log(new Brain(DB).peerMax(rest[0])); return; }
   if (cmd === 'mcp') { serveMcp(new Brain(DB)); return; }
   if (cmd === 'search') { console.log(formatHits(new Brain(DB).search(rest.join(' '), { limit: 15 }))); return; }
   if (cmd === 'stats') { console.table(new Brain(DB).stats()); return; }
-  console.error('usage: brain index | search <words> | stats | mcp');
+  console.error('usage: brain index [--sync] | search <words> | stats | mcp | sync | export --after N | import <host> | peer-max <host>');
   process.exit(2);
 }
 

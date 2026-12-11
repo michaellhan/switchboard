@@ -5,7 +5,7 @@ import { mkdirSync, chmodSync, existsSync } from 'node:fs';
 import { dirname } from 'node:path';
 
 export interface Doc { source: string; session: string; project: string; role: string; at: number; text: string }
-export interface Hit { id: number; source: string; session: string; project: string; role: string; at: number; snippet: string; title: string }
+export interface Hit { id: number; host: string; source: string; session: string; project: string; role: string; at: number; snippet: string; title: string }
 
 export class Brain {
   db: DatabaseSync;
@@ -32,6 +32,11 @@ export class Brain {
         started INTEGER NOT NULL, updated INTEGER NOT NULL, PRIMARY KEY (source, session));
       CREATE TABLE IF NOT EXISTS files (path TEXT PRIMARY KEY, size INTEGER NOT NULL, mtime INTEGER NOT NULL, offset INTEGER NOT NULL, meta TEXT);
     `);
+    // Docs copied from the other Mac carry its name in host ('' = indexed here) and its row id in peer_id.
+    const cols = (t: string) => (this.db.prepare(`PRAGMA table_info(${t})`).all() as any[]).map((c) => c.name);
+    if (!cols('docs').includes('host')) this.db.exec("ALTER TABLE docs ADD COLUMN host TEXT NOT NULL DEFAULT ''; ALTER TABLE docs ADD COLUMN peer_id INTEGER");
+    if (!cols('sessions').includes('host')) this.db.exec("ALTER TABLE sessions ADD COLUMN host TEXT NOT NULL DEFAULT ''");
+    this.db.exec('CREATE INDEX IF NOT EXISTS docs_peer ON docs(host, peer_id)');
   }
 
   file(path: string): { size: number; mtime: number; offset: number; meta: any } | null {
@@ -50,20 +55,48 @@ export class Brain {
   }
 
   dropSession(source: string, session: string) {
-    this.db.prepare('DELETE FROM docs WHERE source=? AND session=?').run(source, session);
+    this.db.prepare("DELETE FROM docs WHERE source=? AND session=? AND host=''").run(source, session);
   }
 
-  add(d: Doc, file: string | null = null) {
+  add(d: Doc, file: string | null = null, host = '', peerId: number | null = null) {
     const text = d.text.trim();
     if (text.length < 3) return;
-    this.db.prepare('INSERT INTO docs (source, session, project, role, at, text, file) VALUES (?,?,?,?,?,?,?)')
-      .run(d.source, d.session, d.project, d.role, d.at, text.slice(0, 6000), file);
+    this.db.prepare('INSERT INTO docs (source, session, project, role, at, text, file, host, peer_id) VALUES (?,?,?,?,?,?,?,?,?)')
+      .run(d.source, d.session, d.project, d.role, d.at, text.slice(0, 6000), file, host, peerId);
     const title = d.role === 'user' || d.role === 'title' ? text.replace(/\s+/g, ' ').slice(0, 140) : '';
-    this.db.prepare(`INSERT INTO sessions (source, session, project, title, started, updated) VALUES (?,?,?,?,?,?)
+    this.db.prepare(`INSERT INTO sessions (source, session, project, title, started, updated, host) VALUES (?,?,?,?,?,?,?)
       ON CONFLICT(source, session) DO UPDATE SET updated=MAX(updated, excluded.updated), started=MIN(started, excluded.started),
         project=CASE WHEN project='' THEN excluded.project ELSE project END,
         title=CASE WHEN title='' OR ? = 'title' THEN excluded.title ELSE title END`)
-      .run(d.source, d.session, d.project, title, d.at, d.at, d.role);
+      .run(d.source, d.session, d.project, title, d.at, d.at, host, d.role);
+  }
+
+  // --- copying between Macs ---------------------------------------------------------------------------
+  /** Ids of the docs indexed on this Mac, as deltas (compact for a few hundred thousand rows). */
+  localIdDeltas(): number[] {
+    let prev = 0;
+    return (this.db.prepare("SELECT id FROM docs WHERE host='' ORDER BY id").all() as any[]).map((r) => { const d = r.id - prev; prev = r.id; return d; });
+  }
+
+  *localDocsAfter(after: number): Generator<any> {
+    yield* this.db.prepare("SELECT id, source, session, project, role, at, text FROM docs WHERE host='' AND id>? ORDER BY id").iterate(after) as any;
+  }
+
+  peerMax(host: string): number {
+    return (this.db.prepare('SELECT COALESCE(MAX(peer_id), 0) m FROM docs WHERE host=?').get(host) as any).m;
+  }
+
+  /** Drop docs from host that host no longer has (re-indexed or deleted there). Returns how many. */
+  prunePeer(host: string, idDeltas: number[]): number {
+    return this.tx(() => {
+      this.db.exec('CREATE TEMP TABLE IF NOT EXISTS keep_ids (id INTEGER PRIMARY KEY); DELETE FROM keep_ids');
+      const ins = this.db.prepare('INSERT OR IGNORE INTO keep_ids VALUES (?)');
+      let id = 0;
+      for (const d of idDeltas) { id += d; ins.run(id); }
+      const r = this.db.prepare('DELETE FROM docs WHERE host=? AND peer_id NOT IN (SELECT id FROM keep_ids)').run(host);
+      this.db.exec('DELETE FROM keep_ids');
+      return Number(r.changes);
+    });
   }
 
   tx<T>(fn: () => T): T {
@@ -82,7 +115,7 @@ export class Brain {
       if (o.sinceDays) { where.push('d.at>=?'); args.push(Math.floor(Date.now() / 1000) - o.sinceDays * 86400); }
       args.push(Math.min(50, o.limit ?? 10));
       return this.db.prepare(`
-        SELECT d.id, d.source, d.session, d.project, d.role, d.at, snippet(docs_fts, 0, '«', '»', '…', 40) AS snippet,
+        SELECT d.id, d.host, d.source, d.session, d.project, d.role, d.at, snippet(docs_fts, 0, '«', '»', '…', 40) AS snippet,
                COALESCE(s.title, '') AS title
         FROM docs_fts JOIN docs d ON d.id = docs_fts.rowid
         LEFT JOIN sessions s ON s.source = d.source AND s.session = d.session
@@ -107,10 +140,10 @@ export class Brain {
     if (o.source) { where.push('source=?'); args.push(o.source); }
     if (o.project) { where.push('project LIKE ?'); args.push(`%${o.project}%`); }
     args.push(Math.min(100, o.limit ?? 20));
-    return this.db.prepare(`SELECT source, session, project, title, started, updated FROM sessions ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY updated DESC LIMIT ?`).all(...args);
+    return this.db.prepare(`SELECT host, source, session, project, title, started, updated FROM sessions ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY updated DESC LIMIT ?`).all(...args);
   }
 
   stats() {
-    return this.db.prepare('SELECT source, COUNT(*) docs, COUNT(DISTINCT session) sessions, MAX(at) latest FROM docs GROUP BY source').all();
+    return this.db.prepare("SELECT CASE host WHEN '' THEN 'here' ELSE host END AS host, source, COUNT(*) docs, COUNT(DISTINCT session) sessions, MAX(at) latest FROM docs GROUP BY host, source").all();
   }
 }

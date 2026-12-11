@@ -1,9 +1,9 @@
 // Readers that feed the brain index. Each is incremental: append-only JSONL is read from the last offset,
 // databases and exports are re-read only when they change.
-import { createReadStream, existsSync, readdirSync, statSync, openSync, readSync, closeSync } from 'node:fs';
+import { createReadStream, existsSync, readdirSync, statSync } from 'node:fs';
 import { join, basename } from 'node:path';
 import { homedir } from 'node:os';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import type { Brain, Doc } from './db.ts';
 
@@ -202,7 +202,36 @@ function zipEntries(zip: string): string[] {
   try { return execFileSync('unzip', ['-Z1', zip], { encoding: 'utf8', timeout: 20000, maxBuffer: 16 << 20 }).split('\n').filter(Boolean); } catch { return []; }
 }
 
-export function indexChatGPT(b: Brain, dirs = [join(HOME, 'Downloads')]): number {
+// Yields each element of a top-level JSON array without holding the whole file as one string, so an export
+// larger than V8's ~512 MB string limit still indexes.
+export async function* jsonArrayItems(chunks: AsyncIterable<string>): AsyncGenerator<any> {
+  let depth = 0, inStr = false, esc = false, buf = '', start = -1;
+  for await (const raw of chunks) {
+    const chunk = String(raw);
+    let from = 0;
+    for (let i = 0; i < chunk.length; i++) {
+      const ch = chunk[i];
+      if (inStr) { if (esc) esc = false; else if (ch === '\\') esc = true; else if (ch === '"') inStr = false; continue; }
+      if (ch === '"') { inStr = true; continue; }
+      if (ch === '{' || ch === '[') {
+        depth++;
+        if (depth === 2) { start = i; from = i; buf = ''; }
+      } else if (ch === '}' || ch === ']') {
+        if (depth === 2 && start >= 0) {
+          const text = buf + chunk.slice(from, i + 1);
+          buf = ''; start = -1;
+          try { yield JSON.parse(text); } catch {}
+        }
+        depth--;
+      }
+    }
+    if (start >= 0) { buf += chunk.slice(from); start = 0; }
+  }
+}
+
+const CONV_FILE = /(^|\/)conversations(-\d+)?\.json$/;
+
+export async function indexChatGPT(b: Brain, dirs = [join(HOME, 'Downloads')], log: (s: string) => void = () => {}): Promise<number> {
   let n = 0;
   for (const dir of dirs) {
     let names: string[];
@@ -214,38 +243,44 @@ export function indexChatGPT(b: Brain, dirs = [join(HOME, 'Downloads')]): number
       const mtime = Math.floor(st.mtimeMs);
       const prev = b.file(p);
       if (prev && prev.mtime === mtime && prev.size === st.size) continue;
-      let files: { name: string; read: () => string }[] = [];
+      let files: { name: string; open: () => AsyncIterable<string> }[] = [];
       if (name.endsWith('.zip')) {
-        const ents = zipEntries(p).filter((e) => /(^|\/)conversations(-\d+)?\.json$/.test(e));
-        files = ents.map((e) => ({ name: e, read: () => execFileSync('unzip', ['-p', p, e], { encoding: 'utf8', maxBuffer: 2 << 30 }) }));
-      } else if (st.isDirectory() && existsSync(join(p, 'conversations.json')) && existsSync(join(p, 'chat.html'))) {
-        files = [{ name: 'conversations.json', read: () => readFileUtf8(join(p, 'conversations.json')) }];
+        files = zipEntries(p).filter((e) => CONV_FILE.test(e)).map((e) => ({ name: e, open: () => spawn('unzip', ['-p', p, e], { stdio: ['ignore', 'pipe', 'ignore'] }).stdout.setEncoding('utf8') }));
+      } else if (st.isDirectory()) {
+        // A folder Safari unzipped: conversations.json (or conversations-000.json …) at the top or one level down.
+        const found: string[] = [];
+        for (const sub of ['', ...safeDirs(p)]) {
+          for (const f of safeList(join(p, sub))) if (CONV_FILE.test(f)) found.push(join(p, sub, f));
+        }
+        files = found.map((f) => ({ name: f, open: () => createReadStream(f, { encoding: 'utf8', highWaterMark: 1 << 20 }) }));
       }
       b.setFile(p, st.size, mtime, 0, { chatgpt: files.length > 0 });
       if (!files.length) continue;
       for (const f of files) {
-        let raw: any;
-        try { raw = JSON.parse(f.read()); } catch { continue; }
-        const convs = chatgptConversations(raw);
-        b.tx(() => {
-          for (const c of convs) {
-            b.dropSession('chatgpt', c.id);
-            if (c.title) b.add({ source: 'chatgpt', session: c.id, project: 'chatgpt', role: 'title', at: c.at, text: c.title });
-            for (const m of c.msgs) { b.add({ source: 'chatgpt', session: c.id, project: 'chatgpt', role: m.role, at: m.at, text: m.text }); n++; }
-          }
-        });
+        let batch: any[] = [];
+        const flush = () => {
+          const convs = chatgptConversations(batch);
+          batch = [];
+          b.tx(() => {
+            for (const c of convs) {
+              b.dropSession('chatgpt', c.id);
+              if (c.title) b.add({ source: 'chatgpt', session: c.id, project: 'chatgpt', role: 'title', at: c.at, text: c.title });
+              for (const m of c.msgs) { b.add({ source: 'chatgpt', session: c.id, project: 'chatgpt', role: m.role, at: m.at, text: m.text }); n++; }
+            }
+          });
+        };
+        try {
+          for await (const conv of jsonArrayItems(f.open())) { batch.push(conv); if (batch.length >= 200) flush(); }
+          flush();
+          log(`chatgpt: indexed ${f.name}`);
+        } catch (e: any) { log(`chatgpt: could not read ${f.name}: ${e.message}`); }
       }
     }
   }
   return n;
 }
 
-function readFileUtf8(p: string): string {
-  const fd = openSync(p, 'r');
-  try {
-    const size = statSync(p).size;
-    const buf = Buffer.alloc(size);
-    readSync(fd, buf, 0, size, 0);
-    return buf.toString('utf8');
-  } finally { closeSync(fd); }
+function safeList(d: string): string[] { try { return readdirSync(d); } catch { return []; } }
+function safeDirs(d: string): string[] {
+  try { return readdirSync(d, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name); } catch { return []; }
 }

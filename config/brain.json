@@ -1,0 +1,5 @@
+{
+  "_doc": "The hub Mac copies brain docs to and from each peer over ssh (peer name -> ssh alias) after every index run.",
+  "hub": "macbook",
+  "peers": { "mini": "mini" }
+}

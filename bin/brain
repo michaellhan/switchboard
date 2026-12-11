@@ -1,0 +1,4 @@
+#!/bin/bash
+# brain CLI on this Mac (search, stats, and the ends of the Mac-to-Mac sync). Runs at low priority.
+export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$HOME/.nvm/versions/node/$(ls "$HOME/.nvm/versions/node" 2>/dev/null | tail -1)/bin:/usr/bin:/bin"
+exec nice -n 10 node --disable-warning=ExperimentalWarning "$(dirname "$0")/../src/brain/cli.ts" "$@"
