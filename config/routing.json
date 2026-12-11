@@ -216,7 +216,7 @@
     "enabled": false
   },
   "extra": {
-    "_doc": "Extra model sources, used only when you pick one for a task on the dashboard. They run through the Codex CLI's sandbox. ou: put the API key in key_file yourself. local: Ollama models prepared by bin/local-models.sh on the Mac that should run them ('install' by default; a 'planned' one by name once the Mac has the memory it needs).",
+    "_doc": "Extra model sources, used only when you pick one for a task on the dashboard. They run through the Codex CLI's sandbox. ou and openrouter are paid per token: put each API key in its key_file yourself; monthly_cap_usd is one budget shared by both. ou sells uncensored builds; openrouter sells the original models for much less (checked 2026-12-11: DeepSeek V4.1 Flash 1017 $0.045/$0.25 per million tokens there vs $0.28/$1.00 uncensored on ou; ou was cheaper than Venice and NanoGPT for the uncensored builds). local: Ollama models prepared by bin/local-models.sh on the Mac that should run them ('install' by default; a 'planned' one by name once the Mac has the memory it needs).",
     "ou": {
       "name": "OpenUncensored",
       "base_url": "https://api.openuncensored.com/v1",
@@ -232,6 +232,23 @@
         "inkling-2-mini-uncensored",
         "abliterated-large-flash",
         "deepseek-v4.1-flash-uncensored"
+      ]
+    },
+    "openrouter": {
+      "name": "OpenRouter",
+      "base_url": "https://openrouter.ai/api/v1",
+      "key_file": "~/.switchboard/openrouter.key",
+      "monthly_cap_usd": 25,
+      "match": "^(deepseek|z-ai|moonshotai|qwen|thinkingmachines|amazon|inclusionai)/[^:]+$",
+      "top": [
+        "deepseek/deepseek-v4.1-flash-1017",
+        "z-ai/glm-5.3-flash",
+        "thinkingmachines/inkling-2-small",
+        "thinkingmachines/inkling-2-mini",
+        "qwen/qwen4-35b-a3b",
+        "moonshotai/kimi-k3.1-pro",
+        "z-ai/glm-5.3",
+        "amazon/ergo-1.0"
       ]
     },
     "local": {

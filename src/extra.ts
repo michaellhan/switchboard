@@ -12,6 +12,7 @@ export interface ExtraCfg {
   monthly_cap_usd?: number; // hosted: no new task starts once this month's spend reaches it
   max_running?: number;     // local: tasks at once (one model fits in memory)
   top?: string[];           // listed first in the dashboard's model picker
+  match?: string;           // only offer model ids matching this pattern (for sources that list hundreds)
   install?: LocalModel[];   // local: models bin/local-models.sh downloads and prepares on this Mac
   planned?: LocalModel[];   // local: for a Mac with more memory; listed, not downloaded
 }
@@ -71,7 +72,9 @@ export async function listModels(e: ExtraCfg, fetchFn: typeof fetch = fetch): Pr
 // A local source offers only the models prepared for it, not everything Ollama happens to hold.
 export function allowed(e: ExtraCfg, ids: string[]): string[] {
   const own = [...(e.install ?? []), ...(e.planned ?? [])].map((m) => m.id);
-  return own.length ? ids.filter((id) => own.includes(id)) : ids;
+  if (own.length) return ids.filter((id) => own.includes(id));
+  const re = e.match ? new RegExp(e.match, 'i') : null;
+  return re ? ids.filter((id) => re.test(id)) : ids;
 }
 export const costUsd = (p: Price | undefined, inTok: number, outTok: number) => (p ? inTok * p.in + outTok * p.out : 0);
 

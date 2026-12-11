@@ -112,6 +112,11 @@ function vendorsUsed(id: number, vendor: string | null): Record<string, string> 
   return out;
 }
 
+// One monthly budget covers every paid extra source, so adding a source doesn't add spending room.
+function hostedSpent(cfg: any) {
+  return Object.entries(extras(cfg)).filter(([, e]) => e.monthly_cap_usd != null).reduce((a, [id]) => a + store.spentThisMonth(now(), id), 0);
+}
+
 // The extra model sources for the dashboard: which models the workers can run now, and this month's spend.
 function extraState(cfg: any) {
   const out: Record<string, any> = {};
@@ -123,7 +128,7 @@ function extraState(cfg: any) {
       for (const m of w.models?.[id] ?? []) models.add(m);
     }
     out[id] = { name: e.name, models: [...models], hosts, top: e.top ?? [], planned: e.planned ?? [],
-      cap: e.monthly_cap_usd ?? null, spent: e.monthly_cap_usd != null ? store.spentThisMonth(now(), id) : 0 };
+      cap: e.monthly_cap_usd ?? null, spent: e.monthly_cap_usd != null ? hostedSpent(cfg) : 0 };
   }
   return out;
 }
@@ -135,7 +140,7 @@ function planForExtra(t: Task, w: any, exclude: string[], cfg: any) {
   const normal = (w.vendors ?? []).filter((x: string) => !isExtra(cfg, x));
   const d = route({ cls: t.taskClass, text: t.prompt }, masked(verdicts(cfg), { only: normal }), cfg, 0);
   const running = tasks.list(200).filter((x) => x.id !== t.id && x.vendor === id && ACTIVE.includes(x.status)).length;
-  const r = planExtra({ id, e, model: t.modelPin, exclude, worker: w, spent: store.spentThisMonth(now(), id), running });
+  const r = planExtra({ id, e, model: t.modelPin, exclude, worker: w, spent: hostedSpent(cfg), running });
   const reasons = [`you picked ${e.name} · ${t.modelPin}`];
   if (!r.ok) return { ...d, pick: null, reviewer: null, fallbacks: [], reasons: [...reasons, r.why] };
   const reviewer = d.pick ?? d.reviewer;

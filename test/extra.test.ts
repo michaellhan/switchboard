@@ -88,4 +88,9 @@ test('the shipped config names the extra sources and keeps no key in the repo', 
   assert.ok(ex.local.top!.every((id) => own.some((m) => m.id === id)));
   assert.deepEqual(allowed(ex.local, ['nomic-embed-text:latest', 'huihui_ai/gemma-4-abliterated:12b', 'sb-gemma4:12b']), ['sb-gemma4:12b']);
   assert.deepEqual(allowed(ex.ou, ['a', 'b']), ['a', 'b']);
+  // OpenRouter lists hundreds of models: only the chosen families, without batch or other variants, and every top name passes.
+  assert.deepEqual(allowed(ex.openrouter, ['deepseek/deepseek-v4.1-flash-1017', 'deepseek/deepseek-v4.1-flash-1017:batch', 'openai/gpt-x', '~deepseek/latest']),
+    ['deepseek/deepseek-v4.1-flash-1017']);
+  assert.deepEqual(allowed(ex.openrouter, ex.openrouter.top!), ex.openrouter.top);
+  assert.equal(ex.openrouter.monthly_cap_usd, ex.ou.monthly_cap_usd);
 });

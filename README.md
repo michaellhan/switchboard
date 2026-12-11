@@ -71,6 +71,9 @@ vendors before it merges. Settings live in `config/routing.json` under `extra`.
   (`chmod 600`) on each Mac that should run these; the worker picks it up within a few minutes. The model list
   and prices come from the API. Spend is tracked per task and no new task starts once the month reaches
   `monthly_cap_usd` ($25); a single task stops at $5.
+- **OpenRouter (hosted, pay per token).** The original (not uncensored) DeepSeek, GLM, Kimi, Qwen and Inkling
+  models, usually at a fraction of the uncensored builds' price. Key file: `~/.switchboard/openrouter.key`.
+  It shares the one $25 monthly budget with OpenUncensored.
 - **Local (Ollama, free).** Run `bin/local-models.sh` on the Mac that should run them (the mini). It pulls the
   `install` models and saves each under a `sb-` name with a context window Codex fits in. One local task runs
   at a time. `planned` lists larger models for a Mac with more memory: `bin/local-models.sh sb-qwen3.5:27b`
