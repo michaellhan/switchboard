@@ -42,3 +42,12 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.switchboard-worker
 It reads the daemon url, host name and token from `~/.switchboard/client.json`; optional overrides go in
 `~/.switchboard/worker.env` (`SB_VENDORS=codex,agy` to keep a vendor off this Mac, `ANTHROPIC_API_KEY` to
 allow API overflow here). Log: `~/Library/Logs/switchboard-worker.log`. It only picks up new code when idle.
+
+## Each Mac (brain: shared memory)
+
+```bash
+~/projects/ai/switchboard/bin/install-brain      # MCP for Claude Code, Codex, Antigravity + 30-min index job
+node --disable-warning=ExperimentalWarning ~/projects/ai/switchboard/src/brain/cli.ts search wrangler deploy
+```
+
+Drop a ChatGPT export zip into `~/Downloads`; the next index run picks it up. Undo with `install-brain --uninstall`.

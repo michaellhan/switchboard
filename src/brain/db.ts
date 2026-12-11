@@ -1,0 +1,116 @@
+// brain: one local full-text index over every conversation with Claude Code, Codex, Antigravity and ChatGPT,
+// so any of the three agents can look up what was decided or done before. Stays on this Mac (~/.switchboard/brain.db).
+import { DatabaseSync } from 'node:sqlite';
+import { mkdirSync, chmodSync, existsSync } from 'node:fs';
+import { dirname } from 'node:path';
+
+export interface Doc { source: string; session: string; project: string; role: string; at: number; text: string }
+export interface Hit { id: number; source: string; session: string; project: string; role: string; at: number; snippet: string; title: string }
+
+export class Brain {
+  db: DatabaseSync;
+  constructor(path: string, readOnly = false) {
+    if (path !== ':memory:' && !readOnly) mkdirSync(dirname(path), { recursive: true });
+    const fresh = path !== ':memory:' && !existsSync(path);
+    this.db = new DatabaseSync(path, { readOnly });
+    this.db.exec('PRAGMA busy_timeout = 10000');
+    if (fresh) try { chmodSync(path, 0o600); } catch {}
+    if (readOnly) return;
+    this.db.exec(`
+      PRAGMA journal_mode = WAL;
+      PRAGMA synchronous = NORMAL;
+      CREATE TABLE IF NOT EXISTS docs (
+        id INTEGER PRIMARY KEY, source TEXT NOT NULL, session TEXT NOT NULL, project TEXT NOT NULL,
+        role TEXT NOT NULL, at INTEGER NOT NULL, text TEXT NOT NULL, file TEXT);
+      CREATE INDEX IF NOT EXISTS docs_session ON docs(source, session, at);
+      CREATE INDEX IF NOT EXISTS docs_file ON docs(file);
+      CREATE VIRTUAL TABLE IF NOT EXISTS docs_fts USING fts5(text, content='docs', content_rowid='id', tokenize='porter unicode61');
+      CREATE TRIGGER IF NOT EXISTS docs_ai AFTER INSERT ON docs BEGIN INSERT INTO docs_fts(rowid, text) VALUES (new.id, new.text); END;
+      CREATE TRIGGER IF NOT EXISTS docs_ad AFTER DELETE ON docs BEGIN INSERT INTO docs_fts(docs_fts, rowid, text) VALUES ('delete', old.id, old.text); END;
+      CREATE TABLE IF NOT EXISTS sessions (
+        source TEXT NOT NULL, session TEXT NOT NULL, project TEXT NOT NULL, title TEXT NOT NULL,
+        started INTEGER NOT NULL, updated INTEGER NOT NULL, PRIMARY KEY (source, session));
+      CREATE TABLE IF NOT EXISTS files (path TEXT PRIMARY KEY, size INTEGER NOT NULL, mtime INTEGER NOT NULL, offset INTEGER NOT NULL, meta TEXT);
+    `);
+  }
+
+  file(path: string): { size: number; mtime: number; offset: number; meta: any } | null {
+    const r = this.db.prepare('SELECT size, mtime, offset, meta FROM files WHERE path=?').get(path) as any;
+    return r ? { size: r.size, mtime: r.mtime, offset: r.offset, meta: r.meta ? JSON.parse(r.meta) : {} } : null;
+  }
+
+  setFile(path: string, size: number, mtime: number, offset: number, meta: any = {}) {
+    this.db.prepare('INSERT INTO files (path, size, mtime, offset, meta) VALUES (?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET size=excluded.size, mtime=excluded.mtime, offset=excluded.offset, meta=excluded.meta')
+      .run(path, size, mtime, offset, JSON.stringify(meta));
+  }
+
+  dropFile(path: string) {
+    this.db.prepare('DELETE FROM docs WHERE file=?').run(path);
+    this.db.prepare('DELETE FROM files WHERE path=?').run(path);
+  }
+
+  dropSession(source: string, session: string) {
+    this.db.prepare('DELETE FROM docs WHERE source=? AND session=?').run(source, session);
+  }
+
+  add(d: Doc, file: string | null = null) {
+    const text = d.text.trim();
+    if (text.length < 3) return;
+    this.db.prepare('INSERT INTO docs (source, session, project, role, at, text, file) VALUES (?,?,?,?,?,?,?)')
+      .run(d.source, d.session, d.project, d.role, d.at, text.slice(0, 6000), file);
+    const title = d.role === 'user' || d.role === 'title' ? text.replace(/\s+/g, ' ').slice(0, 140) : '';
+    this.db.prepare(`INSERT INTO sessions (source, session, project, title, started, updated) VALUES (?,?,?,?,?,?)
+      ON CONFLICT(source, session) DO UPDATE SET updated=MAX(updated, excluded.updated), started=MIN(started, excluded.started),
+        project=CASE WHEN project='' THEN excluded.project ELSE project END,
+        title=CASE WHEN title='' OR ? = 'title' THEN excluded.title ELSE title END`)
+      .run(d.source, d.session, d.project, title, d.at, d.at, d.role);
+  }
+
+  tx<T>(fn: () => T): T {
+    this.db.exec('BEGIN');
+    try { const r = fn(); this.db.exec('COMMIT'); return r; } catch (e) { this.db.exec('ROLLBACK'); throw e; }
+  }
+
+  search(query: string, o: { source?: string; project?: string; sinceDays?: number; limit?: number } = {}): Hit[] {
+    const words = (query.match(/[\p{L}\p{N}_./-]+/gu) ?? []).filter((w) => w.length > 1).slice(0, 12);
+    if (!words.length) return [];
+    const run = (match: string) => {
+      const where = ['docs_fts MATCH ?'];
+      const args: any[] = [match];
+      if (o.source) { where.push('d.source=?'); args.push(o.source); }
+      if (o.project) { where.push('d.project LIKE ?'); args.push(`%${o.project}%`); }
+      if (o.sinceDays) { where.push('d.at>=?'); args.push(Math.floor(Date.now() / 1000) - o.sinceDays * 86400); }
+      args.push(Math.min(50, o.limit ?? 10));
+      return this.db.prepare(`
+        SELECT d.id, d.source, d.session, d.project, d.role, d.at, snippet(docs_fts, 0, '«', '»', '…', 40) AS snippet,
+               COALESCE(s.title, '') AS title
+        FROM docs_fts JOIN docs d ON d.id = docs_fts.rowid
+        LEFT JOIN sessions s ON s.source = d.source AND s.session = d.session
+        WHERE ${where.join(' AND ')}
+        ORDER BY bm25(docs_fts) - (d.at / 86400.0) * 0.002 LIMIT ?`).all(...args) as any as Hit[];
+    };
+    const quoted = words.map((w) => `"${w.replace(/"/g, '')}"`);
+    const all = run(quoted.join(' '));
+    return all.length ? all : run(quoted.join(' OR '));
+  }
+
+  session(source: string, session: string, aroundId?: number, limit = 40) {
+    const rows = this.db.prepare('SELECT id, role, at, text, project FROM docs WHERE source=? AND session=? ORDER BY at, id').all(source, session) as any[];
+    if (!aroundId) return rows.slice(0, limit);
+    const i = Math.max(0, rows.findIndex((r) => r.id === aroundId));
+    return rows.slice(Math.max(0, i - Math.floor(limit / 2)), i + Math.ceil(limit / 2));
+  }
+
+  recent(o: { source?: string; project?: string; limit?: number } = {}) {
+    const where: string[] = [];
+    const args: any[] = [];
+    if (o.source) { where.push('source=?'); args.push(o.source); }
+    if (o.project) { where.push('project LIKE ?'); args.push(`%${o.project}%`); }
+    args.push(Math.min(100, o.limit ?? 20));
+    return this.db.prepare(`SELECT source, session, project, title, started, updated FROM sessions ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY updated DESC LIMIT ?`).all(...args);
+  }
+
+  stats() {
+    return this.db.prepare('SELECT source, COUNT(*) docs, COUNT(DISTINCT session) sessions, MAX(at) latest FROM docs GROUP BY source').all();
+  }
+}

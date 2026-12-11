@@ -1,0 +1,251 @@
+// Readers that feed the brain index. Each is incremental: append-only JSONL is read from the last offset,
+// databases and exports are re-read only when they change.
+import { createReadStream, existsSync, readdirSync, statSync, openSync, readSync, closeSync } from 'node:fs';
+import { join, basename } from 'node:path';
+import { homedir } from 'node:os';
+import { execFileSync } from 'node:child_process';
+import { DatabaseSync } from 'node:sqlite';
+import type { Brain, Doc } from './db.ts';
+
+const HOME = homedir();
+const MAX_LINE = 400_000; // longer lines are tool output or images
+const toSec = (t: any) => {
+  if (typeof t === 'number') return t > 1e15 ? Math.floor(t / 1e9) : t > 1e12 ? Math.floor(t / 1000) : Math.floor(t);
+  const ms = Date.parse(t ?? '');
+  return Number.isFinite(ms) ? Math.floor(ms / 1000) : 0;
+};
+
+export function projectOf(cwd: string | undefined): string {
+  if (!cwd) return '';
+  const p = join(HOME, 'projects') + '/';
+  if (cwd.startsWith(p)) return cwd.slice(p.length).split('/').slice(0, 2).join('/');
+  if (cwd.includes('/.switchboard/wt/')) return 'switchboard-task';
+  if (cwd.includes('/Claude/scratch-workspaces/')) return 'claude-app';
+  return cwd.replace(HOME, '~');
+}
+
+function* walk(dir: string, ext: string): Generator<string> {
+  let ents;
+  try { ents = readdirSync(dir, { withFileTypes: true }); } catch { return; }
+  for (const e of ents) {
+    const p = join(dir, e.name);
+    if (e.isDirectory()) yield* walk(p, ext);
+    else if (e.name.endsWith(ext)) yield p;
+  }
+}
+
+// Read complete new lines of an append-only file since the stored offset.
+async function newLines(b: Brain, path: string, onLine: (line: string, meta: any) => void): Promise<number> {
+  let st;
+  try { st = statSync(path); } catch { return 0; }
+  const prev = b.file(path);
+  if (prev && prev.size === st.size && prev.mtime === Math.floor(st.mtimeMs)) return 0;
+  let offset = prev?.offset ?? 0;
+  const meta = prev?.meta ?? {};
+  if (st.size < offset) { b.dropFile(path); offset = 0; for (const k of Object.keys(meta)) delete meta[k]; }
+  if (st.size === offset) { b.setFile(path, st.size, Math.floor(st.mtimeMs), offset, meta); return 0; }
+  let n = 0;
+  let buf = '';
+  let consumed = offset;
+  const stream = createReadStream(path, { start: offset, encoding: 'utf8', highWaterMark: 1 << 20 });
+  let skipping = false;
+  b.db.exec('BEGIN');
+  try {
+    for await (const chunk of stream) {
+      buf += chunk;
+      let i: number;
+      while ((i = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, i);
+        buf = buf.slice(i + 1);
+        consumed += Buffer.byteLength(line, 'utf8') + 1;
+        if (skipping) { skipping = false; continue; }
+        if (line.length && line.length < MAX_LINE) { onLine(line, meta); n++; }
+      }
+      if (buf.length > MAX_LINE) { consumed += Buffer.byteLength(buf, 'utf8'); buf = ''; skipping = true; }
+    }
+    b.setFile(path, st.size, Math.floor(st.mtimeMs), skipping ? consumed : consumed, meta);
+    b.db.exec('COMMIT');
+  } catch (e) { b.db.exec('ROLLBACK'); throw e; }
+  return n;
+}
+
+// --- Claude Code: ~/.claude/projects/<dir>/<session>.jsonl -------------------------------------------
+function claudeText(content: any): { text: string; tool: boolean } {
+  if (typeof content === 'string') return { text: content, tool: false };
+  if (!Array.isArray(content)) return { text: '', tool: false };
+  const parts: string[] = [];
+  let tool = false;
+  for (const c of content) {
+    if (c?.type === 'text' && c.text) parts.push(c.text);
+    else if (c?.type === 'tool_use') {
+      const cmd = c.input?.command ?? c.input?.file_path ?? c.input?.url ?? c.input?.query ?? c.input?.description;
+      if (cmd && ['Bash', 'Write', 'Edit', 'WebFetch', 'WebSearch', 'Agent', 'Skill'].includes(c.name)) parts.push(`[${c.name}] ${String(cmd).slice(0, 400)}`);
+    } else if (c?.type === 'tool_result') tool = true;
+  }
+  return { text: parts.join('\n'), tool };
+}
+
+const NOISE = /^(<command-|<local-command|<system-reminder>|<task-notification>|<ci-monitor-event>|<side-sessions-event>|This session is being continued|Caveat: The messages below|\[Request interrupted)/;
+
+export async function indexClaude(b: Brain, root = join(HOME, '.claude', 'projects')): Promise<number> {
+  let n = 0;
+  for (const f of walk(root, '.jsonl')) {
+    if (f.includes('/subagents/')) continue;
+    n += await newLines(b, f, (line, meta) => {
+      if (!line.includes('"type":"user"') && !line.includes('"type":"assistant"') && !line.includes('"type":"summary"')) return;
+      let d: any;
+      try { d = JSON.parse(line); } catch { return; }
+      const session = d.sessionId ?? meta.session ?? basename(f, '.jsonl');
+      if (d.cwd) meta.project = projectOf(d.cwd);
+      meta.session = session;
+      const doc = (role: string, text: string): Doc => ({ source: 'claude', session, project: meta.project ?? '', role, at: toSec(d.timestamp) || meta.at || 0, text });
+      if (d.timestamp) meta.at = toSec(d.timestamp);
+      if (d.type === 'summary' && d.summary) { b.add(doc('title', d.summary), f); return; }
+      if (d.isMeta) return;
+      const { text, tool } = claudeText(d.message?.content);
+      if (!text || (tool && d.type === 'user') || NOISE.test(text)) return;
+      b.add(doc(d.type, text), f);
+    });
+  }
+  return n;
+}
+
+// --- Codex: ~/.codex/sessions/**/rollout-*.jsonl ------------------------------------------------------
+const CODEX_NOISE = /^(<user_instructions>|<environment_context>|# AGENTS\.md|<permissions instructions>|<INSTRUCTIONS>)/;
+
+export async function indexCodex(b: Brain, roots = [join(HOME, '.codex', 'sessions'), join(HOME, '.codex', 'archived_sessions')]): Promise<number> {
+  let n = 0;
+  for (const root of roots) for (const f of walk(root, '.jsonl')) {
+    n += await newLines(b, f, (line, meta) => {
+      let d: any;
+      try { d = JSON.parse(line); } catch { return; }
+      const p = d.payload ?? {};
+      if (d.type === 'session_meta') { meta.session = p.id ?? p.session_id; meta.project = projectOf(p.cwd); return; }
+      if (d.type !== 'response_item') return;
+      const session = meta.session ?? basename(f, '.jsonl');
+      const at = toSec(d.timestamp);
+      if (p.type === 'message' && (p.role === 'user' || p.role === 'assistant')) {
+        const text = (p.content ?? []).map((c: any) => c?.text ?? '').join('\n').trim();
+        if (!text || CODEX_NOISE.test(text)) return;
+        b.add({ source: 'codex', session, project: meta.project ?? '', role: p.role, at, text }, f);
+      } else if (p.type === 'function_call' && /shell|exec/.test(p.name ?? '')) {
+        let cmd = p.arguments;
+        try { const a = JSON.parse(p.arguments); cmd = Array.isArray(a.command) ? a.command.join(' ') : a.command ?? a.cmd ?? cmd; } catch {}
+        b.add({ source: 'codex', session, project: meta.project ?? '', role: 'tool', at, text: `[shell] ${String(cmd).slice(0, 400)}` }, f);
+      }
+    });
+  }
+  return n;
+}
+
+// --- Antigravity: its own search index in conversation_summaries.db -----------------------------------
+export function indexAgy(b: Brain, path = join(HOME, '.gemini', 'antigravity', 'conversation_summaries.db')): number {
+  if (!existsSync(path)) return 0;
+  const st = statSync(path);
+  const wal = existsSync(path + '-wal') ? statSync(path + '-wal').mtimeMs : 0;
+  const mtime = Math.floor(Math.max(st.mtimeMs, wal));
+  const prev = b.file(path);
+  if (prev && prev.mtime === mtime) return 0;
+  const src = new DatabaseSync(path, { readOnly: true });
+  const seen: Record<string, number> = prev?.meta ?? {};
+  let n = 0;
+  try {
+    const convs = src.prepare("SELECT conversation_id id, title, workspace, project, CAST(last_modified_time / 1000000 AS INTEGER) t FROM conversations_fts WHERE chunk_index = -1").all() as any[];
+    b.tx(() => {
+      for (const c of convs) {
+        if (seen[c.id] === c.t) continue;
+        b.dropSession('agy', c.id);
+        const project = c.project || c.workspace || '';
+        const at = toSec(c.t);
+        if (c.title) b.add({ source: 'agy', session: c.id, project, role: 'title', at, text: c.title });
+        const chunks = src.prepare('SELECT chunk_index, user_body, agent_body FROM conversations_fts WHERE conversation_id=? AND chunk_index >= 0 ORDER BY chunk_index').all(c.id) as any[];
+        for (const ch of chunks) {
+          if (ch.user_body) { b.add({ source: 'agy', session: c.id, project, role: 'user', at, text: ch.user_body }); n++; }
+          if (ch.agent_body) { b.add({ source: 'agy', session: c.id, project, role: 'assistant', at, text: ch.agent_body }); n++; }
+        }
+        seen[c.id] = c.t;
+      }
+      b.setFile(path, st.size, mtime, 0, seen);
+    });
+  } finally { src.close(); }
+  return n;
+}
+
+// --- ChatGPT: the data export zip (Settings → Data controls → Export) dropped in ~/Downloads ------------
+// Export content is data only: it is parsed as JSON and indexed, never executed or followed.
+export function chatgptConversations(raw: any[]): { id: string; title: string; at: number; msgs: { role: string; at: number; text: string }[] }[] {
+  const out: { id: string; title: string; at: number; msgs: { role: string; at: number; text: string }[] }[] = [];
+  for (const c of Array.isArray(raw) ? raw : []) {
+    const mapping = c?.mapping ?? {};
+    // Follow the branch the user last saw, from the current node back to the root.
+    const chain: any[] = [];
+    let node = c.current_node;
+    const guard = new Set();
+    while (node && mapping[node] && !guard.has(node)) { guard.add(node); chain.push(mapping[node]); node = mapping[node].parent; }
+    chain.reverse();
+    const msgs: { role: string; at: number; text: string }[] = [];
+    for (const m of chain) {
+      const msg = m.message;
+      const role = msg?.author?.role;
+      if (role !== 'user' && role !== 'assistant') continue;
+      const parts = msg.content?.parts ?? (msg.content?.text ? [msg.content.text] : []);
+      const text = parts.filter((p: any) => typeof p === 'string').join('\n').trim();
+      if (!text || msg.metadata?.is_visually_hidden_from_conversation) continue;
+      msgs.push({ role, at: toSec(msg.create_time ?? c.create_time), text });
+    }
+    out.push({ id: c.conversation_id ?? c.id ?? String(c.create_time), title: c.title ?? '', at: toSec(c.update_time ?? c.create_time), msgs });
+  }
+  return out;
+}
+
+function zipEntries(zip: string): string[] {
+  try { return execFileSync('unzip', ['-Z1', zip], { encoding: 'utf8', timeout: 20000, maxBuffer: 16 << 20 }).split('\n').filter(Boolean); } catch { return []; }
+}
+
+export function indexChatGPT(b: Brain, dirs = [join(HOME, 'Downloads')]): number {
+  let n = 0;
+  for (const dir of dirs) {
+    let names: string[];
+    try { names = readdirSync(dir); } catch { continue; }
+    for (const name of names) {
+      const p = join(dir, name);
+      let st;
+      try { st = statSync(p); } catch { continue; }
+      const mtime = Math.floor(st.mtimeMs);
+      const prev = b.file(p);
+      if (prev && prev.mtime === mtime && prev.size === st.size) continue;
+      let files: { name: string; read: () => string }[] = [];
+      if (name.endsWith('.zip')) {
+        const ents = zipEntries(p).filter((e) => /(^|\/)conversations(-\d+)?\.json$/.test(e));
+        files = ents.map((e) => ({ name: e, read: () => execFileSync('unzip', ['-p', p, e], { encoding: 'utf8', maxBuffer: 2 << 30 }) }));
+      } else if (st.isDirectory() && existsSync(join(p, 'conversations.json')) && existsSync(join(p, 'chat.html'))) {
+        files = [{ name: 'conversations.json', read: () => readFileUtf8(join(p, 'conversations.json')) }];
+      }
+      b.setFile(p, st.size, mtime, 0, { chatgpt: files.length > 0 });
+      if (!files.length) continue;
+      for (const f of files) {
+        let raw: any;
+        try { raw = JSON.parse(f.read()); } catch { continue; }
+        const convs = chatgptConversations(raw);
+        b.tx(() => {
+          for (const c of convs) {
+            b.dropSession('chatgpt', c.id);
+            if (c.title) b.add({ source: 'chatgpt', session: c.id, project: 'chatgpt', role: 'title', at: c.at, text: c.title });
+            for (const m of c.msgs) { b.add({ source: 'chatgpt', session: c.id, project: 'chatgpt', role: m.role, at: m.at, text: m.text }); n++; }
+          }
+        });
+      }
+    }
+  }
+  return n;
+}
+
+function readFileUtf8(p: string): string {
+  const fd = openSync(p, 'r');
+  try {
+    const size = statSync(p).size;
+    const buf = Buffer.alloc(size);
+    readSync(fd, buf, 0, size, 0);
+    return buf.toString('utf8');
+  } finally { closeSync(fd); }
+}

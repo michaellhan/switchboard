@@ -106,7 +106,7 @@ routed with the vendors it lacks masked out. Limits per host are in `config/repo
 3. **Done in v0.2, except model-list validation and per-class cost tuning:** review + handoff + overflow: second-vendor review with file/line/repro required per finding; handoff to
    the next vendor on a rate-limit error; API overflow with a hard $50 ledger; model-list validation at
    startup; log measured quota cost per task class and tune thresholds.
-4. **Memory:** cass MCP over all local transcripts; ChatGPT `conversations.json` importer into SQLite FTS5 +
+4. **Started in v0.4:** `brain` (below). Still to do: embeddings (sqlite-vec) for fuzzy recall, indexing the mini's transcripts into the same store, MCP/skills sync. Original plan: cass MCP over all local transcripts; ChatGPT `conversations.json` importer into SQLite FTS5 +
    sqlite-vec; one `brain` MCP for all three agents. MCP/skills sync (rulesync or extend brain-sync).
 
 ## Known unknowns
@@ -117,3 +117,20 @@ routed with the vendors it lacks masked out. Limits per host are in `config/repo
 - Antigravity's global rules path: `~/.gemini/GEMINI.md` is assumed; verify agy picks it up.
 - Anthropic hasn't said whether a 24/7 personal daemon running `claude -p` is fine; phase 2 keeps Claude
   runs user-initiated, and the driver can switch to API billing by config.
+
+## brain (phase 4)
+
+`src/brain/`: one SQLite FTS5 index (`~/.switchboard/brain.db`, mode 600, never leaves the Mac) over:
+
+- Claude Code transcripts (`~/.claude/projects/**/*.jsonl`): prompts, replies, and the commands/files of
+  Bash/Write/Edit/web tool calls; tool output, system reminders and slash-command noise are skipped.
+- Codex sessions (`~/.codex/sessions`, `archived_sessions`): messages and shell commands; injected
+  AGENTS.md/environment blocks are skipped.
+- Antigravity: the chunks of its own search index (`~/.gemini/antigravity/conversation_summaries.db`, read-only).
+- ChatGPT: any export zip (or unzipped folder) in `~/Downloads` with `conversations*.json`; the branch the
+  user last saw in each conversation is indexed.
+
+JSONL is read incrementally from the last offset; launchd `local.brain-index` runs it every 30 minutes under
+`heavy -e`. `bin/brain-mcp` serves it over stdio MCP with `search_history`, `read_session` and
+`recent_sessions`; `bin/install-brain` registers it with Claude Code (user scope), Codex
+(`~/.codex/config.toml`) and Antigravity (`~/.gemini/settings.json`, `~/.gemini/config/mcp_config.json`).

@@ -1,0 +1,4 @@
+#!/bin/bash
+# Starts the brain MCP server (stdio) for Claude Code, Codex and Antigravity on this Mac.
+export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$HOME/.nvm/versions/node/$(ls "$HOME/.nvm/versions/node" 2>/dev/null | tail -1)/bin:/usr/bin:/bin"
+exec node --disable-warning=ExperimentalWarning "$(dirname "$0")/../src/brain/cli.ts" mcp

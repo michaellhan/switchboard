@@ -1,0 +1,78 @@
+#!/usr/bin/python3 -I
+"""Register the brain MCP with Claude Code, Codex and Antigravity on this Mac and install the index job.
+Idempotent; backs up each config file once as <file>.bak-brain-<date>. --uninstall removes it again."""
+import json, os, re, shutil, subprocess, sys, datetime
+
+HOME = os.path.expanduser("~")
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+CMD = os.path.join(REPO, "bin", "brain-mcp")
+TAG = datetime.date.today().strftime("%Y%m%d")
+UNINSTALL = "--uninstall" in sys.argv
+
+def backup(p):
+    b = f"{p}.bak-brain-{TAG}"
+    if os.path.exists(p) and not os.path.exists(b):
+        shutil.copy2(p, b)
+
+def find_claude():
+    for d in [os.path.join(HOME, ".local/bin"), "/opt/homebrew/bin", "/usr/local/bin"]:
+        if os.path.exists(os.path.join(d, "claude")):
+            return os.path.join(d, "claude")
+    return shutil.which("claude")
+
+def claude():
+    c = find_claude()
+    if not c:
+        return "claude: not installed"
+    subprocess.run([c, "mcp", "remove", "--scope", "user", "brain"], capture_output=True)
+    if UNINSTALL:
+        return "claude: removed"
+    r = subprocess.run([c, "mcp", "add", "--scope", "user", "brain", "--", CMD], capture_output=True, text=True)
+    return "claude: " + ("registered" if r.returncode == 0 else f"failed: {r.stderr.strip()[:200]}")
+
+def codex():
+    p = os.path.join(HOME, ".codex", "config.toml")
+    if not os.path.isdir(os.path.dirname(p)):
+        return "codex: no ~/.codex"
+    text = open(p).read() if os.path.exists(p) else ""
+    block = re.compile(r'\n?\[mcp_servers\.brain\]\n(?:(?!\[).*\n?)*')
+    new = block.sub("\n", text).rstrip() + "\n"
+    if not UNINSTALL:
+        new += f'\n[mcp_servers.brain]\ncommand = "{CMD}"\nargs = []\n'
+    if new != text:
+        backup(p)
+        open(p, "w").write(new)
+    return "codex: " + ("removed" if UNINSTALL else "registered")
+
+def gemini(p):
+    if not os.path.isdir(os.path.dirname(p)):
+        return f"{p}: skipped"
+    d = json.load(open(p)) if os.path.exists(p) else {}
+    servers = d.setdefault("mcpServers", {})
+    before = json.dumps(d, sort_keys=True)
+    if UNINSTALL:
+        servers.pop("brain", None)
+    else:
+        servers["brain"] = {"command": CMD, "args": []}
+    if json.dumps(d, sort_keys=True) != before:
+        backup(p)
+        json.dump(d, open(p, "w"), indent=2)
+        open(p, "a").write("\n")
+    return f"{p.replace(HOME, '~')}: " + ("removed" if UNINSTALL else "registered")
+
+def launchd():
+    uid = os.getuid()
+    dst = os.path.join(HOME, "Library/LaunchAgents/local.brain-index.plist")
+    subprocess.run(["launchctl", "bootout", f"gui/{uid}/local.brain-index"], capture_output=True)
+    if UNINSTALL:
+        if os.path.exists(dst):
+            os.remove(dst)
+        return "launchd: removed"
+    src = open(os.path.join(REPO, "launchd/local.brain-index.plist")).read().replace("__HOME__", HOME)
+    open(dst, "w").write(src)
+    r = subprocess.run(["launchctl", "bootstrap", f"gui/{uid}", dst], capture_output=True, text=True)
+    return "launchd: " + ("local.brain-index every 30 min" if r.returncode == 0 else f"failed: {r.stderr.strip()}")
+
+for line in [claude(), codex(), gemini(os.path.join(HOME, ".gemini/settings.json")),
+             gemini(os.path.join(HOME, ".gemini/config/mcp_config.json")), launchd()]:
+    print(line)
