@@ -48,6 +48,19 @@ enum Theme {
     #else
     static let tap: CGFloat = 6
     #endif
+
+    /// The size a conversation is read and written at: the web dashboard's 15px on a Mac, where the system's
+    /// body text is too small for a column this wide, and Dynamic Type's body on an iPhone.
+    /// `heading` is a step up from it and `fine`, for tables, a step down.
+    #if os(macOS)
+    static let prose = Font.system(size: 15)
+    static let heading = Font.system(size: 16, weight: .semibold)
+    static let fine = Font.system(size: 13.5)
+    #else
+    static let prose = Font.body
+    static let heading = Font.title3.weight(.semibold)
+    static let fine = Font.callout
+    #endif
 }
 
 enum Tint {
@@ -198,7 +211,8 @@ struct SectionLabel: View {
     }
 }
 
-/// The pill a menu sits behind in the composer.
+/// What a menu sits behind in a composer: an icon, the choice and a small chevron, with nothing drawn around
+/// them, so the pickers sit as quietly as other harnesses' model and mode chips.
 struct Chip: View {
     let icon: String
     let text: String
@@ -214,9 +228,7 @@ struct Chip: View {
         .foregroundStyle(tint)
         .padding(.horizontal, 10)
         .padding(.vertical, Theme.tap)
-        .background(Theme.inset, in: Capsule())
-        .overlay(Capsule().stroke(Theme.rule))
-        .contentShape(Capsule())
+        .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
     }
 }
 
@@ -227,6 +239,8 @@ struct ChipMenu<Options: View>: View {
     var tint: Color = Theme.text
     @Binding var selection: String
     let options: Options
+    // The fill sits behind the menu, not in its label: a menu's label doesn't hear the pointer.
+    @State private var over = false
 
     init(icon: String, text: String, tint: Color = Theme.text, selection: Binding<String>, @ViewBuilder options: () -> Options) {
         self.icon = icon
@@ -246,26 +260,68 @@ struct ChipMenu<Options: View>: View {
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
         .fixedSize()
+        .background(Theme.text.opacity(over ? 0.07 : 0), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .onPointer { over = $0 }
     }
 }
 
-/// The round arrow that sends a composer's text.
+/// The round button that sends a composer's text. With `stop` it shows a square instead: it ends what is running.
 struct SendFace: View {
     let ready: Bool
     let busy: Bool
+    var stop = false
+
+    #if os(macOS)
+    private static let size: CGFloat = 32
+    #else
+    private static let size: CGFloat = 36
+    #endif
 
     var body: some View {
         Group {
             if busy {
                 ProgressView().controlSize(.small)
+            } else if stop {
+                RoundedRectangle(cornerRadius: 2.5, style: .continuous).frame(width: 11, height: 11)
             } else {
-                Image(systemName: "arrow.up").font(.system(size: 14, weight: .bold))
+                Image(systemName: "arrow.up").font(.system(size: 13, weight: .bold))
             }
         }
         .foregroundStyle(Theme.bg)
-        .frame(width: 36, height: 36)
+        .frame(width: Self.size, height: Self.size)
         .background(Theme.text.opacity(ready && !busy ? 1 : 0.25), in: Circle())
-        .contentShape(Circle())
+        #if os(iOS)
+        .frame(width: 44, height: 44)
+        #endif
+        .contentShape(Rectangle())
+    }
+}
+
+/// Text with a highlight passing through it: something is being worked on. It holds still under Reduce Motion.
+struct Shimmer: View {
+    @Environment(\.accessibilityReduceMotion) private var still
+    let text: String
+    init(_ text: String) { self.text = text }
+
+    var body: some View {
+        Text(text)
+            .foregroundStyle(Theme.muted)
+            .overlay {
+                if !still {
+                    TimelineView(.animation(minimumInterval: 1 / 30)) { time in
+                        GeometryReader { g in
+                            // The band is 0.72 of the text wide and crosses it, from off one side to off the other, every 1.8 s.
+                            let across = time.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.8) / 1.8
+                            LinearGradient(colors: [Theme.text.opacity(0), Theme.text, Theme.text.opacity(0)], startPoint: .leading, endPoint: .trailing)
+                                .frame(width: g.size.width * 0.72)
+                                .offset(x: g.size.width * (2 * across - 0.86))
+                        }
+                    }
+                    .mask { Text(text) }
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                }
+            }
     }
 }
 
@@ -305,10 +361,70 @@ struct QuietButton: ButtonStyle {
     }
 }
 
+/// An action that stays out of the way, in a header or a row: an icon and a word, with no fill until the
+/// pointer is on it.
+struct GhostButton: ButtonStyle {
+    /// Stays filled: a toggle that is switched on.
+    var on = false
+    var height: CGFloat = 30
+
+    func makeBody(configuration: Configuration) -> some View { Face(configuration: configuration, on: on, height: height) }
+
+    private struct Face: View {
+        let configuration: Configuration
+        let on: Bool
+        let height: CGFloat
+        @State private var over = false
+
+        var body: some View {
+            let lit = on || over || configuration.isPressed
+            configuration.label
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(lit ? Theme.text : Theme.muted)
+                .padding(.horizontal, 9)
+                .frame(minWidth: height, minHeight: height)
+                .background(Theme.text.opacity(lit ? 0.07 : 0), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                #if os(iOS)
+                .frame(minWidth: 44, minHeight: 44)
+                #endif
+                .contentShape(Rectangle())
+                .onPointer { over = $0 }
+        }
+    }
+}
+
 extension View {
     func card(padding: CGFloat = 14) -> some View {
         self.padding(padding)
             .background(Theme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Theme.rule))
+    }
+
+    /// The box a composer's text and chips sit in: a hairline that darkens while it has the keyboard, and a soft
+    /// shadow that lifts it off the page.
+    func composerBox(focused: Bool) -> some View {
+        self.background {
+            RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Theme.surface)
+                .shadow(color: .black.opacity(0.05), radius: 16, y: 6)
+        }
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(focused ? Theme.faint : Theme.rule, lineWidth: 1))
+    }
+
+    /// A small text button's touch area: grown to about 44pt on an iPhone, without moving what is around it.
+    func roomToTap() -> some View {
+        #if os(iOS)
+        contentShape(Rectangle().inset(by: -14))
+        #else
+        contentShape(Rectangle())
+        #endif
+    }
+
+    /// Follow the pointer over a view. Only a Mac has one to follow.
+    func onPointer(_ change: @escaping (Bool) -> Void) -> some View {
+        #if os(macOS)
+        onHover(perform: change)
+        #else
+        self
+        #endif
     }
 }

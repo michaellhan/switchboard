@@ -21,6 +21,7 @@ struct ComposeView: View {
     // The Uncensored switch stays on until it's tapped again, and remembers the model last picked.
     @AppStorage("uncensored") private var unc = false
     @AppStorage("uncensoredPick") private var uncPick = ""
+    @State private var uncOver = false
     /// How much it may do without asking (ask | auto | bypass | plan); the last pick is remembered.
     @AppStorage("mode") private var savedMode = "ask"
     /// The tools menu: "auto", "none", one connector's name, "drive" (the Drive family) or "all".
@@ -130,22 +131,21 @@ struct ComposeView: View {
 
     private var composer: some View {
         VStack(alignment: .leading, spacing: 8) {
-            TextEditor(text: $prompt)
+            // Return runs it on a Mac (Option-Return for a new line); on an iPhone Return is a new line and the button runs it.
+            TextField("Fix the nav overlap on the website's mobile menu…", text: $prompt, axis: .vertical)
+                .lineLimit(Self.lines)
+                .textFieldStyle(.plain)
+                .font(Theme.prose)
                 .focused($typing)
-                .font(.body)
-                .scrollContentBackground(.hidden)
-                .frame(height: 110)
-                .overlay(alignment: .topLeading) {
-                    if prompt.isEmpty {
-                        Text("Fix the nav overlap on the website's mobile menu…")
-                            .foregroundStyle(Theme.muted)
-                            .padding(.leading, 5)
-                            #if os(iOS)
-                            .padding(.top, 8)
-                            #endif
-                            .allowsHitTesting(false)
-                    }
+                .padding(.horizontal, 4)
+                .padding(.top, 2)
+                .accessibilityLabel("What should get done?")
+                #if os(macOS)
+                .onSubmit {
+                    typing = true
+                    if ready, !busy { Task { await run() } }
                 }
+                #endif
             HStack(spacing: 8) {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
@@ -207,7 +207,10 @@ struct ComposeView: View {
                         if !uncModels.isEmpty { uncSwitch }
                     }
                     .padding(.vertical, 1)
+                    .padding(.trailing, 20)
                 }
+                // More chips than fit scroll sideways; the last one fades out instead of being cut.
+                .mask(LinearGradient(stops: [.init(color: .black, location: 0), .init(color: .black, location: 0.94), .init(color: .clear, location: 1)], startPoint: .leading, endPoint: .trailing))
                 Button { Task { await run() } } label: { SendFace(ready: ready, busy: busy) }
                 .buttonStyle(.plain)
                 .disabled(!ready || busy)
@@ -216,10 +219,15 @@ struct ComposeView: View {
             }
         }
         .padding(12)
-        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(typing ? Theme.faint : Theme.rule))
-        .shadow(color: .black.opacity(0.06), radius: 14, y: 5)
+        .composerBox(focused: typing)
     }
+
+    /// The box starts about 110pt tall, as on the web, and grows with the prompt.
+    #if os(macOS)
+    private static let lines = 6...16
+    #else
+    private static let lines = 5...12
+    #endif
 
     /// One tap to run on an abliterated model instead of the router's pick.
     private var uncSwitch: some View {
@@ -231,15 +239,15 @@ struct ComposeView: View {
                     .frame(width: 8, height: 8)
                 Text("Uncensored")
             }
-            .font(.callout.weight(.medium))
+            .font(.callout)
             .foregroundStyle(uncOn ? Theme.bg : Theme.text)
-            .padding(.horizontal, 12)
+            .padding(.horizontal, 10)
             .padding(.vertical, Theme.tap)
-            .background(uncOn ? Theme.text : Theme.inset, in: Capsule())
-            .overlay(Capsule().stroke(uncOn ? Theme.text : Theme.rule))
-            .contentShape(Capsule())
+            .background(uncOn ? Theme.text : Theme.text.opacity(uncOver ? 0.07 : 0), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
         }
         .buttonStyle(.plain)
+        .onPointer { uncOver = $0 }
         .accessibilityAddTraits(uncOn ? .isSelected : [])
         .help("Run on an uncensored (abliterated) model")
     }

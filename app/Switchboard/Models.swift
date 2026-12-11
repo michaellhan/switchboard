@@ -146,7 +146,7 @@ struct TaskItem: Codable, Identifiable, Hashable {
     var canRetry: Bool { ["held", "failed", "cancelled", "no_changes"].contains(status) }
 }
 
-struct Approval: Codable, Identifiable {
+struct Approval: Codable, Identifiable, Hashable {
     let id: Int
     let task_id: Int
     let vendor: String
@@ -264,5 +264,18 @@ enum When {
         if m < 60 { return "in \(max(1, m))m" }
         if m < 1440 { return "in \(m / 60)h \(m % 60)m" }
         return "in \(m / 1440)d \((m % 1440) / 60)h"
+    }
+
+    /// How long something took or has been going: "42s", "1m 24s", "2h 5m"
+    static func took(_ seconds: Double) -> String {
+        let s = max(0, Int(seconds.rounded()))
+        if s < 60 { return "\(s)s" }
+        if s < 3600 { return "\(s / 60)m \(String(format: "%02d", s % 60))s" }
+        return "\(s / 3600)h \(s % 3600 / 60)m"
+    }
+
+    /// "3:07 PM"
+    static func clock(_ t: Double) -> String {
+        Date(timeIntervalSince1970: t).formatted(date: .omitted, time: .shortened)
     }
 }

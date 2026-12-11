@@ -185,69 +185,115 @@ struct ApprovalCard: View {
     }
 }
 
-/// One task as a transcript: what was asked, who took it, what it did, how it ended. Under it, a box to message
-/// the session: follow up, steer it while it works, or ask about it on the side.
+/// One task as a conversation: what you asked on the right, what the agent said on the left, and what it did in
+/// between folded into one quiet line. Its header stays put above, and the box to message the session below.
 struct TaskDetailView: View {
     @EnvironmentObject var store: Store
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.accessibilityReduceMotion) private var still
     let id: Int
     @State private var task: TaskItem?
     @State private var events: [TaskEvent] = []
     @State private var messages: [SessionMessage] = []
+    /// The conversation, rebuilt from the three above after each load.
+    @State private var blocks: [Block] = []
     @State private var problem: String?
-    // The reply box. RootView makes this view once per task (.id(id)) and the 3 s refresh only fills the state
-    // above, so the text being typed stays through a refresh and starts empty on another task.
-    @State private var draft = ""
-    /// "queue" (Queue while it runs, Continue once it has finished), "now" or "side".
-    @State private var how = "queue"
-    @State private var sending = false
     @State private var sayProblem: String?
-    /// A mode just picked in the chip, shown until the daemon has it.
-    @State private var modePick: String?
-    @State private var jump = 0
-    @FocusState private var typing: Bool
+    /// Work lines opened onto their steps and long messages opened in full, by block id. Kept here so a
+    /// refresh leaves them as they are.
+    @State private var opened: Set<String> = []
+    @State private var sideOpen = false
+    /// False until the first load is drawn: nothing animates in on the way.
+    @State private var ready = false
+    /// How far the transcript is from its end: 0 at the end, 1 a little off, 2 far enough to offer a way back.
+    @State private var away = 0
+    /// Counts up each time the transcript should go to its end.
+    @State private var chase = 0
+    @State private var column: CGFloat = 744
+    /// The width of the whole pane, side chat included.
+    @State private var pane: CGFloat = 752
+    /// Too narrow to show the task and the side chat next to each other.
+    private var tight: Bool { pane < 700 }
 
     private var approvals: [Approval] { (store.tasks?.approvals ?? []).filter { $0.task_id == id } }
     private var side: [SessionMessage] { messages.filter { $0.kind == "side" } }
     private var waiting: [SessionMessage] { messages.filter { $0.kind != "side" && $0.state == "pending" } }
     private var live: Bool { task?.isLive ?? false }
-    /// What the send button does with the text: "now" only means something while the task runs.
-    private var sendHow: String { how == "side" ? "side" : live && how == "now" ? "now" : "queue" }
-    private var trimmed: String { draft.trimmingCharacters(in: .whitespacesAndNewlines) }
-    /// Changes when something lands at the foot of the transcript, or a message was just sent.
-    private var tail: String { "\(events.count)|\(side.count)|\(side.filter { $0.answer != nil }.count)|\(jump)" }
+    /// An iPhone: the navigation bar carries the title and the actions. Wider, the header does.
+    private var compact: Bool { sizeClass == .compact }
+    private var gutter: CGFloat { compact ? 16 : 24 }
 
     var body: some View {
+        // Wide, the side chat is a column of its own beside the task. On an iPhone it comes up as a sheet.
+        // In a window too narrow for both, it covers the task until it's closed.
+        HStack(spacing: 0) {
+            conversation
+            if sideOpen && !compact && !tight {
+                Rectangle().fill(Theme.rule).frame(width: 1).ignoresSafeArea()
+                SideChat(task: id, messages: side, close: { toggleSide() }, reload: { await load() })
+                    .frame(width: min(380, max(320, pane * 0.4)))
+                    .transition(.move(edge: .trailing).combined(with: .opacity))
+            }
+        }
+        .overlay {
+            if sideOpen && !compact && tight {
+                SideChat(task: id, messages: side, close: { toggleSide() }, reload: { await load() })
+                    .transition(.move(edge: .trailing).combined(with: .opacity))
+            }
+        }
+        .clipped()
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pane = $0 }
+        .background(Theme.bg)
+        .sheet(isPresented: Binding(get: { sideOpen && compact }, set: { if !$0 { sideOpen = false } })) {
+            SideChat(task: id, messages: side, close: { sideOpen = false }, reload: { await load() })
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+        }
+        .navigationTitle(task?.title ?? "Task #\(id)")
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if compact, let t = task {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    if let l = link(t) {
+                        Link(destination: l) { Image(systemName: "arrow.up.right") }.accessibilityLabel("Open")
+                    }
+                    if t.canRetry {
+                        Button { retry(t) } label: { Image(systemName: "arrow.clockwise") }.accessibilityLabel("Retry")
+                    }
+                    Button { toggleSide() } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: sideOpen ? "bubble.left.fill" : "bubble.left")
+                            if !side.isEmpty { Text("\(side.count)").font(.caption.weight(.semibold).monospacedDigit()) }
+                        }
+                    }
+                    .accessibilityLabel(side.isEmpty ? "Side chat" : "Side chat, \(side.count) asked")
+                }
+            }
+        }
+        #endif
+        .onChange(of: approvals) { rebuild() }
+        // A running task is followed more closely than a finished one.
+        .task(id: id) {
+            while !Task.isCancelled {
+                await load()
+                try? await Task.sleep(for: .seconds(live ? 1.5 : 4))
+            }
+        }
+    }
+
+    private func toggleSide() {
+        withAnimation(still ? nil : .easeOut(duration: 0.2)) { sideOpen.toggle() }
+    }
+
+    private var conversation: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: 16) {
                     if let t = task {
-                        header(t)
-                        if t.prompt.contains("\n") {
-                            Text(t.prompt)
-                                .textSelection(.enabled)
-                                .padding(12)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(Theme.inset, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        ForEach(blocks) { b in
+                            view(b, t).transition(.asymmetric(insertion: .opacity.combined(with: .offset(y: 5)), removal: .identity))
                         }
-                        Rectangle().fill(Theme.rule).frame(height: 1).padding(.vertical, 4)
-                        if events.isEmpty {
-                            Text(t.status == "queued" ? "Waiting for a free worker." : "Nothing logged yet.")
-                                .font(.callout)
-                                .foregroundStyle(Theme.muted)
-                        }
-                        ForEach(events) { e in
-                            EventRow(event: e, vendor: t.vendor).id(e.id)
-                        }
-                        ForEach(approvals) { ApprovalCard(approval: $0) }
-                        if let r = t.result, !r.isEmpty {
-                            VStack(alignment: .leading, spacing: 6) {
-                                SectionLabel(t.planned ? "Plan" : "Result")
-                                Text(r).font(.callout).textSelection(.enabled)
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .card()
-                        }
-                        if !side.isEmpty { sideChat }
                         Color.clear.frame(height: 1).id("end")
                     } else if let problem {
                         Text(problem).foregroundStyle(Theme.bad)
@@ -255,217 +301,217 @@ struct TaskDetailView: View {
                         ProgressView().frame(maxWidth: .infinity).padding(.top, 60)
                     }
                 }
-                .frame(maxWidth: 760, alignment: .leading)
-                .padding(.horizontal, 24)
-                .padding(.vertical, 20)
+                .frame(maxWidth: 744, alignment: .leading)
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { column = $0 }
+                .padding(.horizontal, gutter)
+                .padding(.top, 18)
+                .padding(.bottom, 8)
                 .frame(maxWidth: .infinity)
             }
             .scrollDismissesKeyboard(.interactively)
-            .onChange(of: tail) { withAnimation { proxy.scrollTo("end", anchor: .bottom) } }
-        }
-        .background(Theme.bg)
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            if let t = task { reply(t) }
-        }
-        .navigationTitle("Task #\(id)")
-        #if os(iOS)
-        .navigationBarTitleDisplayMode(.inline)
-        #endif
-        // Queue and Continue are the same choice; Send now goes away when the task stops.
-        .onChange(of: live) { if how != "side" { how = "queue" } }
-        .task(id: id) {
-            while !Task.isCancelled {
-                await load()
-                try? await Task.sleep(for: .seconds(3))
+            .onScrollGeometryChange(for: Int.self) { g in
+                let gap = g.contentSize.height + g.contentInsets.bottom - g.contentOffset.y - g.containerSize.height
+                return gap > 240 ? 2 : gap > 80 ? 1 : 0
+            } action: { _, now in
+                away = now
             }
-        }
-    }
-
-    private func header(_ t: TaskItem) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Lamp(color: Tint.task(t), live: t.isLive && t.status != "queued", size: 9)
-                Text(Names.status[t.status] ?? t.status).font(.callout.weight(.semibold))
-                Text("#\(t.id)").font(.callout.monospaced()).foregroundStyle(Theme.muted)
+            .onChange(of: chase) { old, _ in
+                // It opens at the end without a move; after that it glides there.
+                withAnimation(old == 0 || still ? nil : .easeOut(duration: 0.24)) { proxy.scrollTo("end", anchor: .bottom) }
             }
-            Text(t.title).font(.title2.weight(.semibold)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-            if let v = t.vendor {
-                PatchLine(pick: Pick(vendor: v, model: t.model ?? "", billing: nil))
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if let t = task { header(t) }
             }
-            Text(meta(t)).font(.caption.monospaced()).foregroundStyle(Theme.muted).textSelection(.enabled)
-        }
-    }
-
-    /// Questions asked on the side, answered from a copy of the session.
-    private var sideChat: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            SectionLabel("Side chat · the task doesn't see this")
-            VStack(alignment: .leading, spacing: 4) {
-                ForEach(side) { m in
-                    Text(m.text).font(.callout.weight(.semibold)).textSelection(.enabled)
-                        .padding(.top, m.id == side.first?.id ? 0 : 8)
-                    if let a = m.answer {
-                        Text(a).font(.callout).textSelection(.enabled)
-                    } else {
-                        HStack(spacing: 8) {
-                            Lamp(color: Theme.faint, live: true)
-                            Text("answering…").font(.callout).foregroundStyle(Theme.muted)
-                        }
-                    }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if let t = task {
+                    ReplyBox(task: t, waiting: waiting, problem: sayProblem, run: { await say($0) }, sent: { chase += 1 })
+                        .overlay(alignment: .top) { jump }
                 }
             }
-            .padding(.leading, 12)
+        }
+    }
+
+    // MARK: The header
+
+    @ViewBuilder private func header(_ t: TaskItem) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                if !compact {
+                    Text(t.title).font(.system(size: 15, weight: .semibold)).lineLimit(1).truncationMode(.tail).help(t.title)
+                }
+                HStack(spacing: 6) {
+                    Lamp(color: Tint.task(t), live: t.isLive && t.status != "queued")
+                    Text(sub(t)).lineLimit(1).truncationMode(.tail)
+                }
+                .font(.system(size: 12.5))
+                .foregroundStyle(Theme.muted)
+            }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .overlay(alignment: .leading) { Capsule().fill(Theme.rule).frame(width: 2) }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .card()
-    }
-
-    // MARK: The reply box
-
-    private func reply(_ t: TaskItem) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if !waiting.isEmpty {
-                VStack(alignment: .leading, spacing: 6) {
-                    ForEach(waiting) { pending($0) }
-                }
-            }
-            VStack(alignment: .leading, spacing: 8) {
-                TextField(how == "side" ? "Ask about this task…" : live ? "Message it while it works…" : "Follow up…",
-                          text: $draft, axis: .vertical)
-                    .lineLimit(1...6)
-                    .textFieldStyle(.plain)
-                    .font(.body)
-                    .focused($typing)
-                    .padding(.horizontal, 4)
-                    .padding(.top, 2)
-                    .accessibilityLabel("Message this session")
-                HStack(spacing: 8) {
-                    // Chips on the left and the task's buttons on the right; on a narrow screen the row scrolls.
-                    ViewThatFits(in: .horizontal) {
+            if !compact {
+                HStack(spacing: 2) {
+                    if let l = link(t) {
+                        Link(destination: l) { ghost("arrow.up.right", "Open") }.buttonStyle(GhostButton())
+                    }
+                    if t.canRetry {
+                        Button { retry(t) } label: { ghost("arrow.clockwise", "Retry") }.buttonStyle(GhostButton())
+                    }
+                    // Open, the side chat has its own close button.
+                    if !sideOpen { Button { toggleSide() } label: {
                         HStack(spacing: 6) {
-                            chips(t)
-                            Spacer(minLength: 8)
-                            buttons(t)
-                        }
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 6) {
-                                chips(t)
-                                buttons(t)
+                            ghost("bubble.left", "Side chat")
+                            if !side.isEmpty {
+                                Text("\(side.count)")
+                                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                                    .foregroundStyle(Theme.text)
+                                    .padding(.horizontal, 4)
+                                    .frame(minWidth: 16, minHeight: 16)
+                                    .background(Theme.text.opacity(0.1), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                             }
-                            .padding(.vertical, 1)
                         }
                     }
-                    Button { Task { await send() } } label: { SendFace(ready: !trimmed.isEmpty, busy: sending) }
-                        .buttonStyle(.plain)
-                        .disabled(trimmed.isEmpty || sending)
-                        .keyboardShortcut(.return, modifiers: .command)
-                        .accessibilityLabel("Send message")
+                    .buttonStyle(GhostButton())
+                    .help("Ask about this task without interrupting it") }
                 }
             }
-            .padding(12)
-            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(typing ? Theme.faint : Theme.rule))
-            .shadow(color: .black.opacity(0.05), radius: 10, y: 3)
-            if let sayProblem {
-                Text(sayProblem).font(.caption).foregroundStyle(Theme.bad).padding(.horizontal, 4)
-            }
-            Text(hint).font(.caption).foregroundStyle(Theme.muted).padding(.horizontal, 4)
         }
-        .frame(maxWidth: 760, alignment: .leading)
-        .padding(.horizontal, 24)
-        .padding(.vertical, 10)
+        .frame(maxWidth: 744)
+        .padding(.horizontal, gutter)
+        .padding(.top, compact ? 6 : 14)
+        .padding(.bottom, compact ? 6 : 10)
         .frame(maxWidth: .infinity)
         .background(Theme.bg)
-    }
-
-    /// Same words as the web dashboard's HOW.
-    private var hint: String {
-        switch sendHow {
-        case "side": "Side chat: answered from a copy of the session. The task doesn't see it and nothing changes."
-        case "now": "Sent now: it steers the agent as it works (Claude and Antigravity stop and pick it up)."
-        default: live ? "Queued: it gets this when its current turn ends." : "Continues this session: same context, a new run."
+        // The transcript slips under the header through a short fade.
+        .overlay(alignment: .bottom) {
+            LinearGradient(colors: [Theme.bg, Theme.bg.opacity(0)], startPoint: .top, endPoint: .bottom)
+                .frame(height: 14)
+                .offset(y: 14)
+                .allowsHitTesting(false)
         }
     }
 
-    @ViewBuilder private func chips(_ t: TaskItem) -> some View {
-        let label = sendHow == "side" ? "Side chat" : sendHow == "now" ? "Send now" : live ? "Queue" : "Continue"
-        let icon = sendHow == "side" ? "bubble.left.and.bubble.right" : sendHow == "now" ? "paperplane" : live ? "clock" : "arrow.turn.down.right"
-        ChipMenu(icon: icon, text: label, selection: Binding(get: { sendHow }, set: { how = $0 })) {
-            Text(live ? "Queue" : "Continue").tag("queue")
-            if live { Text("Send now").tag("now") }
-            Text("Side chat").tag("side")
-        }
-        .accessibilityLabel("How to send it")
-        let mode = modePick ?? t.mode
-        ChipMenu(icon: Modes.icon[mode] ?? "hand.raised", text: Modes.label[mode] ?? mode, tint: mode == "bypass" ? Theme.warn : Theme.text,
-                 selection: Binding(get: { mode }, set: { setMode($0, from: mode) })) {
-            ForEach(Modes.all, id: \.self) { Text(Modes.label[$0] ?? $0).tag($0) }
-        }
-        .help("How much it may do without asking")
-        .accessibilityLabel("Permission mode")
-    }
-
-    @ViewBuilder private func buttons(_ t: TaskItem) -> some View {
-        if let l = link(t) {
-            Link(destination: l) { Label("Open link", systemImage: "arrow.up.right") }.buttonStyle(QuietButton())
-        }
-        if t.isLive {
-            Button("Cancel") { Task { await store.act(t.id, "cancel"); await load() } }
-                .buttonStyle(QuietButton(tint: Theme.bad))
-                .accessibilityLabel("Cancel task")
-        }
-        if t.canRetry {
-            Button("Retry") { Task { await store.act(t.id, "retry"); await load() } }.buttonStyle(QuietButton())
-        }
-        // A plan the user accepts: the same session carries it out, asking first as usual.
-        if t.planned {
-            Button("Go ahead") { Task { await say { try await store.message(task: id, text: "Go ahead with the plan.", mode: "ask") } } }
-                .buttonStyle(InkButton())
+    private func ghost(_ icon: String, _ text: String) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: icon).font(.system(size: 11, weight: .medium))
+            Text(text)
         }
     }
 
-    /// A message that hasn't reached the agent yet, with a way to take it back.
-    private func pending(_ m: SessionMessage) -> some View {
-        HStack(spacing: 0) {
-            Text(m.kind == "now" ? "next · " : "queued · ").foregroundStyle(Theme.muted)
-            Text(m.text).fontWeight(.medium).foregroundStyle(Theme.text).lineLimit(1).truncationMode(.tail)
-            Button { Task { await say { try await store.unqueue(task: id, message: m.id) } } } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 9, weight: .bold))
-                    .foregroundStyle(Theme.muted)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, Theme.tap + 2)
-                    .contentShape(Rectangle())
+    /// "Running · Codex gpt-x · sites/website · mini · sb/12 · plan only · uses Gmail · #12"
+    private func sub(_ t: TaskItem) -> AttributedString {
+        var out = AttributedString(Names.status[t.status] ?? t.status)
+        out.swiftUI.foregroundColor = Theme.text
+        out.swiftUI.font = .system(size: 12.5, weight: .medium)
+        var dot = AttributedString(" · ")
+        dot.swiftUI.foregroundColor = Theme.muted.opacity(0.5)
+        if let v = t.vendor {
+            var model = AttributedString(t.model.map { " " + $0 } ?? "")
+            model.swiftUI.font = .system(size: 11.5, design: .monospaced)
+            out += dot + AttributedString(Names.vendor(v, store.state)) + model
+        }
+        var bits = [t.repo.isEmpty ? "no repo" : t.repo]
+        if let h = t.host { bits.append(h) }
+        if let b = t.branch { bits.append(b) }
+        if t.mode != "ask" { bits.append(Modes.name[t.mode] ?? t.mode) }
+        if !t.tools.isEmpty { bits.append("uses " + t.tools.map(Connectors.short).joined(separator: ", ")) }
+        bits.append("#\(t.id)")
+        for bit in bits { out += dot + AttributedString(bit) }
+        return out
+    }
+
+    // MARK: The conversation
+
+    @ViewBuilder private func view(_ b: Block, _ t: TaskItem) -> some View {
+        switch b.kind {
+        case .you(let text, let long):
+            Bubble(text: text, width: column * 0.82, shut: long ? !opened.contains(b.id) : nil) { flip(b.id) }
+                .padding(.top, b.id == "p" ? 0 : 12)
+        case .work(let work):
+            WorkRow(work: work, open: opened.contains(b.id)) { flip(b.id) }
+        case .said(let text, let who):
+            VStack(alignment: .leading, spacing: 6) {
+                if who, let v = t.vendor {
+                    HStack(spacing: 7) {
+                        Lamp(color: Tint.vendor(v))
+                        Text(Names.vendor(v, store.state)).font(.system(size: 12.5, weight: .semibold))
+                    }
+                }
+                Markdown(text: text).equatable()
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Remove this message")
+        case .problem(let text):
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Image(systemName: "exclamationmark.triangle").font(.system(size: 12))
+                Text(text).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            }
+            .font(.system(size: 14))
+            .foregroundStyle(Theme.bad)
+        case .card(let title, let text):
+            VStack(alignment: .leading, spacing: 6) {
+                SectionLabel(title)
+                Markdown(text: text).equatable()
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .card()
+        case .approval(let approval):
+            ApprovalCard(approval: approval)
+        case .next:
+            HStack(spacing: 12) {
+                Text("That's the plan. Nothing has been changed yet.")
+                    .font(.system(size: 13.5))
+                    .foregroundStyle(Theme.muted)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                // The same session carries the plan out, asking first as usual.
+                Button("Go ahead") { Task { await say { try await store.message(task: id, text: "Go ahead with the plan.", mode: "ask") } } }
+                    .buttonStyle(InkButton())
+            }
+        case .live(let doing, let since):
+            HStack(spacing: 8) {
+                if let doing {
+                    Shimmer(doing)
+                    Elapsed(since: since)
+                } else {
+                    Lamp(color: Theme.warn, live: true)
+                    Text("Waiting for your OK").foregroundStyle(Theme.muted)
+                }
+            }
+            .font(.system(size: 13))
         }
-        .font(.callout)
-        .padding(.leading, 12)
-        .padding(.trailing, 3)
-        .background(Theme.inset, in: Capsule())
-        .overlay(Capsule().strokeBorder(Theme.rule, style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
     }
 
-    private func send() async {
-        let text = trimmed
-        guard !text.isEmpty, !sending else { return }
-        sending = true
-        defer { sending = false }
-        let sent = await say { try await store.message(task: id, text: text, how: sendHow) }
-        guard sent else { return }
-        if trimmed == text { draft = "" }
-        jump += 1
+    /// Back to the latest, offered once the transcript is scrolled well away from its end.
+    private var jump: some View {
+        Button { chase += 1 } label: {
+            Image(systemName: "arrow.down")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(Theme.muted)
+                .frame(width: 32, height: 28)
+                .background {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.surface)
+                        .shadow(color: .black.opacity(0.1), radius: 4, y: 2)
+                }
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.rule, lineWidth: 1))
+                #if os(iOS)
+                .frame(width: 44, height: 44)
+                #endif
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Jump to the latest")
+        .offset(y: -20)
+        .opacity(away == 2 ? 1 : 0)
+        .allowsHitTesting(away == 2)
+        .animation(.easeOut(duration: 0.15), value: away)
     }
 
-    private func setMode(_ mode: String, from old: String) {
-        guard mode != old else { return }
-        modePick = mode
+    private func flip(_ key: String) {
+        withAnimation(still ? nil : .easeOut(duration: 0.15)) {
+            if opened.remove(key) == nil { opened.insert(key) }
+        }
+    }
+
+    private func retry(_ t: TaskItem) {
         Task {
-            await say { try await store.setMode(task: id, mode: mode) }
-            modePick = nil
+            await store.act(t.id, "retry")
+            await load()
         }
     }
 
@@ -491,81 +537,26 @@ struct TaskDetailView: View {
     private func load() async {
         do {
             let d = try await store.detail(id, after: events.last?.id ?? 0)
+            let seen = events.last?.id ?? 0
+            events.append(contentsOf: d.events.filter { $0.id > seen })
             task = d.task
             messages = d.messages
-            events.append(contentsOf: d.events.filter { e in !events.contains { $0.id == e.id } })
             problem = nil
+            rebuild()
         } catch {
             if task == nil { problem = error.localizedDescription }
         }
     }
 
-    private func meta(_ t: TaskItem) -> String {
-        var parts = [t.repo.isEmpty ? "no repo" : t.repo, t.taskClass.replacingOccurrences(of: "_", with: " ")]
-        if let h = t.host { parts.append(h) }
-        if let p = t.vendorPin { parts.append("picked \(Names.vendor(p, store.state))") }
-        if let b = t.branch { parts.append(b) }
-        if t.mode != "ask" { parts.append(Modes.name[t.mode] ?? t.mode) }
-        if !t.tools.isEmpty { parts.append("uses " + t.tools.map(Connectors.short).joined(separator: ", ")) }
-        return parts.joined(separator: " · ")
-    }
-}
-
-/// One line of a task's log. An agent's own output hangs off a rule in its vendor's colour, and what the user
-/// said to the session sits on the right as a bubble.
-struct EventRow: View {
-    let event: TaskEvent
-    /// Who runs the task: the colour of the agent's output ("text", "tool", "step"…).
-    var vendor: String? = nil
-
-    var body: some View {
-        switch event.kind {
-        case "user":
-            Text(event.text)
-                .font(.callout)
-                .textSelection(.enabled)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .background(Theme.inset, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Theme.rule))
-                .padding(.leading, 48)
-                .padding(.vertical, 2)
-                .frame(maxWidth: .infinity, alignment: .trailing)
-        case "info", "route", "status":
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(clock).font(.caption2.monospaced()).foregroundStyle(Theme.muted)
-                Text(event.text).font(.caption).foregroundStyle(Theme.muted).textSelection(.enabled)
-            }
-        case "error", "limit":
-            Label(event.text, systemImage: "exclamationmark.triangle.fill").font(.callout).foregroundStyle(Theme.bad)
-                .textSelection(.enabled)
-        case "approval":
-            Label(event.text, systemImage: "hand.raised.fill").font(.callout).foregroundStyle(Theme.warn)
-        case "review", "result":
-            VStack(alignment: .leading, spacing: 5) {
-                SectionLabel(event.kind)
-                Text(event.text).font(.callout).textSelection(.enabled)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.top, 4)
-        default:
-            Text(event.text)
-                .font(.callout)
-                .textSelection(.enabled)
-                .padding(.leading, 12)
-                .padding(.vertical, 1)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .overlay(alignment: .leading) { Capsule().fill(line).frame(width: 2) }
-        }
-    }
-
-    /// An event tagged with a vendor keeps that vendor's colour; anything else is the task's own agent.
-    private var line: Color {
-        if ["claude", "codex", "agy", "local"].contains(event.kind) { return Tint.vendor(event.kind) }
-        return vendor.map(Tint.vendor) ?? Theme.faint
-    }
-
-    private var clock: String {
-        Date(timeIntervalSince1970: event.at).formatted(date: .omitted, time: .shortened)
+    /// Draw the conversation again if it changed. New blocks ease in once the first load is on screen, and the
+    /// transcript follows them unless it has been scrolled away from its end.
+    private func rebuild() {
+        guard let t = task else { return }
+        let next = Transcript.blocks(t, events: events, approvals: approvals) { Names.vendor($0, store.state) }
+        guard next != blocks else { return }
+        let follow = !ready || away == 0
+        withAnimation(ready && !still ? .timingCurve(0.2, 0.8, 0.2, 1, duration: 0.24) : nil) { blocks = next }
+        ready = true
+        if follow { chase += 1 }
     }
 }
