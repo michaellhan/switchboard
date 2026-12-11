@@ -14,6 +14,7 @@ import type { Readable, Writable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { Brain, type Hit } from './db.ts';
 import { indexClaude, indexCodex, indexAgy, indexChatGPT } from './sources.ts';
+import { embedNew, related, type Related } from './embed.ts';
 
 const DB = process.env.BRAIN_DB ?? join(homedir(), '.switchboard', 'brain.db');
 const day = (t: number) => (t ? new Date(t * 1000).toISOString().slice(0, 10) : '?');
@@ -30,6 +31,24 @@ export async function indexAll(b: Brain, log = console.log) {
   log(`brain index: ${Object.entries(r).map(([k, v]) => `${k} ${v}`).join(', ')} new lines in ${((Date.now() - t0) / 1000).toFixed(1)}s`);
 }
 
+export async function embedAll(b: Brain, log = console.log) {
+  try { await embedNew(b, undefined, Number(process.env.BRAIN_EMBED_MIN ?? 15) * 60_000, (s) => log(`brain embed: ${s}`)); }
+  catch (e: any) { log(`brain embed: skipped (${e.cause?.code ?? e.message})`); }
+}
+
+export function formatRelated(rel: Related[]): string {
+  if (!rel.length) return '';
+  return '\nRelated by meaning (may not contain the exact words):\n' + rel.map((h) => `[${h.source}${h.host ? '@' + h.host : ''} ${day(h.at)} ${h.project || '-'}] session=${h.session} doc=${h.doc} score=${h.score.toFixed(2)}${h.title ? ` — "${h.title}"` : ''}\n  ${h.text}`).join('\n');
+}
+
+/** Keyword hits, then up to 5 other conversations close in meaning (when Ollama is running). */
+export async function searchBoth(b: Brain, query: string, o: { source?: string; project?: string; sinceDays?: number; limit?: number } = {}): Promise<string> {
+  const hits = b.search(query, o);
+  let rel: Related[] = [];
+  try { rel = await related(b, query, { ...o, limit: 5, exclude: new Set(hits.map((h) => `${h.source}\u0000${h.session}`)) }); } catch {}
+  return (hits.length || !rel.length ? formatHits(hits) : 'No keyword matches.') + formatRelated(rel);
+}
+
 export function formatHits(hits: Hit[]): string {
   if (!hits.length) return 'No matches.';
   return hits.map((h) => `[${h.source}${h.host ? '@' + h.host : ''} ${day(h.at)} ${h.project || '-'}] session=${h.session} doc=${h.id} ${h.role}${h.title ? ` — "${h.title}"` : ''}\n  ${h.snippet.replace(/\s+/g, ' ')}`).join('\n');
@@ -39,7 +58,7 @@ export function formatHits(hits: Hit[]): string {
 const TOOLS = [
   {
     name: 'search_history',
-    description: "Full-text search over the user's past conversations with Claude Code, Codex, Antigravity and ChatGPT on this Mac. Use it to find earlier decisions, fixes, commands, preferences or context before asking the user again. Returns ranked snippets with session ids.",
+    description: "Search the user's past conversations with Claude Code, Codex, Antigravity and ChatGPT on both of the user's Macs. Use it to find earlier decisions, fixes, commands, preferences or context before asking the user again. Returns ranked keyword snippets with session ids, then conversations related by meaning.",
     inputSchema: {
       type: 'object',
       properties: {
@@ -68,9 +87,9 @@ const TOOLS = [
   },
 ];
 
-function callTool(b: Brain, name: string, a: any): string {
+async function callTool(b: Brain, name: string, a: any): Promise<string> {
   if (name === 'search_history') {
-    return formatHits(b.search(String(a.query ?? ''), { source: a.source, project: a.project, sinceDays: a.since_days, limit: a.limit }));
+    return searchBoth(b, String(a.query ?? ''), { source: a.source, project: a.project, sinceDays: a.since_days, limit: a.limit });
   }
   if (name === 'read_session') {
     const rows = b.session(String(a.source), String(a.session), a.around_doc, Math.min(100, a.limit ?? 30));
@@ -99,8 +118,10 @@ export function serveMcp(b: Brain) {
         case 'ping': return ok({});
         case 'tools/list': return ok({ tools: TOOLS });
         case 'tools/call': {
-          try { return ok({ content: [{ type: 'text', text: callTool(b, m.params?.name, m.params?.arguments ?? {}) }] }); }
-          catch (e: any) { return ok({ content: [{ type: 'text', text: String(e.message ?? e) }], isError: true }); }
+          callTool(b, m.params?.name, m.params?.arguments ?? {}).then(
+            (text) => ok({ content: [{ type: 'text', text }] }),
+            (e: any) => ok({ content: [{ type: 'text', text: String(e.message ?? e) }], isError: true }));
+          return;
         }
         default: send({ jsonrpc: '2.0', id: m.id, error: { code: -32601, message: `method not found: ${m.method}` } });
       }
@@ -190,15 +211,16 @@ export async function syncPeers(b: Brain, log = console.log) {
 
 async function main() {
   const [cmd, ...rest] = process.argv.slice(2);
-  if (cmd === 'index') { const b = new Brain(DB); await indexAll(b); if (rest.includes('--sync')) await syncPeers(b); return; }
+  if (cmd === 'index') { const b = new Brain(DB); await indexAll(b); if (rest.includes('--sync')) await syncPeers(b); await embedAll(b); return; }
+  if (cmd === 'embed') { await embedAll(new Brain(DB)); return; }
   if (cmd === 'sync') { await syncPeers(new Brain(DB)); return; }
   if (cmd === 'export') { const i = rest.indexOf('--after'); await writeExport(new Brain(DB), i >= 0 ? Number(rest[i + 1]) || 0 : 0, process.stdout); return; }
   if (cmd === 'import' && rest[0]) { const r = await readImport(new Brain(DB), rest[0], process.stdin); console.log(`added ${r.added}, dropped ${r.pruned}`); return; }
   if (cmd === 'peer-max' && rest[0]) { console.log(new Brain(DB).peerMax(rest[0])); return; }
   if (cmd === 'mcp') { serveMcp(new Brain(DB)); return; }
-  if (cmd === 'search') { console.log(formatHits(new Brain(DB).search(rest.join(' '), { limit: 15 }))); return; }
+  if (cmd === 'search') { console.log(await searchBoth(new Brain(DB), rest.join(' '), { limit: 15 })); return; }
   if (cmd === 'stats') { console.table(new Brain(DB).stats()); return; }
-  console.error('usage: brain index [--sync] | search <words> | stats | mcp | sync | export --after N | import <host> | peer-max <host>');
+  console.error('usage: brain index [--sync] | embed | search <words> | stats | mcp | sync | export --after N | import <host> | peer-max <host>');
   process.exit(2);
 }
 

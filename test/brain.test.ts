@@ -136,3 +136,26 @@ test('sync between Macs: new docs copy over, re-indexed docs are replaced, copie
   assert.equal(mini.search('solver')[0].host, 'macbook');
   assert.equal(mini.search('bergmenu').length, 1);
 });
+
+test('meaning search: chunks embed incrementally, re-indexed docs are re-embedded, one hit per conversation', async () => {
+  const { embedNew, related } = await import('../src/brain/embed.ts');
+  // A toy embedder: a vector of topic words, so "publishing my site" lands near deploy/website.
+  const topics = [['deploy', 'publish', 'site', 'website'], ['ram', 'memory', 'froze', 'locked'], ['leaderboard', 'ranking', 'players']];
+  const fake = async (texts: string[]) => texts.map((t) => topics.map((ws) => ws.filter((w) => t.toLowerCase().includes(w)).length + 0.01));
+  const b = new Brain(':memory:');
+  b.add({ source: 'claude', session: 's1', project: 'sites/website', role: 'user', at: 1, text: 'deploy the website to cloudflare' });
+  b.add({ source: 'claude', session: 's1', project: 'sites/website', role: 'assistant', at: 2, text: 'Deployed the site.' });
+  b.add({ source: 'codex', session: 's2', project: 'poker/thayerpoker', role: 'user', at: 3, text: 'add a leaderboard of top players' });
+  b.add({ source: 'agy', session: 's3', project: 'x', role: 'user', at: 4, text: 'the mac froze, out of memory' });
+  assert.equal(await embedNew(b, fake), 3);
+  assert.equal(await embedNew(b, fake), 0);
+  const r = await related(b, 'publishing my site online', { limit: 2 }, fake);
+  assert.equal(r[0].session, 's1');
+  assert.equal(r.length, 2);
+  assert.equal((await related(b, 'ranking', { exclude: new Set(['codex\u0000s2']) }, fake)).some((x) => x.session === 's2'), false);
+  // Re-indexing s3 drops its old chunk and embeds the new docs.
+  b.dropSession('agy', 's3');
+  b.add({ source: 'agy', session: 's3', project: 'x', role: 'user', at: 5, text: 'ram ran out again' });
+  assert.equal(await embedNew(b, fake), 1);
+  assert.equal((b.db.prepare("SELECT COUNT(*) n FROM vec_chunks WHERE session='s3'").get() as any).n, 1);
+});

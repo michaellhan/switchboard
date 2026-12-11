@@ -109,6 +109,7 @@
       <tbody id="routes"></tbody>
     </table>
     <p class="dim" id="overflow"></p>
+    <p class="dim" id="costs"></p>
   </details>
 </main>
 <script>
@@ -182,6 +183,10 @@ async function load() {
   const r = await fetch('/api/state');
   lastState = await r.json();
   render(lastState);
+  const cr = lastState.costs || [];
+  setHTML(document.getElementById('costs'), cr.length ? 'Typical quota use per task (learned): ' + cr.map((r) =>
+    `${esc(r.cls.replace('_', ' '))} on ${NAMES[r.vendor] || esc(r.vendor)}${r.role === 'review' ? ' (review)' : ''}: ${esc(r.window.replace('_', ' '))} +${r.pct}% (${r.n})`).join(' · ')
+    : 'Typical quota use per task: learning from the first tasks.');
   setHTML(document.getElementById('modelwarn'), (lastState.modelWarnings || []).map((w) => '⚠ ' + esc(w)).join('<br>'));
   const cls = document.getElementById('cls');
   if (cls.options.length === 1) for (const c of Object.keys(lastState.routes)) cls.add(new Option(c.replace('_', ' '), c));

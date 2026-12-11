@@ -37,6 +37,12 @@ export class Brain {
     if (!cols('docs').includes('host')) this.db.exec("ALTER TABLE docs ADD COLUMN host TEXT NOT NULL DEFAULT ''; ALTER TABLE docs ADD COLUMN peer_id INTEGER");
     if (!cols('sessions').includes('host')) this.db.exec("ALTER TABLE sessions ADD COLUMN host TEXT NOT NULL DEFAULT ''");
     this.db.exec('CREATE INDEX IF NOT EXISTS docs_peer ON docs(host, peer_id)');
+    // Doc ids never repeat (SQLite would reuse a deleted last id), so "everything after id N" stays exact for
+    // the Mac-to-Mac sync and the embedder.
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS hw (k INTEGER PRIMARY KEY CHECK (k = 0), v INTEGER NOT NULL);
+      INSERT OR IGNORE INTO hw VALUES (0, COALESCE((SELECT MAX(id) FROM docs), 0));
+      CREATE TRIGGER IF NOT EXISTS docs_hw AFTER INSERT ON docs BEGIN UPDATE hw SET v = MAX(v, new.id) WHERE k = 0; END;`);
   }
 
   file(path: string): { size: number; mtime: number; offset: number; meta: any } | null {
@@ -61,7 +67,7 @@ export class Brain {
   add(d: Doc, file: string | null = null, host = '', peerId: number | null = null) {
     const text = d.text.trim();
     if (text.length < 3) return;
-    this.db.prepare('INSERT INTO docs (source, session, project, role, at, text, file, host, peer_id) VALUES (?,?,?,?,?,?,?,?,?)')
+    this.db.prepare('INSERT INTO docs (id, source, session, project, role, at, text, file, host, peer_id) VALUES ((SELECT v + 1 FROM hw WHERE k = 0),?,?,?,?,?,?,?,?,?)')
       .run(d.source, d.session, d.project, d.role, d.at, text.slice(0, 6000), file, host, peerId);
     const title = d.role === 'user' || d.role === 'title' ? text.replace(/\s+/g, ' ').slice(0, 140) : '';
     this.db.prepare(`INSERT INTO sessions (source, session, project, title, started, updated, host) VALUES (?,?,?,?,?,?,?)

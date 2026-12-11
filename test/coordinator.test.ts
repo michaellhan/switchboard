@@ -2,9 +2,10 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { route } from '../src/router.ts';
 
 const PORT = 7790 + Math.floor(Math.random() * 100);
 const URL_ = `http://127.0.0.1:${PORT}`;
@@ -95,4 +96,36 @@ test('a vendor that hits its limit is routed around; a restarted worker holds it
   const quiet = worker({ running: [] });
   await call('POST', '/api/worker/heartbeat', quiet);
   assert.equal((await call('GET', `/api/tasks/${hb.task.id}`)).body.task.status, 'running'); // still within 30 s
+});
+
+test('costs: learned from readings around solo tasks; router skips a vendor the task would run out', async () => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const { Costs } = await import('../src/costs.ts');
+  const c = new Costs(new DatabaseSync(':memory:'));
+  const snap = (used: number, at: number, window = 'primary') => ({ vendor: 'codex' as const, window, usedPct: used, resetsAt: 100000, durationMins: 300, observedAt: at, source: 't' });
+  let t = 1000;
+  for (let i = 0; i < 3; i++) {
+    c.start(i + 1, 'long_build', [snap(10, t - 60)], t);
+    c.finish(i + 1, { codex: 'impl' }, t + 600);
+    assert.equal(c.settle([snap(10, t + 300)], t + 600), 0); // no reading after the finish yet
+    c.settle([snap(10 + 20 + i, t + 700)], t + 700);
+    t += 2000;
+  }
+  assert.deepEqual(c.estimate('long_build', 'codex'), { 'codex.primary': 21 });
+  // Two tasks on Codex at once: neither is counted.
+  c.start(10, 'long_build', [snap(10, t)], t); c.start(11, 'long_build', [snap(10, t)], t + 10);
+  c.finish(10, { codex: 'impl' }, t + 100); c.finish(11, { codex: 'impl' }, t + 120);
+  assert.equal(c.settle([snap(90, t + 200)], t + 200), 0);
+  assert.equal(c.table()[0].n, 3);
+
+  const cfg = JSON.parse(readFileSync(new URL('../config/routing.json', import.meta.url), 'utf8'));
+  const v: any = {
+    claude: { vendor: 'claude', state: 'red', windows: [] },
+    codex: { vendor: 'codex', state: 'green', windows: [{ key: 'codex.primary', state: 'green', usedPct: 85, resetsAt: null, headroom: null, stale: false, why: '' }] },
+    agy: { vendor: 'agy', state: 'green', windows: [] },
+  };
+  const d = route({ cls: 'long_build' }, v, cfg, 0, (cls, vendor) => c.estimate(cls, vendor));
+  assert.notEqual(d.pick?.vendor, 'codex');
+  assert.ok(d.reasons.some((r) => /usually uses 21% of codex.primary and only 15% is left/.test(r)));
+  assert.equal(route({ cls: 'long_build' }, v, cfg).pick?.vendor, 'codex'); // without learned costs
 });

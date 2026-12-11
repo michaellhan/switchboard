@@ -11,10 +11,11 @@ import { route } from './router.ts';
 import { parseStatusline } from './readers/claude.ts';
 import { CodexClient } from './readers/codex.ts';
 import { readAgyUsage } from './readers/agy.ts';
-import { Tasks, ACTIVE, type Task } from './tasks.ts';
+import { Tasks, ACTIVE, FINAL, type Task } from './tasks.ts';
 import { classify } from './router.ts';
 import { repoRule } from './repos.ts';
 import { modelWarnings } from './models.ts';
+import { Costs } from './costs.ts';
 import type { Snapshot } from './pace.ts';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -30,6 +31,7 @@ const now = () => Math.floor(Date.now() / 1000);
 const loadCfg = () => JSON.parse(readFileSync(join(ROOT, 'config', 'routing.json'), 'utf8'));
 const store = new Store(join(DATA, 'switchboard.db'));
 const tasks = new Tasks(store.db);
+const costs = new Costs(store.db);
 const loadRepos = () => JSON.parse(readFileSync(join(ROOT, 'config', 'repos.json'), 'utf8'));
 const NTFY = process.env.SB_NTFY_TOPIC ?? ''; // optional phone push for approvals; off unless set
 const status: Record<string, { ok: boolean; at: number; msg: string }> = {};
@@ -49,7 +51,7 @@ function state() {
   const left = Math.max(0, (cfg.overflow?.monthly_cap_usd ?? 0) - spent);
   const classes = Object.keys(cfg.routes);
   const routes = Object.fromEntries(classes.map((c) => [c, route({ cls: c }, v, cfg, left)]));
-  return { now: now(), vendors: v, snapshots: store.latest(), routes, overflow: { spent, left, enabled: !!cfg.overflow?.enabled }, readers: status, models: cfg.models, modelWarnings: modelProblems() };
+  return { now: now(), vendors: v, snapshots: store.latest(), routes, overflow: { spent, left, enabled: !!cfg.overflow?.enabled }, readers: status, models: cfg.models, modelWarnings: modelProblems(), costs: costs.table() };
 }
 
 // --- readers -------------------------------------------------------------
@@ -96,10 +98,24 @@ function overflowLeft(cfg: any) {
   return Math.max(0, (cfg.overflow?.monthly_cap_usd ?? 0) - store.spentThisMonth(now()));
 }
 
+// The vendors a task used: its implementer, any it handed off from, and its reviewer (from the task's log).
+function vendorsUsed(id: number, vendor: string | null): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const e of tasks.events(id, 0, 5000) as any[]) {
+    const rv = /^review by (\w+)\//.exec(e.text);
+    if (rv) out[rv[1]] ??= 'review';
+    const h = /^(\w+) hit its usage limit/.exec(e.text);
+    if (h) out[h[1]] = 'impl';
+  }
+  if (vendor) out[vendor] = 'impl';
+  return out;
+}
+
 function planFor(t: Task, w: any, exclude: string[] = []) {
   const cfg = loadCfg();
   const v = masked(verdicts(cfg), { exclude, only: w.vendors ?? [], pin: t.vendorPin });
-  const d = route({ cls: t.taskClass, text: t.prompt }, v, cfg, overflowLeft(cfg));
+  // A vendor the user pinned is used even if the task may run it out; otherwise learned costs steer away.
+  const d = route({ cls: t.taskClass, text: t.prompt }, v, cfg, overflowLeft(cfg), t.vendorPin ? undefined : (c, vn) => costs.estimate(c, vn));
   if (d.pick?.billing === 'api' && !w.apiKey) d.pick = null;
   return d;
 }
@@ -154,6 +170,7 @@ function heartbeat(b: any) {
     }
     const cfg = loadCfg();
     if (!tasks.claim(q.id, host, { vendor: d.pick.vendor, model: d.pick.model, billing: d.pick.billing, result: null }, t)) continue;
+    costs.start(q.id, d.taskClass, store.latest(), t);
     tasks.addEvent(q.id, 'route', `${host}: ${d.pick.vendor}/${d.pick.model} (${d.pick.billing}); reviewer ${d.reviewer ? `${d.reviewer.vendor}/${d.reviewer.model}` : 'none'}\n${d.reasons.join('\n')}`, t);
     return {
       task: tasks.get(q.id),
@@ -252,6 +269,7 @@ async function handleTasks(req: IncomingMessage, res: ServerResponse, p: string,
       if (patch.status && !STATUSES.has(patch.status)) delete patch.status;
       tasks.update(id, { ...patch, heartbeat: t }, t);
       if (patch.status && patch.status !== task.status) tasks.addEvent(id, 'status', patch.status, t);
+      if (FINAL.includes(patch.status) && !FINAL.includes(task.status)) costs.finish(id, vendorsUsed(id, patch.vendor ?? task.vendor), t);
       send(res, 200, { ok: true });
       return true;
     }
@@ -409,7 +427,10 @@ function main() {
     sync();
     setInterval(sync, 600000);
   }
-  setInterval(() => { for (const id of tasks.requeueStale(now())) console.log(`task ${id}: worker went quiet; held`); }, 60000);
+  setInterval(() => {
+    for (const id of tasks.requeueStale(now())) console.log(`task ${id}: worker went quiet; held`);
+    try { costs.settle(store.latest(), now()); } catch (e) { console.error('costs:', e); }
+  }, 60000);
   if (head) setInterval(() => { const h = gitHead(); if (h && h !== head) { console.log(`HEAD moved to ${h.slice(0, 7)}; restarting`); codex.stop(); process.exit(0); } }, 60000);
   for (const sig of ['SIGINT', 'SIGTERM'] as const) process.on(sig, () => { codex.stop(); process.exit(0); });
 }

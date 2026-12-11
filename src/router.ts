@@ -46,6 +46,7 @@ export function route(
   verdicts: Record<Vendor, VendorVerdict>,
   cfg: any,
   overflowLeftUsd = 0,
+  cost?: (cls: string, vendor: Vendor) => Record<string, number>, // learned % of each window one task uses
 ): Decision {
   const reasons: string[] = [];
   let taskClass = task.cls ?? '';
@@ -90,6 +91,13 @@ export function route(
     }
     if (p.vendor === 'claude' && p.tier === 'deep' && !['green', 'surplus'].includes(claudeState)) {
       reasons.push(`skip ${ref}: deep model needs Claude ${cfg.deep_requires}`);
+      continue;
+    }
+    // Don't start a task on a vendor it would likely run out of midway (learned from earlier tasks).
+    const est = cost?.(taskClass, p.vendor) ?? {};
+    const short = verdicts[p.vendor].windows.find((w) => !w.stale && est[w.key] != null && w.usedPct + est[w.key] >= cfg.pace.hard_red_used * 100);
+    if (short) {
+      reasons.push(`skip ${ref}: a ${taskClass} task usually uses ${Math.round(est[short.key])}% of ${short.key} and only ${Math.round(100 - short.usedPct)}% is left`);
       continue;
     }
     candidates.push(p);
