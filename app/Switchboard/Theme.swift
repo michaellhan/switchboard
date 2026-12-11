@@ -83,7 +83,7 @@ enum Tint {
     /// A task's lamp: the colour of whoever is running it while it's live, then the outcome.
     static func task(_ t: TaskItem) -> Color {
         switch t.status {
-        case "merged", "deployed", "done_local": Theme.ok
+        case "merged", "deployed", "done_local", "answered": Theme.ok
         case "pr_open", "held", "no_changes": Theme.warn
         case "failed", "deploy_failed": Theme.bad
         case "queued", "cancelled": Theme.faint

@@ -371,14 +371,14 @@ $('newname').addEventListener('input', preview);
 const NEW_RE = /^[a-z]+\/[a-z0-9][a-z0-9-]{0,39}$/;
 let guessTimer, lastGuess = null, guessFor = '';
 function whereOk() {
-  return $('repo').value !== 'new' || NEW_RE.test($('newname').value.trim());
+  return $('repo').value !== 'new' || NEW_RE.test($('newname').value.trim().toLowerCase());
 }
 function where(html, c, live) { $('where').hidden = !html; $('where').innerHTML = html ? `${lamp(c || 'var(--faint)', live)}<span>${html}</span>` : ''; }
 function guessWhere() {
   const v = $('repo').value, task = $('task').value.trim();
   $('newname').classList.toggle('bad', v === 'new' && !!$('newname').value.trim() && !whereOk());
   if (v === 'none') return where('No repo: it works in a scratch folder and answers here.');
-  if (v === 'new') return where(whereOk() ? `New private repo <b>${esc($('newname').value.trim())}</b>, created in ~/projects and on GitHub.` : 'Name it topic/name, like sites/recipe-scaler.');
+  if (v === 'new') return where(whereOk() ? `New private repo <b>${esc($('newname').value.trim().toLowerCase())}</b>, created in ~/projects and on GitHub.` : 'Name it topic/name, like sites/recipe-scaler.');
   if (v) return where('');
   $('repo').options[0].text = 'Auto project';
   if (!task) { lastGuess = null; guessFor = ''; return where(''); }
@@ -391,7 +391,7 @@ function guessWhere() {
       if ($('task').value.trim() !== task) return;
       lastGuess = g; guessFor = task;
       if (!$('repo').value) showGuess(g);
-    } catch (e) { if ($('task').value.trim() === task) where('Couldn\'t pick yet; it will pick when it runs.'); }
+    } catch (e) { if ($('task').value.trim() === task) where(e.needToken ? 'Paste your token to see which project it goes to.' : 'Couldn\'t pick yet; it will pick when it runs.'); }
   }, 1200);
 }
 function showGuess(g) {
@@ -408,7 +408,7 @@ $('ask').onsubmit = async (e) => {
   e.preventDefault();
   const text = $('task').value.trim(), v = $('repo').value;
   if (!text || !whereOk()) return;
-  const repo = v === 'new' ? 'new:' + $('newname').value.trim() : v;
+  const repo = v === 'new' ? 'new:' + $('newname').value.trim().toLowerCase() : v;
   $('send').disabled = true;
   try {
     const t = await api('/api/tasks', { method: 'POST', body: JSON.stringify({

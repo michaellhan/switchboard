@@ -83,7 +83,7 @@ struct Sidebar: View {
                 Lamp(color: Tint.task(t), live: t.isLive && t.status != "queued").padding(.top, 5)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(t.title).font(.callout).foregroundStyle(Theme.text).lineLimit(1)
-                    Text("\(Names.status[t.status] ?? t.status) · \(t.repo) · \(When.ago(t.updatedAt, now: now))")
+                    Text("\(Names.status[t.status] ?? t.status) · \(t.repo.isEmpty ? "no repo" : t.repo) · \(When.ago(t.updatedAt, now: now))")
                         .font(.caption)
                         .foregroundStyle(Theme.muted)
                         .lineLimit(1)
@@ -308,7 +308,7 @@ struct TaskDetailView: View {
     }
 
     private func meta(_ t: TaskItem) -> String {
-        var parts = [t.repo, t.taskClass.replacingOccurrences(of: "_", with: " ")]
+        var parts = [t.repo.isEmpty ? "no repo" : t.repo, t.taskClass.replacingOccurrences(of: "_", with: " ")]
         if let h = t.host { parts.append(h) }
         if let p = t.vendorPin { parts.append("picked \(Names.vendor(p, store.state))") }
         if let b = t.branch { parts.append(b) }

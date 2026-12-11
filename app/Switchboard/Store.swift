@@ -143,8 +143,14 @@ final class Store: ObservableObject {
         if !vendor.isEmpty { body["vendor"] = vendor }
         if let model { body["model"] = model }
         let _: Empty = try await request("/api/tasks", method: "POST", body: body)
-        UserDefaults.standard.set(repo, forKey: "lastRepo")
         await refresh()
+    }
+
+    /// Which project switchboard would put this prompt in (or a new one, or none).
+    func guess(prompt: String) async throws -> RepoGuess {
+        var c = URLComponents()
+        c.queryItems = [URLQueryItem(name: "task", value: prompt)]
+        return try await request("/api/tasks/guess?" + (c.percentEncodedQuery ?? ""))
     }
 
     func preview(prompt: String, cls: String) async throws -> Decision {

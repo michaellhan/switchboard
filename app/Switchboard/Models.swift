@@ -25,6 +25,17 @@ struct Pick: Codable {
     let billing: String?
 }
 
+/// The daemon's pick of a project for a prompt: mode "repo", "new" (repo is the folder it will create) or "none".
+struct RepoGuess: Codable {
+    let mode: String
+    let repo: String
+    let sure: Bool
+    let why: String
+    var prompt: String? = nil
+    var short: String { repo.split(separator: "/").last.map(String.init) ?? repo }
+    enum CodingKeys: String, CodingKey { case mode, repo, sure, why }
+}
+
 struct Decision: Codable {
     let taskClass: String
     let pick: Pick?
@@ -148,7 +159,7 @@ enum Names {
         "queued": "Queued", "running": "Running", "testing": "Testing", "reviewing": "In review",
         "merging": "Merging", "deploying": "Deploying", "merged": "Merged", "deployed": "Deployed",
         "deploy_failed": "Deploy failed", "pr_open": "PR open", "done_local": "Done, not pushed",
-        "no_changes": "No changes", "held": "Held", "failed": "Failed", "cancelled": "Cancelled",
+        "no_changes": "No changes", "answered": "Answered", "held": "Held", "failed": "Failed", "cancelled": "Cancelled",
     ]
 }
 

@@ -5,7 +5,11 @@ struct ComposeView: View {
     @EnvironmentObject var store: Store
     @Environment(\.horizontalSizeClass) private var width
     let go: (Route) -> Void
-    @State private var repo = UserDefaults.standard.string(forKey: "lastRepo") ?? ""
+    /// "" = Auto (switchboard picks a project, or names a new one), "none" = no repo, "new" = a new project named below.
+    @State private var repo = ""
+    @State private var newName = ""
+    @State private var guess: RepoGuess?
+    @State private var guessing = false
     @State private var cls = ""
     @State private var vendor = ""
     @State private var model = ""
@@ -33,7 +37,19 @@ struct ComposeView: View {
         (store.state?.extra ?? [:]).filter { !$0.value.models.isEmpty }.sorted { $0.key < $1.key }.map { ($0.key, $0.value) }
     }
     private var trimmed: String { prompt.trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var ready: Bool { !repo.isEmpty && !trimmed.isEmpty && (runExtra == nil || !(runModel ?? "").isEmpty) }
+    private var ready: Bool { !trimmed.isEmpty && newOk && (runExtra == nil || !(runModel ?? "").isEmpty) }
+    private var newClean: String { newName.trimmingCharacters(in: .whitespaces).lowercased() }
+    private var newOk: Bool { repo != "new" || newClean.range(of: "^[a-z]+/[a-z0-9][a-z0-9-]{0,39}$", options: .regularExpression) != nil }
+    private var repoLabel: String {
+        switch repo {
+        case "": guard let g = guess else { return "Auto project" }
+            return g.mode == "none" ? "Auto: no repo" : g.mode == "new" ? "Auto: new \(g.short)" : "Auto: \(g.short)"
+        case "none": return "No repo"
+        case "new": return "New project"
+        default: return repo
+        }
+    }
+    private var repoIcon: String { repo == "none" || (repo.isEmpty && guess?.mode == "none") ? "bubble.left" : repo == "new" || (repo.isEmpty && guess?.mode == "new") ? "folder.badge.plus" : "folder" }
 
     var body: some View {
         ScrollView {
@@ -43,6 +59,7 @@ struct ComposeView: View {
                     Text("What should get done?").font(.title.weight(.semibold))
                 }
                 composer
+                whereLine.padding(.horizontal, 4)
                 route.padding(.horizontal, 4)
                 if let problem {
                     Text(problem).font(.callout).foregroundStyle(Theme.bad).padding(.horizontal, 4)
@@ -62,6 +79,17 @@ struct ComposeView: View {
         .onAppear { typing = true }
         #endif
         .onChange(of: vendor) { model = extra?.ordered.first ?? "" }
+        .onChange(of: repo) { if repo == "new", newName.isEmpty, let g = guess, g.mode == "new" { newName = g.repo } }
+        // Auto: ask the daemon which project it's for. The Run lands where this says (the daemon keeps the answer).
+        .task(id: "guess|\(trimmed)") {
+            guard !trimmed.isEmpty else { guess = nil; guessing = false; return }
+            if guess?.prompt == trimmed { return }
+            try? await Task.sleep(for: .milliseconds(1200))
+            guard !Task.isCancelled else { return }
+            guessing = true
+            defer { guessing = false }
+            if var g = try? await store.guess(prompt: trimmed), !Task.isCancelled { g.prompt = trimmed; guess = g }
+        }
         // Ask the router who would take it, a moment after typing stops.
         .task(id: "\(runVendor)|\(cls)|\(trimmed)") {
             guard runVendor.isEmpty, !trimmed.isEmpty else { plan = nil; return }
@@ -92,8 +120,27 @@ struct ComposeView: View {
             HStack(spacing: 8) {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
-                        menu("folder", repo.isEmpty ? "Choose repo" : repo, selection: $repo) {
+                        menu(repoIcon, repoLabel, selection: $repo) {
+                            Text("Auto project").tag("")
+                            Text("No repo").tag("none")
+                            Text("New project…").tag("new")
+                            Divider()
                             ForEach(store.tasks?.repos ?? [], id: \.self) { Text($0).tag($0) }
+                        }
+                        if repo == "new" {
+                            TextField("topic/name", text: $newName)
+                                .textFieldStyle(.plain)
+                                .font(.callout)
+                                .autocorrectionDisabled()
+                                #if os(iOS)
+                                .textInputAutocapitalization(.never)
+                                #endif
+                                .frame(width: 170)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, Theme.tap)
+                                .background(Theme.inset, in: Capsule())
+                                .overlay(Capsule().stroke(!newClean.isEmpty && !newOk ? Theme.bad : Theme.rule))
+                                .accessibilityLabel("New project folder, as topic/name")
                         }
                         menu("square.grid.2x2", cls.isEmpty ? "Auto kind" : pretty(cls), selection: $cls) {
                             Text("Auto kind").tag("")
@@ -167,6 +214,33 @@ struct ComposeView: View {
         .help("Run on an uncensored (abliterated) model")
     }
 
+    /// Where it goes: the Auto pick and why, no repo, or the new project's name.
+    @ViewBuilder private var whereLine: some View {
+        let (text, tint, live): (String?, Color, Bool) = {
+            switch repo {
+            case "none": return ("No repo: it works in a scratch folder and answers here.", Theme.faint, false)
+            case "new": return (newOk ? "New private repo \(newClean), created in ~/projects and on GitHub." : "Name it topic/name, like sites/recipe-scaler.", Theme.faint, false)
+            case "": break
+            default: return (nil, Theme.faint, false)
+            }
+            if trimmed.isEmpty { return (nil, Theme.faint, false) }
+            if let g = guess, g.prompt == trimmed {
+                let why = g.why.isEmpty ? "" : " · \(g.why)"
+                let line = g.mode == "none" ? "No repo: it answers here\(why)"
+                    : g.mode == "new" ? "New project \(g.repo)\(why)"
+                    : "Goes to \(g.repo)\(why)\(g.sure ? "" : " · pick another if that's wrong")"
+                return (line, g.sure ? Theme.ok : Theme.warn, false)
+            }
+            return (guessing ? "Picking a project…" : nil, Theme.faint, true)
+        }()
+        if let text {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Lamp(color: tint, live: live)
+                Text(text).font(.callout).foregroundStyle(Theme.muted)
+            }
+        }
+    }
+
     /// Who would take it: the router's answer, or the choice that overrides it.
     @ViewBuilder private var route: some View {
         if let extra = runExtra {
@@ -210,8 +284,11 @@ struct ComposeView: View {
         busy = true
         defer { busy = false }
         do {
-            try await store.submit(repo: repo, prompt: trimmed, cls: cls, vendor: runVendor, model: runModel)
+            try await store.submit(repo: repo == "new" ? "new:" + newClean : repo, prompt: trimmed, cls: cls, vendor: runVendor, model: runModel)
             prompt = ""
+            repo = ""
+            newName = ""
+            guess = nil
             plan = nil
             problem = nil
             await store.refresh()
