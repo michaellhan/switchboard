@@ -209,6 +209,8 @@ struct TaskDetailView: View {
     @State private var away = 0
     /// Counts up each time the transcript should go to its end.
     @State private var chase = 0
+    /// Where the reply box starts on screen.
+    @State private var replyTop: CGFloat = .greatestFiniteMagnitude
     @State private var column: CGFloat = 744
     /// The width of the whole pane, side chat included.
     @State private var pane: CGFloat = 752
@@ -294,7 +296,13 @@ struct TaskDetailView: View {
                         ForEach(blocks) { b in
                             view(b, t).transition(.asymmetric(insertion: .opacity.combined(with: .offset(y: 5)), removal: .identity))
                         }
+                        // How far the end of the transcript sits below the top of the reply box, measured on
+                        // screen so it holds whatever the scroll view makes of its insets.
                         Color.clear.frame(height: 1).id("end")
+                            .onGeometryChange(for: Int.self) { g in
+                                let gap = g.frame(in: .global).maxY - replyTop
+                                return gap > 240 ? 2 : gap > 80 ? 1 : 0
+                            } action: { away = $0 }
                     } else if let problem {
                         Text(problem).foregroundStyle(Theme.bad)
                     } else {
@@ -305,19 +313,18 @@ struct TaskDetailView: View {
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { column = $0 }
                 .padding(.horizontal, gutter)
                 .padding(.top, 18)
-                .padding(.bottom, 8)
+                .padding(.bottom, 14)
                 .frame(maxWidth: .infinity)
             }
             .scrollDismissesKeyboard(.interactively)
-            .onScrollGeometryChange(for: Int.self) { g in
-                let gap = g.contentSize.height + g.contentInsets.bottom - g.contentOffset.y - g.containerSize.height
-                return gap > 240 ? 2 : gap > 80 ? 1 : 0
-            } action: { _, now in
-                away = now
-            }
             .onChange(of: chase) { old, _ in
                 // It opens at the end without a move; after that it glides there.
-                withAnimation(old == 0 || still ? nil : .easeOut(duration: 0.24)) { proxy.scrollTo("end", anchor: .bottom) }
+                if old == 0 { proxy.scrollTo("end", anchor: .bottom) }
+                // New blocks are laid out a beat after they're set; go to the end once they have their height.
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(60))
+                    withAnimation(old == 0 || still ? nil : .easeOut(duration: 0.24)) { proxy.scrollTo("end", anchor: .bottom) }
+                }
             }
             .safeAreaInset(edge: .top, spacing: 0) {
                 if let t = task { header(t) }
@@ -326,6 +333,7 @@ struct TaskDetailView: View {
                 if let t = task {
                     ReplyBox(task: t, waiting: waiting, problem: sayProblem, run: { await say($0) }, sent: { chase += 1 })
                         .overlay(alignment: .top) { jump }
+                        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY.rounded() } action: { replyTop = $0 }
                 }
             }
         }
