@@ -234,20 +234,27 @@ const clock = (at) => new Date(at * 1000).toLocaleTimeString([], { hour: 'numeri
 // Redraw only what changed, so taps, selections and scroll positions survive the refreshes.
 function setHTML(el, html) { if (el && el._h !== html) { el.innerHTML = html; el._h = html; } }
 
-// The daemon's token guards tasks and approvals; asked for once and kept on this device.
+// The daemon's token guards tasks and approvals. Asked for once, in the sidebar, and kept on this device.
 async function api(path, opts = {}) {
-  const headers = { 'content-type': 'application/json', 'x-sb-token': localStorage.sbToken || '' };
-  let r = await fetch(path, { ...opts, headers });
-  if (r.status === 401) {
-    const t = prompt('switchboard token (from ~/.switchboard/daemon.env on the mini)');
-    if (!t) throw new Error('no token');
-    localStorage.sbToken = t.trim();
-    headers['x-sb-token'] = localStorage.sbToken;
-    r = await fetch(path, { ...opts, headers });
-  }
+  const r = await fetch(path, { ...opts, headers: { 'content-type': 'application/json', 'x-sb-token': localStorage.sbToken || '' } });
+  if (r.status === 401) throw Object.assign(new Error('token'), { needToken: true });
   const body = await r.json();
   if (!r.ok) throw new Error(body.error || r.status);
   return body;
+}
+function askToken(wrong) {
+  setHTML($('tasks'), `<form class="card approval" onsubmit="saveToken(event)">
+    <div class="sum">${wrong ? 'That token didn\'t work.' : 'Paste your switchboard token'}</div>
+    <p class="dim" style="margin:0 0 8px">From <code>~/.switchboard/daemon.env</code> on the Mac that runs the daemon. It stays on this device.</p>
+    <input id="tok" type="password" autocomplete="off" aria-label="Token" style="width:100%;font:inherit;color:inherit;background:var(--inset);border:1px solid var(--rule);border-radius:8px;padding:8px 10px;margin-bottom:8px">
+    <div class="actions"><button class="ink">Save</button></div></form>`);
+}
+// Errors from a button: a missing token opens the token form, anything else is shown.
+function oops(e) { if (e.needToken) { askToken(!!localStorage.sbToken); location.hash = ''; } else alert(e.message); }
+function saveToken(e) {
+  e.preventDefault();
+  localStorage.sbToken = $('tok').value.trim();
+  loadTasks();
 }
 
 let lastState = null, lastTasks = null;
@@ -320,7 +327,7 @@ $('ask').onsubmit = async (e) => {
     preview();
     await loadTasks();
     location.hash = `#task/${t.id}`;
-  } catch (err) { alert(err.message); $('send').disabled = false; }
+  } catch (err) { oops(err); $('send').disabled = false; }
 };
 
 // ---- the sidebar ----
@@ -411,7 +418,7 @@ function drawQuota() {
 }
 async function readNow(btn) {
   btn.disabled = true;
-  try { await api('/api/refresh', { method: 'POST' }); await load(); } catch (e) { alert(e.message); } finally { btn.disabled = false; }
+  try { await api('/api/refresh', { method: 'POST' }); await load(); } catch (e) { oops(e); } finally { btn.disabled = false; }
 }
 
 // ---- one task, as a transcript ----
@@ -427,7 +434,7 @@ async function loadDetail() {
   if (!open) return;
   const id = open, el = $('p-task');
   let d;
-  try { d = await api(`/api/tasks/${id}?after=${openAfter}`); } catch (e) { setHTML(el, `<p class="bad">${esc(e.message)}</p>`); return; }
+  try { d = await api(`/api/tasks/${id}?after=${openAfter}`); } catch (e) { if (!e.needToken) setHTML(el, `<p class="bad">${esc(e.message)}</p>`); return; }
   if (id !== open) return;
   if (d.events.length) { openLog.push(...d.events); openAfter = d.events.at(-1).id; }
   const t = d.task, live = LIVE.includes(t.status), pane = $('pane');
@@ -449,12 +456,12 @@ async function loadDetail() {
   if (stick) pane.scrollTop = pane.scrollHeight;
 }
 async function decide(id, decision) {
-  try { await api(`/api/approvals/${id}/decide`, { method: 'POST', body: JSON.stringify({ decision }) }); } catch (e) { alert(e.message); }
+  try { await api(`/api/approvals/${id}/decide`, { method: 'POST', body: JSON.stringify({ decision }) }); } catch (e) { oops(e); }
   loadTasks();
 }
 async function act(id, action) {
   if (action === 'cancel' && !confirm(`Cancel task #${id}?`)) return;
-  try { await api(`/api/tasks/${id}/${action}`, { method: 'POST' }); } catch (e) { alert(e.message); }
+  try { await api(`/api/tasks/${id}/${action}`, { method: 'POST' }); } catch (e) { oops(e); }
   loadTasks();
 }
 
@@ -468,7 +475,7 @@ async function load() {
   drawQuota();
 }
 async function loadTasks() {
-  try { lastTasks = await api('/api/tasks'); } catch (e) { setHTML($('tasks'), `<p class="dim pad">${esc(e.message)}</p>`); return; }
+  try { lastTasks = await api('/api/tasks'); } catch (e) { if (e.needToken) askToken(!!localStorage.sbToken); else setHTML($('tasks'), `<p class="dim pad">${esc(e.message)}</p>`); return; }
   const repo = $('repo'), have = new Set([...repo.options].map((o) => o.value));
   for (const r of lastTasks.repos) if (!have.has(r)) repo.add(new Option(r, r));
   if (!repo.value && localStorage.sbRepo && lastTasks.repos.includes(localStorage.sbRepo)) { repo.value = localStorage.sbRepo; preview(); }
