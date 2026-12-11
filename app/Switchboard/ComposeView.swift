@@ -14,13 +14,26 @@ struct ComposeView: View {
     @State private var problem: String?
     @State private var plan: Decision?
     @FocusState private var typing: Bool
+    // The Uncensored switch stays on until it's tapped again, and remembers the model last picked.
+    @AppStorage("uncensored") private var unc = false
+    @AppStorage("uncensoredPick") private var uncPick = ""
+
+    private var uncModels: [ModelOpt] { store.state?.uncensored?.options ?? [] }
+    private var uncOn: Bool { unc && !uncModels.isEmpty }
+    private var uncChoice: ModelOpt? {
+        uncModels.first { $0.key == uncPick } ?? store.state?.uncensored?.fallback ?? uncModels.first
+    }
+    /// What the task runs on: the Uncensored pick, or the menus' choice ("" = the router decides).
+    private var runVendor: String { uncOn ? uncChoice?.vendor ?? "" : vendor }
+    private var runModel: String? { uncOn ? uncChoice?.model : (extra == nil ? nil : model) }
 
     private var extra: ExtraSource? { store.state?.extra?[vendor] }
+    private var runExtra: ExtraSource? { store.state?.extra?[runVendor] }
     private var extras: [(id: String, source: ExtraSource)] {
         (store.state?.extra ?? [:]).filter { !$0.value.models.isEmpty }.sorted { $0.key < $1.key }.map { ($0.key, $0.value) }
     }
     private var trimmed: String { prompt.trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var ready: Bool { !repo.isEmpty && !trimmed.isEmpty && (extra == nil || !model.isEmpty) }
+    private var ready: Bool { !repo.isEmpty && !trimmed.isEmpty && (runExtra == nil || !(runModel ?? "").isEmpty) }
 
     var body: some View {
         ScrollView {
@@ -50,8 +63,8 @@ struct ComposeView: View {
         #endif
         .onChange(of: vendor) { model = extra?.ordered.first ?? "" }
         // Ask the router who would take it, a moment after typing stops.
-        .task(id: "\(vendor)|\(cls)|\(trimmed)") {
-            guard vendor.isEmpty, !trimmed.isEmpty else { plan = nil; return }
+        .task(id: "\(runVendor)|\(cls)|\(trimmed)") {
+            guard runVendor.isEmpty, !trimmed.isEmpty else { plan = nil; return }
             try? await Task.sleep(for: .milliseconds(700))
             guard !Task.isCancelled else { return }
             if let d = try? await store.preview(prompt: trimmed, cls: cls) { plan = d }
@@ -86,16 +99,23 @@ struct ComposeView: View {
                             Text("Auto kind").tag("")
                             ForEach((store.state?.routes ?? [:]).keys.sorted(), id: \.self) { Text(pretty($0)).tag($0) }
                         }
-                        menu("arrow.triangle.branch", vendor.isEmpty ? "Auto by quota" : Names.vendor(vendor, store.state), selection: $vendor) {
-                            Text("Auto by quota").tag("")
-                            ForEach(["claude", "codex", "agy"], id: \.self) { Text(Names.vendors[$0] ?? $0).tag($0) }
-                            ForEach(extras, id: \.id) { Text($0.source.name).tag($0.id) }
-                        }
-                        if let extra {
-                            menu("cpu", model.isEmpty ? "Choose model" : model, selection: $model) {
-                                ForEach(extra.ordered, id: \.self) { Text($0).tag($0) }
+                        if uncOn {
+                            menu("cpu", uncChoice?.model ?? "Choose model", selection: Binding(get: { uncChoice?.key ?? "" }, set: { uncPick = $0 })) {
+                                ForEach(uncModels, id: \.key) { Text($0.vendor == "local" ? "\($0.model) (this Mac)" : $0.model).tag($0.key) }
+                            }
+                        } else {
+                            menu("arrow.triangle.branch", vendor.isEmpty ? "Auto by quota" : Names.vendor(vendor, store.state), selection: $vendor) {
+                                Text("Auto by quota").tag("")
+                                ForEach(["claude", "codex", "agy"], id: \.self) { Text(Names.vendors[$0] ?? $0).tag($0) }
+                                ForEach(extras, id: \.id) { Text($0.source.name).tag($0.id) }
+                            }
+                            if let extra {
+                                menu("cpu", model.isEmpty ? "Choose model" : model, selection: $model) {
+                                    ForEach(extra.ordered, id: \.self) { Text($0).tag($0) }
+                                }
                             }
                         }
+                        if !uncModels.isEmpty { uncSwitch }
                     }
                     .padding(.vertical, 1)
                 }
@@ -124,14 +144,37 @@ struct ComposeView: View {
         .shadow(color: .black.opacity(0.06), radius: 14, y: 5)
     }
 
+    /// One tap to run on an abliterated model instead of the router's pick.
+    private var uncSwitch: some View {
+        Button { unc.toggle() } label: {
+            HStack(spacing: 6) {
+                Circle()
+                    .strokeBorder(uncOn ? Theme.warn : Theme.faint, lineWidth: 1.5)
+                    .background(Circle().fill(uncOn ? Theme.warn : .clear))
+                    .frame(width: 8, height: 8)
+                Text("Uncensored")
+            }
+            .font(.callout.weight(.medium))
+            .foregroundStyle(uncOn ? Theme.bg : Theme.text)
+            .padding(.horizontal, 12)
+            .padding(.vertical, Theme.tap)
+            .background(uncOn ? Theme.text : Theme.inset, in: Capsule())
+            .overlay(Capsule().stroke(uncOn ? Theme.text : Theme.rule))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(uncOn ? .isSelected : [])
+        .help("Run on an uncensored (abliterated) model")
+    }
+
     /// Who would take it: the router's answer, or the choice that overrides it.
     @ViewBuilder private var route: some View {
-        if let extra {
+        if let extra = runExtra {
             VStack(alignment: .leading, spacing: 6) {
-                PatchLine(pick: Pick(vendor: vendor, model: model, billing: nil))
-                Text(extra.cap.map {
+                PatchLine(pick: Pick(vendor: runVendor, model: runModel ?? "", billing: nil))
+                Text((uncOn ? "Uncensored model. " : "") + (extra.cap.map {
                     "Paid per token: \(extra.spent.formatted(.currency(code: "USD"))) of \($0.formatted(.currency(code: "USD"))) used this month. Reviewed before it merges."
-                } ?? "Runs on your own Mac, one task at a time. Reviewed before it merges.")
+                } ?? "Runs on your own Mac, one task at a time. Reviewed before it merges."))
                     .font(.caption)
                     .foregroundStyle(Theme.muted)
             }
@@ -167,7 +210,7 @@ struct ComposeView: View {
         busy = true
         defer { busy = false }
         do {
-            try await store.submit(repo: repo, prompt: trimmed, cls: cls, vendor: vendor, model: extra == nil ? nil : model)
+            try await store.submit(repo: repo, prompt: trimmed, cls: cls, vendor: runVendor, model: runModel)
             prompt = ""
             plan = nil
             problem = nil

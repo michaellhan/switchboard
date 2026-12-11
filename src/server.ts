@@ -16,7 +16,7 @@ import { classify } from './router.ts';
 import { repoRule } from './repos.ts';
 import { modelWarnings } from './models.ts';
 import { Costs } from './costs.ts';
-import { extras, isExtra, planExtra } from './extra.ts';
+import { extras, isExtra, planExtra, uncensored } from './extra.ts';
 import type { Snapshot } from './pace.ts';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -52,7 +52,7 @@ function state() {
   const left = Math.max(0, (cfg.overflow?.monthly_cap_usd ?? 0) - spent);
   const classes = Object.keys(cfg.routes);
   const routes = Object.fromEntries(classes.map((c) => [c, route({ cls: c }, v, cfg, left)]));
-  return { now: now(), vendors: v, snapshots: store.latest(), routes, overflow: { spent, left, enabled: !!cfg.overflow?.enabled }, readers: status, models: cfg.models, modelWarnings: modelProblems(), costs: costs.table(), extra: extraState(cfg) };
+  return { now: now(), vendors: v, snapshots: store.latest(), routes, overflow: { spent, left, enabled: !!cfg.overflow?.enabled }, readers: status, models: cfg.models, modelWarnings: modelProblems(), costs: costs.table(), ...withUncensored(cfg) };
 }
 
 // --- readers -------------------------------------------------------------
@@ -118,6 +118,11 @@ function hostedSpent(cfg: any) {
 }
 
 // The extra model sources for the dashboard: which models the workers can run now, and this month's spend.
+function withUncensored(cfg: any) {
+  const extra = extraState(cfg);
+  return { extra, uncensored: uncensored(cfg, extra) };
+}
+
 function extraState(cfg: any) {
   const out: Record<string, any> = {};
   for (const [id, e] of Object.entries(extras(cfg))) {

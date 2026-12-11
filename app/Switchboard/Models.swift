@@ -47,12 +47,26 @@ struct ExtraSource: Codable {
     }
 }
 
+struct ModelOpt: Codable, Hashable {
+    let vendor: String
+    let model: String
+    var key: String { "\(vendor)/\(model)" }
+}
+
+/// The composer's Uncensored switch: abliterated models a worker offers now, and the server's default.
+struct UncensoredModels: Codable {
+    let fallback: ModelOpt?
+    let options: [ModelOpt]
+    enum CodingKeys: String, CodingKey { case fallback = "default", options }
+}
+
 struct StateResp: Codable {
     let now: Double
     let vendors: [String: VendorVerdict]
     let routes: [String: Decision]
     let modelWarnings: [String]?
     let extra: [String: ExtraSource]?
+    let uncensored: UncensoredModels?
 }
 
 /// Stands in for JSON the app only counts.

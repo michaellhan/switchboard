@@ -11,6 +11,7 @@ export interface ExtraCfg {
   key_file?: string;        // hosted: the user puts the API key in this file; it never goes in the repo
   monthly_cap_usd?: number; // hosted: no new task starts once this month's spend reaches it
   max_running?: number;     // local: tasks at once (one model fits in memory)
+  uncensored?: boolean;      // abliterated/uncensored models: offered by the composer's Uncensored switch
   top?: string[];           // listed first in the dashboard's model picker
   match?: string;           // only offer model ids matching this pattern (for sources that list hundreds)
   install?: LocalModel[];   // local: models bin/local-models.sh downloads and prepares on this Mac
@@ -23,6 +24,21 @@ export type Price = { in: number; out: number }; // USD per token
 
 export function extras(cfg: any): Record<string, ExtraCfg> {
   return Object.fromEntries(Object.entries<any>(cfg?.extra ?? {}).filter(([k, v]) => /^[a-z]\w*$/.test(k) && v?.base_url));
+}
+export type ModelOpt = { vendor: string; model: string };
+/** The composer's Uncensored switch: every model of an uncensored source that a worker offers now (featured
+ *  ones first), and the default, the first of cfg.extra.uncensored_default that is available. */
+export function uncensored(cfg: any, state: Record<string, { models: string[]; top: string[] }>): { default: ModelOpt | null; options: ModelOpt[] } {
+  const options: ModelOpt[] = [];
+  for (const [id, e] of Object.entries(extras(cfg))) {
+    const s = state[id];
+    if (!e.uncensored || !s) continue;
+    const top = s.top.filter((m) => s.models.includes(m));
+    for (const model of [...top, ...s.models.filter((m) => !top.includes(m)).sort()]) options.push({ vendor: id, model });
+  }
+  const pref: string[] = cfg?.extra?.uncensored_default ?? [];
+  const def = pref.map((p) => options.find((o) => `${o.vendor}/${o.model}` === p)).find(Boolean) ?? options[0] ?? null;
+  return { default: def, options };
 }
 export const isExtra = (cfg: any, vendor: unknown): vendor is string => typeof vendor === 'string' && Object.hasOwn(extras(cfg), vendor);
 export const keyEnv = (id: string) => `SB_EXTRA_${id.toUpperCase()}_KEY`;

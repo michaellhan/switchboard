@@ -95,6 +95,10 @@
   .ink { background: var(--text); color: var(--bg); border: 1px solid var(--text); font-weight: 600; }
   .quiet { background: var(--inset); color: var(--text); border: 1px solid var(--rule); font-weight: 500; text-decoration: none; display: inline-block; }
   .quiet.bad { color: var(--bad); }
+  .toggle { display: inline-flex; align-items: center; gap: 6px; background: var(--inset); color: var(--text); border: 1px solid var(--rule); font-weight: 500; }
+  .toggle i { width: 8px; height: 8px; border-radius: 50%; border: 1.5px solid var(--faint); }
+  .toggle[aria-pressed="true"] { background: var(--text); color: var(--bg); border-color: var(--text); }
+  .toggle[aria-pressed="true"] i { background: var(--warn); border-color: var(--warn); }
   .send { margin-left: auto; width: 36px; height: 36px; padding: 0; border: 0; border-radius: 50%; background: var(--text); color: var(--bg); display: grid; place-items: center; }
   .send svg { width: 16px; height: 16px; }
   #result { margin: 16px 4px 0; }
@@ -186,6 +190,8 @@
           <select id="cls" aria-label="Kind of task"><option value="">Auto kind</option></select>
           <select id="pin" aria-label="Who runs it"><option value="">Auto by quota</option><option value="claude">Claude</option><option value="codex">Codex</option><option value="agy">Antigravity</option></select>
           <select id="mdl" hidden aria-label="Model"></select>
+          <button type="button" class="toggle" id="unc" aria-pressed="false" hidden title="Run on an uncensored (abliterated) model"><i></i>Uncensored</button>
+          <select id="uncm" hidden aria-label="Uncensored model"></select>
           <button type="submit" class="send" id="send" aria-label="Run task" disabled>
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
           </button>
@@ -286,15 +292,46 @@ function fillModels() {
   if (all.includes(keep)) sel.value = keep;
 }
 
+// The Uncensored switch: one tap runs the task on an abliterated model (OpenUncensored or local), with the
+// server's default or the last one picked here. The switch stays on until it's tapped again.
+function fillUncensored(s) {
+  const u = s.uncensored || { options: [] }, btn = $('unc'), sel = $('uncm');
+  btn.hidden = !u.options.length;
+  if (!u.options.length) { setUnc(false, true); return; }
+  const key = u.options.map((o) => o.vendor + '/' + o.model).join('\n');
+  if (sel.dataset.k !== key) {
+    sel.dataset.k = key;
+    const keep = sel.value || localStorage.sbUncPick;
+    sel.replaceChildren(...u.options.map((o) => new Option(`${o.model}${o.vendor === 'local' ? ' (this Mac)' : ''}`, o.vendor + '/' + o.model)));
+    const ids = u.options.map((o) => o.vendor + '/' + o.model);
+    sel.value = ids.includes(keep) ? keep : u.default ? u.default.vendor + '/' + u.default.model : ids[0];
+  }
+  setUnc(localStorage.sbUnc === '1', true);
+}
+function setUnc(on, quiet) {
+  $('unc').setAttribute('aria-pressed', on);
+  $('uncm').hidden = !on;
+  for (const id of ['pin', 'mdl']) $(id).style.display = on ? 'none' : '';
+  if (!quiet) { localStorage.sbUnc = on ? '1' : ''; preview(); }
+}
+const uncOn = () => $('unc').getAttribute('aria-pressed') === 'true' && !$('unc').hidden;
+// What the task will run on: [vendor, model], or the dropdowns' choice.
+function chosen() {
+  if (uncOn()) { const [v, ...m] = $('uncm').value.split('/'); return [v, m.join('/')]; }
+  return [$('pin').value, $('mdl').hidden ? undefined : $('mdl').value];
+}
+$('unc').onclick = () => setUnc(!uncOn());
+$('uncm').addEventListener('change', () => { localStorage.sbUncPick = $('uncm').value; preview(); });
+
 // Under the box: who would take it. Asked of the router a moment after typing stops.
 let previewTimer;
 function preview() {
   clearTimeout(previewTimer);
-  const task = $('task').value.trim(), cls = $('cls').value, pin = $('pin').value;
+  const task = $('task').value.trim(), cls = $('cls').value, [pin, mdl] = chosen();
   $('send').disabled = !task || !$('repo').value;
   const e = ((lastState || {}).extra || {})[pin];
   if (e) {
-    $('result').innerHTML = `<div class="patch">${jack({ vendor: pin, model: $('mdl').value })}</div><p class="dim">${
+    $('result').innerHTML = `<div class="patch">${jack({ vendor: pin, model: mdl })}</div><p class="dim">${uncOn() ? 'Uncensored model. ' : ''}${
       e.cap != null ? `Paid per token: $${e.spent.toFixed(2)} of $${e.cap} used this month.` : 'Runs on your own Mac, one task at a time.'} Reviewed before it merges.</p>`;
     return;
   }
@@ -303,7 +340,7 @@ function preview() {
   previewTimer = setTimeout(async () => {
     try {
       const d = await (await fetch(`/api/route?task=${encodeURIComponent(task)}&class=${encodeURIComponent(cls)}`)).json();
-      if ($('task').value.trim() !== task || $('pin').value) return;
+      if ($('task').value.trim() !== task || chosen()[0]) return;
       $('result').innerHTML = `<div class="patch">${patch(d.pick, d.reviewer)}</div><p class="dim">Kind: ${pretty(d.taskClass)}</p>`
         + d.reasons.map((r) => `<p class="dim">${esc(r)}</p>`).join('');
     } catch {}
@@ -320,8 +357,7 @@ $('ask').onsubmit = async (e) => {
   $('send').disabled = true;
   try {
     const t = await api('/api/tasks', { method: 'POST', body: JSON.stringify({
-      repo, prompt: text, class: $('cls').value || undefined, vendor: $('pin').value || undefined,
-      model: $('mdl').hidden ? undefined : $('mdl').value }) });
+      repo, prompt: text, class: $('cls').value || undefined, vendor: chosen()[0] || undefined, model: chosen()[1] }) });
     localStorage.sbRepo = repo;
     $('task').value = '';
     preview();
@@ -469,6 +505,7 @@ async function act(id, action) {
 async function load() {
   lastState = await (await fetch('/api/state')).json();
   fillExtras(lastState);
+  fillUncensored(lastState);
   const cls = $('cls');
   if (cls.options.length === 1) for (const c of Object.keys(lastState.routes)) cls.add(new Option(c.replace(/_/g, ' '), c));
   drawStrip();

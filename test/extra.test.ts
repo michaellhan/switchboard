@@ -94,3 +94,22 @@ test('the shipped config names the extra sources and keeps no key in the repo', 
   assert.deepEqual(allowed(ex.openrouter, ex.openrouter.top!), ex.openrouter.top);
   assert.equal(ex.openrouter.monthly_cap_usd, ex.ou.monthly_cap_usd);
 });
+
+test('uncensored: featured models first, default is the first preferred one a worker offers', async () => {
+  const { uncensored } = await import('../src/extra.ts');
+  const cfg = { extra: {
+    uncensored_default: ['ou/missing', 'local/sb-a'],
+    ou: { base_url: 'x', uncensored: true },
+    openrouter: { base_url: 'y' },
+    local: { base_url: 'z', uncensored: true },
+  } };
+  const state = {
+    ou: { models: ['b', 'a', 'star'], top: ['star', 'gone'] },
+    openrouter: { models: ['plain'], top: [] },
+    local: { models: ['sb-a'], top: [] },
+  };
+  const u = uncensored(cfg, state);
+  assert.deepEqual(u.options.map((o) => `${o.vendor}/${o.model}`), ['ou/star', 'ou/a', 'ou/b', 'local/sb-a']);
+  assert.deepEqual(u.default, { vendor: 'local', model: 'sb-a' });
+  assert.equal(uncensored(cfg, {}).default, null);
+});
