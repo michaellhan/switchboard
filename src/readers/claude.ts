@@ -6,16 +6,17 @@ const DUR: Record<string, number> = { five_hour: 300, seven_day: 10080 };
 
 export function parseStatusline(body: any, now: number, host = 'unknown'): Snapshot[] {
   const rl = body?.rate_limits ?? body;
+  const src = typeof body?.source === 'string' ? body.source.slice(0, 32) : 'statusline';
   const out: Snapshot[] = [];
   if (!rl || typeof rl !== 'object') return out;
   for (const [window, w] of Object.entries(rl) as [string, any][]) {
-    if (!w || typeof w.used_percentage !== 'number') continue;
+    if (!w || typeof w.used_percentage !== 'number' || !/^[a-z0-9_]{1,32}$/.test(window)) continue;
     let resets = w.resets_at;
     if (typeof resets === 'string') resets = Math.floor(Date.parse(resets) / 1000);
     out.push({
       vendor: 'claude', window, usedPct: w.used_percentage,
       resetsAt: Number.isFinite(resets) ? Math.floor(resets) : null,
-      durationMins: DUR[window] ?? null, observedAt: now, source: `statusline:${host}`,
+      durationMins: DUR[window] ?? null, observedAt: now, source: `${src}:${host}`,
     });
   }
   return out;

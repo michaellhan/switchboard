@@ -1,0 +1,40 @@
+#!/usr/bin/python3 -I
+"""Forward budget-auto's latest weekly Claude reading (~/.claude/budget-auto/cache.json) to the daemon.
+
+The Claude desktop app doesn't run statusLine commands, so desktop-heavy weeks would leave the daemon blind.
+budget-auto already refreshes this cache every 10 minutes; this just passes its number on. switchboard itself
+never reads Claude credentials. Run by launchd local.switchboard-push every 5 minutes.
+"""
+import json, os, socket, time, urllib.request
+
+HOME = os.path.expanduser("~")
+CACHE = os.path.join(HOME, ".claude", "budget-auto", "cache.json")
+CFG = os.path.join(HOME, ".switchboard", "client.json")
+STALE = 3 * 3600
+
+
+def main():
+    try:
+        c = json.load(open(CACHE))
+        cfg = json.load(open(CFG))
+    except Exception as e:
+        print(f"sb-push: {e}")
+        return
+    if time.time() - c.get("at", 0) > STALE or "used" not in c:
+        return
+    body = {"source": "budget-auto", "rate_limits": {"seven_day": {"used_percentage": c["used"] * 100, "resets_at": c.get("resets_at")}}}
+    req = urllib.request.Request(
+        cfg.get("url", "http://127.0.0.1:7788").rstrip("/") + "/api/quota/claude",
+        data=json.dumps(body).encode(),
+        headers={"content-type": "application/json", "x-sb-host": cfg.get("host") or socket.gethostname(),
+                 "x-sb-token": cfg.get("token", "")},
+        method="POST",
+    )
+    try:
+        urllib.request.urlopen(req, timeout=5).read()
+    except Exception as e:
+        print(f"sb-push: {e}")
+
+
+if __name__ == "__main__":
+    main()
