@@ -47,7 +47,11 @@ def codex():
 def gemini(p):
     if not os.path.isdir(os.path.dirname(p)):
         return f"{p}: skipped"
-    d = json.load(open(p)) if os.path.exists(p) else {}
+    raw = open(p).read().strip() if os.path.exists(p) else ""
+    try:
+        d = json.loads(raw) if raw else {}
+    except ValueError:
+        return f"{p.replace(HOME, '~')}: not valid JSON, left alone"
     servers = d.setdefault("mcpServers", {})
     before = json.dumps(d, sort_keys=True)
     if UNINSTALL:
