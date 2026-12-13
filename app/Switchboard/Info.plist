@@ -40,6 +40,8 @@
 		<key>NSAllowsArbitraryLoads</key>
 		<true/>
 	</dict>
+	<key>NSCameraUsageDescription</key>
+	<string>Switchboard uses the camera when you take a photo to send with a task.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Switchboard talks to the Mac that runs your switchboard daemon.</string>
 	<key>UILaunchScreen</key>

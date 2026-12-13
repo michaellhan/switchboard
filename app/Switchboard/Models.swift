@@ -119,7 +119,97 @@ struct Worker: Codable, Identifiable {
     var id: String { host }
 }
 
-struct TaskItem: Codable, Identifiable, Hashable {
+/// A file sent along with a prompt or a message: uploaded first, then named by its id.
+struct Attachment: Decodable, Identifiable, Hashable {
+    let id: Int
+    let name: String
+    let mime: String
+    let size: Int
+
+    enum CodingKeys: String, CodingKey { case id, name, mime, size }
+
+    init(id: Int, name: String, mime: String, size: Int) {
+        self.id = id
+        self.name = name
+        self.mime = mime
+        self.size = size
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(Int.self, forKey: .id)
+        name = (try? c.decodeIfPresent(String.self, forKey: .name)) ?? "file"
+        mime = (try? c.decodeIfPresent(String.self, forKey: .mime)) ?? "application/octet-stream"
+        size = Int((try? c.decodeIfPresent(Double.self, forKey: .size)) ?? 0)
+    }
+
+    var isImage: Bool { mime.hasPrefix("image/") && mime != "image/svg+xml" }
+    /// "340 KB", "1.2 MB"
+    var sizeText: String { ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file) }
+}
+
+/// What a task's runs added up to.
+struct Usage: Decodable, Hashable {
+    let secs: Double
+    let tokensIn: Double
+    let tokensOut: Double
+    let usd: Double
+
+    enum CodingKeys: String, CodingKey { case secs, tokensIn, tokensOut, usd }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        func n(_ k: CodingKeys) -> Double { (try? c.decodeIfPresent(Double.self, forKey: k)) ?? 0 }
+        secs = n(.secs)
+        tokensIn = n(.tokensIn)
+        tokensOut = n(.tokensOut)
+        usd = n(.usd)
+    }
+
+    /// "12m · 48k tokens · $0.12", leaving out what is zero.
+    var bits: [String] {
+        var out: [String] = []
+        if secs >= 1 { out.append(When.short(secs)) }
+        let tokens = tokensIn + tokensOut
+        if tokens >= 1 { out.append(Usage.count(tokens) + " tokens") }
+        if usd > 0 { out.append(usd < 0.01 ? "<$0.01" : "$" + String(format: "%.2f", usd)) }
+        return out
+    }
+
+    /// 950, 48k, 1.2M
+    static func count(_ n: Double) -> String {
+        if n < 1000 { return String(Int(n)) }
+        if n < 10_000 { return String(format: "%.1fk", n / 1000).replacingOccurrences(of: ".0k", with: "k") }
+        if n < 1_000_000 { return "\(Int((n / 1000).rounded()))k" }
+        return String(format: "%.1fM", n / 1_000_000).replacingOccurrences(of: ".0M", with: "M")
+    }
+}
+
+/// The size of the change a task made.
+struct DiffStat: Decodable, Hashable {
+    let files: Int
+    let adds: Int
+    let dels: Int
+
+    enum CodingKeys: String, CodingKey { case files, adds, dels }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        func n(_ k: CodingKeys) -> Int { Int((try? c.decodeIfPresent(Double.self, forKey: k)) ?? 0) }
+        files = n(.files)
+        adds = n(.adds)
+        dels = n(.dels)
+    }
+}
+
+/// A switch the daemon sends as true/false; 1/0 is read the same way.
+private func flag<K: CodingKey>(_ c: KeyedDecodingContainer<K>, _ key: K) -> Bool {
+    if let b = try? c.decodeIfPresent(Bool.self, forKey: key) { return b }
+    if let n = try? c.decodeIfPresent(Double.self, forKey: key) { return n != 0 }
+    return false
+}
+
+struct TaskItem: Decodable, Identifiable, Hashable {
     let id: Int
     let createdAt: Double
     let updatedAt: Double
@@ -139,10 +229,48 @@ struct TaskItem: Codable, Identifiable, Hashable {
     private let sentMode: String?
     private let sentTools: [String]?
     let sideSession: String?
+    /// The name the user gave it, if any: see `title`.
+    let named: String?
+    let pinned: Bool
+    let archived: Bool
+    /// The files sent with the first prompt.
+    let attachments: [Attachment]
+    let usage: Usage?
+    let diffStat: DiffStat?
 
     enum CodingKeys: String, CodingKey {
         case id, createdAt, updatedAt, repo, prompt, taskClass, vendorPin, modelPin, status, host, vendor, model, branch, result, url
         case sentMode = "mode", sentTools = "tools", sideSession
+        case named = "title", pinned, archived, attachments, usage, diffStat
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(Int.self, forKey: .id)
+        createdAt = try c.decode(Double.self, forKey: .createdAt)
+        updatedAt = try c.decode(Double.self, forKey: .updatedAt)
+        repo = try c.decode(String.self, forKey: .repo)
+        prompt = try c.decode(String.self, forKey: .prompt)
+        taskClass = try c.decode(String.self, forKey: .taskClass)
+        vendorPin = try c.decodeIfPresent(String.self, forKey: .vendorPin)
+        modelPin = try c.decodeIfPresent(String.self, forKey: .modelPin)
+        status = try c.decode(String.self, forKey: .status)
+        host = try c.decodeIfPresent(String.self, forKey: .host)
+        vendor = try c.decodeIfPresent(String.self, forKey: .vendor)
+        model = try c.decodeIfPresent(String.self, forKey: .model)
+        branch = try c.decodeIfPresent(String.self, forKey: .branch)
+        result = try c.decodeIfPresent(String.self, forKey: .result)
+        url = try c.decodeIfPresent(String.self, forKey: .url)
+        sentMode = try c.decodeIfPresent(String.self, forKey: .sentMode)
+        sentTools = try c.decodeIfPresent([String].self, forKey: .sentTools)
+        sideSession = try c.decodeIfPresent(String.self, forKey: .sideSession)
+        // Newer daemons add these. One of them in a shape the app doesn't know must not hide the task.
+        named = (try? c.decodeIfPresent(String.self, forKey: .named)) ?? nil
+        pinned = flag(c, .pinned)
+        archived = flag(c, .archived)
+        attachments = (try? c.decodeIfPresent([Attachment].self, forKey: .attachments)) ?? []
+        usage = (try? c.decodeIfPresent(Usage.self, forKey: .usage)) ?? nil
+        diffStat = (try? c.decodeIfPresent(DiffStat.self, forKey: .diffStat)) ?? nil
     }
 
     /// How much it may do without asking: ask | auto | bypass | plan.
@@ -151,8 +279,14 @@ struct TaskItem: Codable, Identifiable, Hashable {
     var tools: [String] { sentTools ?? [] }
     /// A plan-only task that has answered: its result is a plan waiting for a go-ahead.
     var planned: Bool { mode == "plan" && status == "answered" }
-    var title: String { prompt.split(separator: "\n").first.map(String.init) ?? prompt }
-    var isLive: Bool { ["queued", "running", "testing", "reviewing", "merging", "deploying"].contains(status) }
+    /// The user's name for it, or the first line of what was asked.
+    var title: String {
+        if let n = named?.trimmingCharacters(in: .whitespacesAndNewlines), !n.isEmpty { return n }
+        return prompt.split(separator: "\n").first.map(String.init) ?? prompt
+    }
+    /// The statuses of a task that is waiting for a worker or being worked on.
+    static let live: Set<String> = ["queued", "running", "testing", "reviewing", "merging", "deploying"]
+    var isLive: Bool { Self.live.contains(status) }
     var canRetry: Bool { ["held", "failed", "cancelled", "no_changes"].contains(status) }
 }
 
@@ -164,7 +298,7 @@ struct Approval: Codable, Identifiable, Hashable {
     let detail: String?
 }
 
-struct TasksResp: Codable {
+struct TasksResp: Decodable {
     let tasks: [TaskItem]
     let workers: [Worker]
     let approvals: [Approval]
@@ -172,6 +306,10 @@ struct TasksResp: Codable {
     /// Connectors a Claude worker has signed in (Gmail, Google Calendar, Google Drive…).
     let connectors: [String]
     let now: Double
+    /// There are older tasks than these: ask again with `before`.
+    let more: Bool
+
+    enum CodingKeys: String, CodingKey { case tasks, workers, approvals, repos, connectors, now, more }
 }
 
 extension TasksResp {
@@ -183,18 +321,32 @@ extension TasksResp {
         repos = try c.decode([String].self, forKey: .repos)
         connectors = try c.decodeIfPresent([String].self, forKey: .connectors) ?? []
         now = try c.decode(Double.self, forKey: .now)
+        more = (try? c.decodeIfPresent(Bool.self, forKey: .more)) ?? false
     }
 }
 
-struct TaskEvent: Codable, Identifiable {
+struct TaskEvent: Decodable, Identifiable {
     let id: Int
     let at: Double
     let kind: String
     let text: String
+    /// Files sent with a message (on `user` events).
+    let attachments: [Attachment]
+
+    enum CodingKeys: String, CodingKey { case id, at, kind, text, attachments }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(Int.self, forKey: .id)
+        at = try c.decode(Double.self, forKey: .at)
+        kind = try c.decode(String.self, forKey: .kind)
+        text = try c.decode(String.self, forKey: .text)
+        attachments = (try? c.decodeIfPresent([Attachment].self, forKey: .attachments)) ?? []
+    }
 }
 
 /// A message the user sent to a task's session: queued for the end of its turn, sent now, or a side question.
-struct SessionMessage: Codable, Identifiable, Hashable {
+struct SessionMessage: Decodable, Identifiable, Hashable {
     let id: Int
     let taskId: Int
     let at: Double
@@ -203,12 +355,108 @@ struct SessionMessage: Codable, Identifiable, Hashable {
     let state: String     // pending | sent | done | dropped
     let answer: String?
     let answeredAt: Double?
+    let attachments: [Attachment]
+
+    enum CodingKeys: String, CodingKey { case id, taskId, at, kind, text, state, answer, answeredAt, attachments }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(Int.self, forKey: .id)
+        taskId = try c.decode(Int.self, forKey: .taskId)
+        at = try c.decode(Double.self, forKey: .at)
+        kind = try c.decode(String.self, forKey: .kind)
+        text = try c.decode(String.self, forKey: .text)
+        state = try c.decode(String.self, forKey: .state)
+        answer = try c.decodeIfPresent(String.self, forKey: .answer)
+        answeredAt = try c.decodeIfPresent(Double.self, forKey: .answeredAt)
+        attachments = (try? c.decodeIfPresent([Attachment].self, forKey: .attachments)) ?? []
+    }
 }
 
-struct TaskDetail: Codable {
+/// One line of the agent's own checklist.
+struct Todo: Decodable, Hashable {
+    let text: String
+    let status: String    // pending | in_progress | completed
+
+    enum CodingKeys: String, CodingKey { case text, status }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        text = (try? c.decodeIfPresent(String.self, forKey: .text)) ?? ""
+        status = (try? c.decodeIfPresent(String.self, forKey: .status)) ?? "pending"
+    }
+
+    var done: Bool { status == "completed" }
+    var doing: Bool { status == "in_progress" }
+}
+
+struct TaskDetail: Decodable {
     let task: TaskItem
     let events: [TaskEvent]
     let messages: [SessionMessage]
+    /// The agent's current checklist; empty when it keeps none.
+    let todos: [Todo]
+
+    enum CodingKeys: String, CodingKey { case task, events, messages, todos }
+}
+
+/// A task's change: its files, and the unified diff as git writes it.
+struct DiffResp: Decodable {
+    struct File: Decodable, Hashable {
+        let path: String
+        let adds: Int
+        let dels: Int
+        let status: String    // modified | added | deleted | renamed
+
+        enum CodingKeys: String, CodingKey { case path, adds, dels, status }
+
+        init(path: String, adds: Int, dels: Int, status: String) {
+            self.path = path
+            self.adds = adds
+            self.dels = dels
+            self.status = status
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            path = (try? c.decodeIfPresent(String.self, forKey: .path)) ?? ""
+            adds = Int((try? c.decodeIfPresent(Double.self, forKey: .adds)) ?? 0)
+            dels = Int((try? c.decodeIfPresent(Double.self, forKey: .dels)) ?? 0)
+            status = (try? c.decodeIfPresent(String.self, forKey: .status)) ?? "modified"
+        }
+    }
+
+    let stat: DiffStat?
+    let files: [File]
+    let text: String
+    let truncated: Bool
+    let at: Double
+
+    enum CodingKeys: String, CodingKey { case stat, files, text, truncated, at }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        stat = (try? c.decodeIfPresent(DiffStat.self, forKey: .stat)) ?? nil
+        files = (try? c.decodeIfPresent([File].self, forKey: .files)) ?? []
+        text = (try? c.decodeIfPresent(String.self, forKey: .text)) ?? ""
+        truncated = (try? c.decodeIfPresent(Bool.self, forKey: .truncated)) ?? false
+        at = (try? c.decodeIfPresent(Double.self, forKey: .at)) ?? 0
+    }
+}
+
+/// A prompt kept to use again, under a short name.
+struct SavedPrompt: Decodable, Identifiable, Hashable {
+    let id: Int
+    let name: String
+    let text: String
+}
+
+struct PromptsResp: Decodable {
+    let prompts: [SavedPrompt]
+}
+
+struct FilesResp: Decodable {
+    let files: [String]
 }
 
 extension TaskDetail {
@@ -217,6 +465,7 @@ extension TaskDetail {
         task = try c.decode(TaskItem.self, forKey: .task)
         events = try c.decode([TaskEvent].self, forKey: .events)
         messages = try c.decodeIfPresent([SessionMessage].self, forKey: .messages) ?? []
+        todos = (try? c.decodeIfPresent([Todo].self, forKey: .todos)) ?? []
     }
 }
 
@@ -282,6 +531,14 @@ enum When {
         if s < 60 { return "\(s)s" }
         if s < 3600 { return "\(s / 60)m \(String(format: "%02d", s % 60))s" }
         return "\(s / 3600)h \(s % 3600 / 60)m"
+    }
+
+    /// A total at a glance: "42s", "12m", "2h 5m"
+    static func short(_ seconds: Double) -> String {
+        let s = max(0, Int(seconds.rounded()))
+        if s < 60 { return "\(s)s" }
+        if s < 3600 { return "\(s / 60)m" }
+        return s % 3600 < 60 ? "\(s / 3600)h" : "\(s / 3600)h \(s % 3600 / 60)m"
     }
 
     /// "3:07 PM"

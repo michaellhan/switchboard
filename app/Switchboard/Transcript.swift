@@ -136,8 +136,8 @@ struct Work: Equatable {
 /// One piece of the conversation, top to bottom.
 struct Block: Identifiable, Equatable {
     enum Kind: Equatable {
-        /// What the user said; a long one is cut short until it is opened.
-        case you(String, long: Bool)
+        /// What the user said, and the files sent with it; a long one is cut short until it is opened.
+        case you(String, long: Bool, files: [Attachment])
         case work(Work)
         /// The agent's prose. `who` puts its name above: the first thing it says after the user spoke.
         case said(String, who: Bool)
@@ -165,7 +165,7 @@ enum Transcript {
     private static let notes: Set<String> = ["info", "route", "status"]
 
     static func blocks(_ t: TaskItem, events: [TaskEvent], approvals: [Approval], name: (String) -> String) -> [Block] {
-        var out = [bubble("p", t.prompt)]
+        var out = [bubble("p", t.prompt, t.attachments)]
         var group: [TaskEvent] = [], groupDid = false
         var afterProse = false, said = ""
         func flush() {
@@ -175,6 +175,8 @@ enum Transcript {
             group = []
         }
         for e in events {
+            // The agent's checklist has its own card above the reply box.
+            if e.kind == "todo" { continue }
             let did = steps.contains(e.kind)
             if did || notes.contains(e.kind) {
                 if groupDid != did { flush() }
@@ -188,7 +190,7 @@ enum Transcript {
             flush()
             switch e.kind {
             case "user":
-                out.append(bubble("e\(e.id)", e.text))
+                out.append(bubble("e\(e.id)", e.text, e.attachments))
                 afterProse = false
             case "error", "limit":
                 out.append(Block(id: "e\(e.id)", kind: .problem(e.text)))
@@ -215,8 +217,8 @@ enum Transcript {
         return out
     }
 
-    private static func bubble(_ id: String, _ text: String) -> Block {
-        Block(id: id, kind: .you(text, long: text.count > 900 || text.split(omittingEmptySubsequences: false) { $0.isNewline }.count > 9))
+    private static func bubble(_ id: String, _ text: String, _ files: [Attachment]) -> Block {
+        Block(id: id, kind: .you(text, long: text.count > 900 || text.split(omittingEmptySubsequences: false) { $0.isNewline }.count > 9, files: files))
     }
 }
 

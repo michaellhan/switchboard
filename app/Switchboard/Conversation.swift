@@ -7,31 +7,41 @@ import SwiftUI
 struct Bubble: View {
     let text: String
     let width: CGFloat
+    /// The files sent with it, shown above the text.
+    var files: [Attachment] = []
     /// nil when it is short enough to show whole; otherwise whether it is cut short for now.
     var shut: Bool? = nil
     var toggle: () -> Void = {}
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 4) {
-            Text(text)
-                .font(Theme.prose)
-                .lineSpacing(3)
-                .textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, 13)
-                .padding(.vertical, 8)
-                .frame(maxHeight: shut == true ? 190 : nil, alignment: .top)
-                .background(Theme.text.opacity(0.07))
-                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .mask {
-                    VStack(spacing: 0) {
-                        Rectangle()
-                        if shut == true {
-                            LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: 48)
+            if !files.isEmpty {
+                AttachmentStrip(files: files)
+                    .frame(maxWidth: width, alignment: .trailing)
+                    .padding(.bottom, text.isEmpty ? 0 : 2)
+            }
+            if !text.isEmpty {
+                Text(text)
+                    .font(Theme.prose)
+                    .lineSpacing(3)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 13)
+                    .padding(.vertical, 8)
+                    .frame(maxHeight: shut == true ? 190 : nil, alignment: .top)
+                    .background(Theme.text.opacity(0.07))
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .mask {
+                        VStack(spacing: 0) {
+                            Rectangle()
+                            if shut == true {
+                                LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: 48)
+                            }
                         }
                     }
-                }
-                .frame(maxWidth: width, alignment: .trailing)
+                    .contextMenu { CopyButton(text: text) }
+                    .frame(maxWidth: width, alignment: .trailing)
+            }
             if let shut {
                 Button(action: toggle) {
                     Text(shut ? "Show more" : "Show less")
@@ -45,6 +55,15 @@ struct Bubble: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
+    }
+}
+
+/// "Copy" in a message's context menu.
+struct CopyButton: View {
+    let text: String
+
+    var body: some View {
+        Button { Clipboard.copy(text) } label: { Label("Copy", systemImage: "doc.on.doc") }
     }
 }
 
@@ -262,27 +281,41 @@ struct ReplyBox: View {
     let task: TaskItem
     /// Messages that haven't reached the agent yet.
     let waiting: [SessionMessage]
+    /// The agent's checklist, shown above the box while it works.
+    var todos: [Todo] = []
     let problem: String?
     /// Run a session call, show its error under the box and reload the task.
     let run: (() async throws -> Void) async -> Bool
     let sent: () -> Void
     // RootView makes the task screen once per task (.id(id)) and a refresh only hands this new values, so the
-    // text being typed stays through a refresh and starts empty on another task.
+    // text being typed stays through a refresh. What isn't sent is kept per task (Drafts) and put back.
     @State private var draft = ""
     @State private var sending = false
     /// A mode just picked in the chip, shown until the daemon has it.
     @State private var modePick: String?
+    /// The files picked for this message.
+    @StateObject private var uploads = Uploads()
+    @StateObject private var suggest = Suggester()
+    /// A drag with files is over the box.
+    @State private var dropping = false
     @FocusState private var typing: Bool
 
     private var live: Bool { task.isLive }
     private var trimmed: String { draft.trimmingCharacters(in: .whitespacesAndNewlines) }
     /// While it works and the box is empty, the button stops the task; a message later picks the session back up.
-    private var stops: Bool { live && trimmed.isEmpty }
+    private var stops: Bool { live && trimmed.isEmpty && uploads.isEmpty }
+    /// There is text or a file to send, and every file is up.
+    private var canSend: Bool { (!trimmed.isEmpty || !uploads.ids.isEmpty) && uploads.settled }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
+            if live, !todos.isEmpty {
+                TodoCard(todos: todos, tint: task.vendor.map(Tint.vendor) ?? Theme.warn).padding(.bottom, 8)
+            }
             if !waiting.isEmpty { queue }
             VStack(alignment: .leading, spacing: 8) {
+                AttachmentTray(uploads: uploads)
+                SuggestionList(suggest: suggest) { suggest.take($0, into: &draft) }
                 TextField(live ? "Message it while it works…" : task.planned ? "Ask for changes to the plan…" : "Follow up…",
                           text: $draft, axis: .vertical)
                     .lineLimit(1...6)
@@ -292,25 +325,30 @@ struct ReplyBox: View {
                     .padding(.horizontal, 4)
                     .padding(.top, 2)
                     .accessibilityLabel("Message this session")
+                    .suggestionKeys(suggest, text: $draft)
                     #if os(macOS)
                     .onSubmit {
                         typing = true
-                        Task { await send(now: false) }
+                        // Return takes the highlighted suggestion before it sends anything.
+                        if let item = suggest.picked { suggest.take(item, into: &draft) } else { Task { await send(now: false) } }
                     }
                     #endif
-                HStack(spacing: 6) {
+                HStack(spacing: 2) {
+                    AttachButton(uploads: uploads)
+                    PromptsChip(text: $draft)
                     modeChip
                     Spacer(minLength: 8)
                     Button { Task { if stops { await stop() } else { await send(now: false) } } } label: {
-                        SendFace(ready: stops || !trimmed.isEmpty, busy: sending, stop: stops)
+                        SendFace(ready: stops || canSend, busy: sending, stop: stops)
                     }
                     .buttonStyle(.plain)
-                    .disabled(sending || (trimmed.isEmpty && !stops))
+                    .disabled(sending || (!canSend && !stops))
                     .accessibilityLabel(stops ? "Stop the task" : "Send message")
                 }
             }
             .padding(12)
-            .composerBox(focused: typing)
+            .composerBox(focused: typing || dropping)
+            .takesAttachments(uploads, store: store, focused: typing, targeted: $dropping)
             if let (text, tint) = footnote {
                 Text(text)
                     .font(.system(size: 12))
@@ -326,6 +364,8 @@ struct ReplyBox: View {
         .padding(.top, 22)
         .padding(.bottom, 12)
         .frame(maxWidth: .infinity)
+        .draft($draft, key: Drafts.task(task.id))
+        .onChange(of: draft) { suggest.update(draft, repo: task.repo.isEmpty ? nil : task.repo, store: store) }
         // The transcript fades out behind the top of the box instead of ending at a hard edge.
         .background {
             VStack(spacing: 0) {
@@ -347,6 +387,8 @@ struct ReplyBox: View {
     /// there is nothing to say, so the box doesn't move when the task finishes.
     private var footnote: (String, Color)? {
         if let problem { return (problem, Theme.bad) }
+        if uploads.failed { return (Uploads.failedNote, Theme.bad) }
+        if uploads.busy { return ("Uploading… it can be sent once the files are up.", Theme.muted) }
         #if os(macOS)
         return (live ? "↩ queues it for the next turn · ⌘↩ sends it now" : " ", Theme.muted)
         #else
@@ -375,6 +417,15 @@ struct ReplyBox: View {
                         .foregroundStyle(Theme.muted)
                         .frame(width: 46, alignment: .leading)
                     Text(m.text).lineLimit(1).truncationMode(.tail).frame(maxWidth: .infinity, alignment: .leading).help(m.text)
+                    if !m.attachments.isEmpty {
+                        HStack(spacing: 3) {
+                            Image(systemName: "paperclip").font(.system(size: 10, weight: .medium))
+                            Text("\(m.attachments.count)").monospacedDigit()
+                        }
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.muted)
+                        .accessibilityLabel("\(m.attachments.count) file\(m.attachments.count == 1 ? "" : "s") attached")
+                    }
                     if live, m.kind != "now" {
                         Button("Send now") { Task { await sendNow(m) } }.buttonStyle(GhostButton(height: 26))
                     }
@@ -399,12 +450,13 @@ struct ReplyBox: View {
     }
 
     private func send(now: Bool) async {
-        let text = trimmed
-        guard !text.isEmpty, !sending else { return }
+        let text = trimmed, files = uploads.ids
+        guard canSend, !sending else { return }
         sending = true
         defer { sending = false }
-        guard await run({ try await store.message(task: task.id, text: text, how: now && live ? "now" : "queue") }) else { return }
+        guard await run({ try await store.message(task: task.id, text: text, how: now && live ? "now" : "queue", attachments: files) }) else { return }
         if trimmed == text { draft = "" }
+        uploads.clear()
         sent()
     }
 
@@ -419,7 +471,7 @@ struct ReplyBox: View {
     private func sendNow(_ m: SessionMessage) async {
         _ = await run {
             try await store.unqueue(task: task.id, message: m.id)
-            try await store.message(task: task.id, text: m.text, how: "now")
+            try await store.message(task: task.id, text: m.text, how: "now", attachments: m.attachments.map(\.id))
         }
     }
 
@@ -474,6 +526,7 @@ struct SideChat: View {
             composer
         }
         .background(Theme.bg)
+        .draft($draft, key: Drafts.side(task))
         #if os(macOS)
         .onExitCommand(perform: close)
         .onAppear { typing = true }

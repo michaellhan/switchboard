@@ -17,6 +17,10 @@ enum Route: Hashable {
 struct SwitchboardApp: App {
     @StateObject private var store = Store()
 
+    init() {
+        Notifier.shared.start()
+    }
+
     var body: some Scene {
         WindowGroup {
             RootView()
@@ -42,6 +46,7 @@ struct RootView: View {
     // `-startRoute quota` (or settings) on the command line opens that pane first; used when checking the UI.
     @State private var route: Route = Route.start
     @State private var path: [Route] = []
+    @ObservedObject private var notifier = Notifier.shared
 
     private var compact: Bool { width == .compact }
 
@@ -66,13 +71,23 @@ struct RootView: View {
         .background(Theme.bg)
         .tint(Theme.text)
         .onAppear { if !store.configured { go(.settings) } }
-        // Poll while the app is in front; the daemon is on the local tailnet, so this is cheap.
+        // Poll while the app is running; the daemon is on the local tailnet, so this is cheap. Behind other
+        // apps it carries on at a slower pace: that is how a notification knows a task finished. An iPhone
+        // stops when the app leaves the screen, as iOS would stop it anyway.
         .task(id: phase) {
-            guard phase == .active else { return }
+            #if os(iOS)
+            guard phase != .background else { return }
+            #endif
             while !Task.isCancelled {
                 await store.refresh()
-                try? await Task.sleep(for: .seconds(5))
+                try? await Task.sleep(for: .seconds(phase == .active ? 5 : 10))
             }
+        }
+        // A tapped notification opens its task.
+        .onReceive(notifier.$opened) { id in
+            guard let id else { return }
+            notifier.opened = nil
+            go(.task(id))
         }
     }
 
@@ -83,7 +98,7 @@ struct RootView: View {
     @ViewBuilder private func pane(_ r: Route) -> some View {
         switch r {
         case .compose: ComposeView(go: go)
-        case .task(let id): TaskDetailView(id: id).id(id)
+        case .task(let id): TaskDetailView(id: id, go: go).id(id)
         case .quota: QuotaView()
         case .settings: SettingsView()
         }

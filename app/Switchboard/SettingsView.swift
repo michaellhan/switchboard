@@ -3,9 +3,11 @@ import SwiftUI
 
 struct SettingsView: View {
     @EnvironmentObject var store: Store
+    @ObservedObject private var notifier = Notifier.shared
     @State private var server = ""
     @State private var token = ""
     @State private var showPair = false
+    @State private var promptProblem: String?
 
     var body: some View {
         ScrollView {
@@ -38,6 +40,60 @@ struct SettingsView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .card()
+
+                VStack(alignment: .leading, spacing: 10) {
+                    SectionLabel("Notifications")
+                    Toggle(isOn: Binding(get: { notifier.on }, set: { on in Task { await notifier.set(on) } })) {
+                        Text("Notify me when a task finishes or needs approval").font(.callout)
+                    }
+                    .tint(Theme.text)
+                    #if os(macOS)
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    #endif
+                    Text(notifier.refused
+                        ? "Notifications are turned off for Switchboard. Allow them in the system's Settings, under Notifications, then switch this on."
+                        : "Only while Switchboard is open and another app is in front. Nothing is sent when it is closed.")
+                        .font(.caption)
+                        .foregroundStyle(Theme.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .card()
+
+                if store.configured, !store.prompts.isEmpty {
+                    VStack(alignment: .leading, spacing: 10) {
+                        SectionLabel("Saved prompts")
+                        Text("In a composer, the / button puts one in. Save a new one there with \u{201C}Save current as…\u{201D}.")
+                            .font(.caption)
+                            .foregroundStyle(Theme.muted)
+                            .fixedSize(horizontal: false, vertical: true)
+                        VStack(spacing: 0) {
+                            ForEach(store.prompts) { p in
+                                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                                    Text("/" + p.name).font(.callout.weight(.medium)).lineLimit(1).layoutPriority(1)
+                                    Text(p.text).font(.callout).foregroundStyle(Theme.muted).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                                    Button {
+                                        Task {
+                                            do { try await store.deletePrompt(p.id); promptProblem = nil } catch { promptProblem = error.localizedDescription }
+                                        }
+                                    } label: {
+                                        Image(systemName: "trash").font(.system(size: 11, weight: .medium))
+                                    }
+                                    .buttonStyle(GhostButton())
+                                    .accessibilityLabel("Delete the saved prompt \(p.name)")
+                                }
+                                .padding(.vertical, 2)
+                                if p.id != store.prompts.last?.id { Rectangle().fill(Theme.rule).frame(height: 1) }
+                            }
+                        }
+                        if let promptProblem {
+                            Text(promptProblem).font(.caption).foregroundStyle(Theme.bad)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .card()
+                }
 
                 if let u = store.state?.uncensored, !u.options.isEmpty {
                     UncensoredSettings(u: u)
@@ -72,6 +128,7 @@ struct SettingsView: View {
         .navigationBarTitleDisplayMode(.inline)
         #endif
         .onAppear { server = store.server; token = store.token }
+        .task { await store.loadPrompts() }
         .onChange(of: store.server) { server = store.server; token = store.token }
     }
 

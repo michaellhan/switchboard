@@ -41,6 +41,8 @@ targets:
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
         NSLocalNetworkUsageDescription: Switchboard talks to the Mac that runs your switchboard daemon.
+        # "Take photo" in the composer's attach menu (iPhone).
+        NSCameraUsageDescription: Switchboard uses the camera when you take a photo to send with a task.
         # switchboard://pair?url=…&token=… sets a device up from another one's pairing code.
         CFBundleURLTypes:
           - CFBundleURLName: com.mhan.switchboard

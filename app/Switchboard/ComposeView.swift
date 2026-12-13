@@ -26,6 +26,13 @@ struct ComposeView: View {
     @AppStorage("mode") private var savedMode = "ask"
     /// The tools menu: "auto", "none", one connector's name, "drive" (the Drive family) or "all".
     @State private var tools = "auto"
+    /// The files picked to go with the prompt.
+    @StateObject private var uploads = Uploads()
+    @StateObject private var suggest = Suggester()
+    /// A drag with files is over the box.
+    @State private var dropping = false
+    /// The project whose files "@" offers: only one picked by hand.
+    private var mentionRepo: String? { ["", "none", "new"].contains(repo) ? nil : repo }
 
     private var uncModels: [ModelOpt] { store.state?.uncensored?.options ?? [] }
     private var uncOn: Bool { unc && !uncModels.isEmpty }
@@ -67,7 +74,7 @@ struct ComposeView: View {
         return toolsPick ?? (trimmed.isEmpty ? [] : plan?.tools ?? [])
     }
     private var trimmed: String { prompt.trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var ready: Bool { !trimmed.isEmpty && newOk && (runExtra == nil || !(runModel ?? "").isEmpty) }
+    private var ready: Bool { !trimmed.isEmpty && newOk && (runExtra == nil || !(runModel ?? "").isEmpty) && uploads.settled }
     private var newClean: String { newName.trimmingCharacters(in: .whitespaces).lowercased() }
     private var newOk: Bool { repo != "new" || newClean.range(of: "^[a-z]+/[a-z0-9][a-z0-9-]{0,39}$", options: .regularExpression) != nil }
     private var repoLabel: String {
@@ -97,6 +104,9 @@ struct ComposeView: View {
                 if let problem {
                     Text(problem).font(.callout).foregroundStyle(Theme.bad).padding(.horizontal, 4)
                 }
+                if uploads.failed {
+                    Text(Uploads.failedNote).font(.callout).foregroundStyle(Theme.bad).padding(.horizontal, 4)
+                }
             }
             .frame(maxWidth: 700, alignment: .leading)
             .padding(.horizontal, 24)
@@ -111,6 +121,8 @@ struct ComposeView: View {
         #else
         .onAppear { typing = true }
         #endif
+        .draft($prompt, key: Drafts.new)
+        .onChange(of: prompt) { suggest.update(prompt, repo: mentionRepo, store: store) }
         .onChange(of: vendor) { model = extra?.ordered.first ?? "" }
         .onChange(of: repo) { if repo == "new", newName.isEmpty, let g = guess, g.mode == "new" { newName = g.repo } }
         // Auto: ask the daemon which project it's for. The Run lands where this says (the daemon keeps the answer).
@@ -134,6 +146,8 @@ struct ComposeView: View {
 
     private var composer: some View {
         VStack(alignment: .leading, spacing: 8) {
+            AttachmentTray(uploads: uploads)
+            SuggestionList(suggest: suggest) { suggest.take($0, into: &prompt) }
             // Return runs it on a Mac (Option-Return for a new line); on an iPhone Return is a new line and the button runs it.
             TextField("Fix the nav overlap on the website's mobile menu…", text: $prompt, axis: .vertical)
                 .lineLimit(Self.lines)
@@ -143,15 +157,19 @@ struct ComposeView: View {
                 .padding(.horizontal, 4)
                 .padding(.top, 2)
                 .accessibilityLabel("What should get done?")
+                .suggestionKeys(suggest, text: $prompt)
                 #if os(macOS)
                 .onSubmit {
                     typing = true
-                    if ready, !busy { Task { await run() } }
+                    // Return takes the highlighted suggestion before it runs anything.
+                    if let item = suggest.picked { suggest.take(item, into: &prompt) } else if ready, !busy { Task { await run() } }
                 }
                 #endif
             HStack(alignment: .bottom, spacing: 8) {
                 // The chips wrap onto a second row rather than run out of the box.
                 Flow(spacing: 2, lineSpacing: 4) {
+                        AttachButton(uploads: uploads)
+                        PromptsChip(text: $prompt)
                         menu(repoIcon, repoLabel, selection: $repo) {
                             Text("Auto project").tag("")
                             Text("No repo").tag("none")
@@ -220,7 +238,8 @@ struct ComposeView: View {
             }
         }
         .padding(12)
-        .composerBox(focused: typing)
+        .composerBox(focused: typing || dropping)
+        .takesAttachments(uploads, store: store, focused: typing, targeted: $dropping)
     }
 
     /// The box starts about 110pt tall, as on the web, and grows with the prompt.
@@ -324,16 +343,18 @@ struct ComposeView: View {
         do {
             let picked: Any
             if let pick = toolsPick { picked = pick.isEmpty ? "none" as Any : pick as Any } else { picked = "auto" }
-            try await store.submit(repo: repo == "new" ? "new:" + newClean : repo, prompt: trimmed, cls: cls, vendor: runVendor, model: runModel,
-                                   uncensored: uncAuto, mode: mode, tools: picked)
+            let made = try await store.submit(repo: repo == "new" ? "new:" + newClean : repo, prompt: trimmed, cls: cls, vendor: runVendor, model: runModel,
+                                              uncensored: uncAuto, mode: mode, tools: picked, attachments: uploads.ids)
             prompt = ""
+            Drafts.set("", for: Drafts.new)
+            uploads.clear()
             repo = ""
             newName = ""
             guess = nil
             plan = nil
             problem = nil
-            await store.refresh()
-            if let newest = store.tasks?.tasks.map(\.id).max() { go(.task(newest)) }
+            // An older daemon doesn't say which task it made: the newest one is it.
+            if let id = made ?? store.tasks?.tasks.map(\.id).max() { go(.task(id)) }
         } catch {
             problem = error.localizedDescription
         }

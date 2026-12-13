@@ -42,8 +42,35 @@ final class Store: ObservableObject {
     /// True when the address and token came from this Mac's ~/.switchboard/client.json.
     @Published var fromThisMac = false
 
+    // The task list as the sidebar shows it. `tasks` is always the newest page with nothing filtered (approvals,
+    // projects and notifications read it); a search or the archived filter is answered into `found`.
+    /// The search text the list is filtered by on the server; "" for none.
+    @Published private(set) var query = ""
+    /// Archived tasks are listed too.
+    @Published private(set) var showArchived = false
+    @Published private var found: TasksResp?
+    /// Pages of older tasks fetched with "Load more", newest first.
+    @Published private var older: [TaskItem] = []
+    /// Whether the last older page said there is more; nil until one is loaded.
+    @Published private var olderMore: Bool?
+    @Published private(set) var loadingMore = false
+    /// Prompts kept to use again (the composers' "/" menu).
+    @Published private(set) var prompts: [SavedPrompt] = []
+
     var configured: Bool { URL(string: server)?.host != nil }
     var pendingApprovals: Int { tasks?.approvals.count ?? 0 }
+    var filtering: Bool { !query.isEmpty || showArchived }
+    private var filterKey: String { "\(showArchived ? 1 : 0)|\(query)" }
+    /// The first page of the list in its current filter; nil until it has loaded.
+    private var page: TasksResp? { filtering ? found : tasks }
+    var listLoaded: Bool { page != nil }
+    /// The tasks the sidebar lists: the first page, then the older pages loaded so far.
+    var listed: [TaskItem] {
+        guard let first = page?.tasks else { return [] }
+        let have = Set(first.map(\.id))
+        return first + older.filter { !have.contains($0.id) }
+    }
+    var hasMore: Bool { olderMore ?? page?.more ?? false }
 
     init() {
         server = UserDefaults.standard.string(forKey: "server") ?? ""
@@ -78,6 +105,12 @@ final class Store: ObservableObject {
         Keychain.set(self.token)
         state = nil
         tasks = nil
+        found = nil
+        older = []
+        olderMore = nil
+        prompts = []
+        Uploaded.shared.clear()
+        Notifier.shared.reset()
         Task { await refresh() }
     }
 
@@ -98,11 +131,26 @@ final class Store: ObservableObject {
 
     // MARK: Requests
 
-    func request<T: Decodable>(_ path: String, method: String = "GET", body: [String: Any]? = nil) async throws -> T {
-        guard let url = URL(string: server.hasSuffix("/") ? String(server.dropLast()) + path : server + path) else {
+    private func endpoint(_ path: String) throws -> URL {
+        guard let url = URL(string: server.hasSuffix("/") ? String(server.dropLast()) + path : server + path), url.host != nil else {
             throw APIError(message: "Set the server address in Settings.")
         }
-        var req = URLRequest(url: url, timeoutInterval: 15)
+        return url
+    }
+
+    /// Throws what the server said went wrong, for an answer that isn't a 2xx.
+    private func check(_ data: Data, _ resp: URLResponse) throws {
+        let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200..<300).contains(code) else {
+            if code == 401 { throw APIError(message: "The token was rejected. Check it in Settings.") }
+            if code == 413 { throw APIError(message: "That file is too big. The limit is 25 MB.") }
+            let msg = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? String
+            throw APIError(message: msg ?? "The server answered \(code).")
+        }
+    }
+
+    private func raw(_ path: String, method: String = "GET", body: [String: Any]? = nil, timeout: TimeInterval = 15) async throws -> Data {
+        var req = URLRequest(url: try endpoint(path), timeoutInterval: timeout)
         req.httpMethod = method
         req.setValue(token, forHTTPHeaderField: "x-sb-token")
         if let body {
@@ -110,23 +158,42 @@ final class Store: ObservableObject {
             req.httpBody = try JSONSerialization.data(withJSONObject: body)
         }
         let (data, resp) = try await URLSession.shared.data(for: req)
-        let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-        guard (200..<300).contains(code) else {
-            if code == 401 { throw APIError(message: "The token was rejected. Check it in Settings.") }
-            let msg = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? String
-            throw APIError(message: msg ?? "The server answered \(code).")
-        }
-        return try JSONDecoder().decode(T.self, from: data)
+        try check(data, resp)
+        return data
+    }
+
+    func request<T: Decodable>(_ path: String, method: String = "GET", body: [String: Any]? = nil) async throws -> T {
+        try JSONDecoder().decode(T.self, from: try await raw(path, method: method, body: body))
+    }
+
+    private static func encoded(_ items: [String: String]) -> String {
+        var c = URLComponents()
+        c.queryItems = items.sorted { $0.key < $1.key }.map { URLQueryItem(name: $0.key, value: $0.value) }
+        // URLComponents leaves "+" as it is, and a server reads that as a space.
+        return (c.percentEncodedQuery ?? "").replacingOccurrences(of: "+", with: "%2B")
+    }
+
+    private func listPath(before: Int? = nil) -> String {
+        var items = ["limit": "60"]
+        if !query.isEmpty { items["q"] = query }
+        if showArchived { items["archived"] = "1" }
+        if let before { items["before"] = String(before) }
+        return "/api/tasks?" + Self.encoded(items)
     }
 
     func refresh() async {
         guard configured else { return }
         do {
+            let key = filterKey, filtered = filtering
             async let s: StateResp = request("/api/state")
-            async let t: TasksResp = request("/api/tasks")
-            let (ns, nt) = try await (s, t)
+            async let t: TasksResp = request("/api/tasks?limit=60")
+            async let f: TasksResp? = filtered ? request(listPath()) : nil
+            let (ns, nt, nf) = try await (s, t, f)
             state = ns
+            Notifier.shared.watch(nt, state: ns)
             tasks = nt
+            // A filter that changed while this was on its way has its own request coming.
+            if filtered, key == filterKey { found = nf }
             error = nil
         } catch is CancellationError {
         } catch let e as URLError where e.code == .cancelled {
@@ -137,9 +204,43 @@ final class Store: ObservableObject {
         }
     }
 
-    /// `tools` is "auto" (the daemon reads the prompt), "none", or a list of connector names.
+    /// Search the list on the server, and say whether archived tasks belong in it.
+    func filter(query q: String, archived: Bool) async {
+        let q = q.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard q != query || archived != showArchived else { return }
+        query = q
+        showArchived = archived
+        found = nil
+        older = []
+        olderMore = nil
+        await refresh()
+    }
+
+    /// The next page of older tasks.
+    func loadMore() async {
+        guard !loadingMore, hasMore else { return }
+        // Pinned tasks ride along on the first page whatever their age, so they don't mark where it ends.
+        let all = listed
+        guard let last = (all.filter { !$0.pinned }.map(\.id).min() ?? all.map(\.id).min()) else { return }
+        let key = filterKey
+        loadingMore = true
+        defer { loadingMore = false }
+        do {
+            let next: TasksResp = try await request(listPath(before: last))
+            guard key == filterKey else { return }
+            let have = Set(older.map(\.id))
+            older += next.tasks.filter { !have.contains($0.id) }
+            olderMore = next.more
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    /// `tools` is "auto" (the daemon reads the prompt), "none", or a list of connector names. Returns the new
+    /// task's id when the daemon says it.
+    @discardableResult
     func submit(repo: String, prompt: String, cls: String, vendor: String, model: String?, uncensored: Bool = false, mode: String = "ask",
-                tools: Any = "auto") async throws {
+                tools: Any = "auto", attachments: [Int] = []) async throws -> Int? {
         var body: [String: Any] = ["repo": repo, "prompt": prompt, "mode": mode, "tools": tools]
         if !cls.isEmpty { body["class"] = cls }
         // The Uncensored switch on Auto: the daemon picks the model for the task's kind.
@@ -149,21 +250,26 @@ final class Store: ObservableObject {
             if !vendor.isEmpty { body["vendor"] = vendor }
             if let model { body["model"] = model }
         }
-        let _: Empty = try await request("/api/tasks", method: "POST", body: body)
+        if !attachments.isEmpty { body["attachments"] = attachments }
+        let made = Self.taskId(try await raw("/api/tasks", method: "POST", body: body))
         await refresh()
+        return made
+    }
+
+    /// The id of the task in an answer that is a task, or holds one under "task".
+    private static func taskId(_ data: Data) -> Int? {
+        guard let j = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        let task = j["task"] as? [String: Any] ?? j
+        return (task["id"] as? NSNumber)?.intValue
     }
 
     /// Which project switchboard would put this prompt in (or a new one, or none).
     func guess(prompt: String) async throws -> RepoGuess {
-        var c = URLComponents()
-        c.queryItems = [URLQueryItem(name: "task", value: prompt)]
-        return try await request("/api/tasks/guess?" + (c.percentEncodedQuery ?? ""))
+        try await request("/api/tasks/guess?" + Self.encoded(["task": prompt]))
     }
 
     func preview(prompt: String, cls: String) async throws -> Decision {
-        var c = URLComponents()
-        c.queryItems = [URLQueryItem(name: "task", value: prompt), URLQueryItem(name: "class", value: cls)]
-        return try await request("/api/route?" + (c.percentEncodedQuery ?? ""))
+        try await request("/api/route?" + Self.encoded(["task": prompt, "class": cls]))
     }
 
     func decide(_ approval: Int, allow: Bool) async {
@@ -175,24 +281,26 @@ final class Store: ObservableObject {
 
     func act(_ task: Int, _ action: String) async {
         do {
-            let _: Empty = try await request("/api/tasks/\(task)/\(action)", method: "POST", body: [:])
+            _ = try await raw("/api/tasks/\(task)/\(action)", method: "POST", body: [:])
         } catch { self.error = error.localizedDescription }
         await refresh()
     }
 
     /// Message a task's session. how: "queue" (after its turn, or a follow-up once it has finished), "now"
     /// (steers it as it works) or "side" (answered apart from the task). `mode` switches its permission mode too.
-    func message(task: Int, text: String, how: String? = nil, mode: String? = nil) async throws {
+    /// With files attached the text may be empty.
+    func message(task: Int, text: String, how: String? = nil, mode: String? = nil, attachments: [Int] = []) async throws {
         var body: [String: Any] = ["text": text]
         if let how { body["how"] = how }
         if let mode { body["mode"] = mode }
-        let _: Empty = try await request("/api/tasks/\(task)/message", method: "POST", body: body)
+        if !attachments.isEmpty { body["attachments"] = attachments }
+        _ = try await raw("/api/tasks/\(task)/message", method: "POST", body: body)
         await refresh()
     }
 
     /// Take back a message that hasn't reached the agent yet.
     func unqueue(task: Int, message: Int) async throws {
-        let _: Empty = try await request("/api/tasks/\(task)/unqueue", method: "POST", body: ["message": message])
+        _ = try await raw("/api/tasks/\(task)/unqueue", method: "POST", body: ["message": message])
         await refresh()
     }
 
@@ -205,7 +313,7 @@ final class Store: ObservableObject {
     }
 
     func setMode(task: Int, mode: String) async throws {
-        let _: Empty = try await request("/api/tasks/\(task)/mode", method: "POST", body: ["mode": mode])
+        _ = try await raw("/api/tasks/\(task)/mode", method: "POST", body: ["mode": mode])
         await refresh()
     }
 
@@ -214,7 +322,112 @@ final class Store: ObservableObject {
     }
 
     func refreshQuota() async {
-        let _: Empty? = try? await request("/api/refresh", method: "POST", body: [:])
+        _ = try? await raw("/api/refresh", method: "POST", body: [:])
         await refresh()
+    }
+
+    // MARK: Renaming, pinning, archiving, deleting, running again
+
+    /// An empty title goes back to the first line of the prompt.
+    func rename(_ task: Int, to title: String) async throws {
+        patch(try await raw("/api/tasks/\(task)/rename", method: "POST", body: ["title": title.trimmingCharacters(in: .whitespacesAndNewlines)]))
+        await refresh()
+    }
+
+    func pin(_ task: Int, _ on: Bool) async throws {
+        patch(try await raw("/api/tasks/\(task)/pin", method: "POST", body: ["on": on]))
+        await refresh()
+    }
+
+    func archive(_ task: Int, _ on: Bool) async throws {
+        patch(try await raw("/api/tasks/\(task)/archive", method: "POST", body: ["on": on]))
+        await refresh()
+    }
+
+    /// An action answers with the task as it now is. The refresh brings the first page up to date; a task on
+    /// an older page is brought up to date here.
+    private func patch(_ data: Data) {
+        guard let t = try? JSONDecoder().decode(TaskItem.self, from: data), let i = older.firstIndex(where: { $0.id == t.id }) else { return }
+        if t.archived && !showArchived { older.remove(at: i) } else { older[i] = t }
+    }
+
+    /// Refused while the task is running.
+    func delete(_ task: Int) async throws {
+        _ = try await raw("/api/tasks/\(task)/delete", method: "POST", body: [:])
+        older.removeAll { $0.id == task }
+        Drafts.set("", for: Drafts.task(task))
+        await refresh()
+    }
+
+    /// The same request again as a new task. Returns its id.
+    func fork(_ task: Int) async throws -> Int? {
+        let made = Self.taskId(try await raw("/api/tasks/\(task)/fork", method: "POST", body: [:]))
+        await refresh()
+        return made
+    }
+
+    // MARK: Changes and export
+
+    func diff(_ task: Int) async throws -> DiffResp {
+        try JSONDecoder().decode(DiffResp.self, from: try await raw("/api/tasks/\(task)/diff", timeout: 30))
+    }
+
+    /// The whole conversation as markdown.
+    func export(_ task: Int) async throws -> String {
+        String(decoding: try await raw("/api/tasks/\(task)/export", timeout: 30), as: UTF8.self)
+    }
+
+    // MARK: Saved prompts
+
+    func loadPrompts() async {
+        guard configured, let r: PromptsResp = try? await request("/api/prompts") else { return }
+        if r.prompts != prompts { prompts = r.prompts }
+    }
+
+    /// Keeps a prompt under a name; one already under that name is replaced.
+    func savePrompt(name: String, text: String) async throws {
+        _ = try await raw("/api/prompts", method: "POST", body: ["name": name, "text": text])
+        await loadPrompts()
+    }
+
+    func deletePrompt(_ id: Int) async throws {
+        _ = try await raw("/api/prompts/\(id)/delete", method: "POST", body: [:])
+        prompts.removeAll { $0.id == id }
+        await loadPrompts()
+    }
+
+    // MARK: Files
+
+    /// Paths in a project that match what was typed after "@".
+    func files(repo: String, matching q: String) async throws -> [String] {
+        let r: FilesResp = try await request("/api/files?" + Self.encoded(["repo": repo, "q": q]))
+        return r.files
+    }
+
+    /// Send a file's bytes ahead of the prompt or message that names it. `progress` hears 0...1 as it goes.
+    func upload(_ data: Data, name: String, mime: String, progress: @escaping @Sendable (Double) -> Void) async throws -> Attachment {
+        var req = URLRequest(url: try endpoint("/api/uploads?" + Self.encoded(["name": name])), timeoutInterval: 180)
+        req.httpMethod = "POST"
+        req.setValue(token, forHTTPHeaderField: "x-sb-token")
+        req.setValue(mime.isEmpty ? "application/octet-stream" : mime, forHTTPHeaderField: "content-type")
+        let (body, resp) = try await URLSession.shared.upload(for: req, from: data, delegate: UploadWatch(progress))
+        try check(body, resp)
+        return try JSONDecoder().decode(Attachment.self, from: body)
+    }
+
+    /// An uploaded file's bytes. The request needs the token, so nothing can load it from a bare address.
+    func bytes(upload id: Int) async throws -> Data {
+        try await raw("/api/uploads/\(id)", timeout: 60)
+    }
+}
+
+/// Hears how much of an upload has gone out.
+private final class UploadWatch: NSObject, URLSessionTaskDelegate {
+    private let progress: @Sendable (Double) -> Void
+    init(_ progress: @escaping @Sendable (Double) -> Void) { self.progress = progress }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didSendBodyData bytesSent: Int64, totalBytesSent: Int64, totalBytesExpectedToSend: Int64) {
+        guard totalBytesExpectedToSend > 0 else { return }
+        progress(min(1, Double(totalBytesSent) / Double(totalBytesExpectedToSend)))
     }
 }

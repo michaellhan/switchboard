@@ -1,10 +1,18 @@
 import SwiftUI
 
-/// The left column: new task, approvals waiting on you, the tasks, and the vendors' quota at the bottom.
+/// The left column: new task, a search, approvals waiting on you, the tasks, and the vendors' quota at the bottom.
 struct Sidebar: View {
     @EnvironmentObject var store: Store
     let current: Route?
     let go: (Route) -> Void
+    @StateObject private var actions = TaskActions()
+    /// What is typed in the search field; the list follows a moment after typing stops.
+    @State private var search = ""
+    @State private var archived = false
+    /// The two above have been set from the store's filter (it outlives this view).
+    @State private var synced = false
+    @State private var overFilter = false
+    @FocusState private var searching: Bool
 
     var body: some View {
         VStack(spacing: 0) {
@@ -23,58 +31,191 @@ struct Sidebar: View {
             .padding(.top, 10)
             .padding(.bottom, 8)
 
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 2) {
-                    Button { go(.compose) } label: {
-                        HStack(spacing: 9) {
-                            Image(systemName: "square.and.pencil").frame(width: 16)
-                            Text("New task")
-                            Spacer()
-                        }
-                        .font(.callout.weight(.medium))
-                        .rowBackground(selected: current == .compose)
-                    }
-                    .buttonStyle(.plain)
-                    .keyboardShortcut("n", modifiers: .command)
-
-                    if let e = store.error {
-                        Label(e, systemImage: "exclamationmark.triangle.fill")
-                            .font(.caption)
-                            .foregroundStyle(Theme.bad)
-                            .padding(9)
-                    }
-                    if let d = store.tasks {
-                        if !d.approvals.isEmpty {
-                            SectionLabel("Needs you").sectionSpacing()
-                            ForEach(d.approvals) { ApprovalCard(approval: $0).padding(.bottom, 6) }
-                        }
-                        let live = d.tasks.filter(\.isLive)
-                        let rest = d.tasks.filter { !$0.isLive }
-                        if !live.isEmpty {
-                            SectionLabel("Running").sectionSpacing()
-                            ForEach(live) { row($0, now: d.now) }
-                        }
-                        if !rest.isEmpty {
-                            SectionLabel("Earlier").sectionSpacing()
-                            ForEach(rest) { row($0, now: d.now) }
-                        }
-                        if d.tasks.isEmpty {
-                            Text("No tasks yet.").font(.callout).foregroundStyle(Theme.muted).padding(9)
-                        }
-                    } else if !store.configured {
-                        Text("Add your switchboard server in Settings.").font(.callout).foregroundStyle(Theme.muted).padding(9)
-                    } else if store.error == nil {
-                        ProgressView().controlSize(.small).padding(9)
-                    }
-                }
-                .padding(.horizontal, 8)
-                .padding(.bottom, 12)
-            }
-            .refreshable { await store.refresh() }
-
+            searchBar
+            list
             QuotaStrip(selected: current == .quota) { go(.quota) }
         }
         .background(Theme.sidebar)
+        .taskDialogs(actions, store: store, showing: current, go: go)
+        .onAppear {
+            search = store.query
+            archived = store.showArchived
+            synced = true
+        }
+        // The server does the searching: ask once typing has paused.
+        .task(id: search) {
+            if !search.isEmpty { try? await Task.sleep(for: .milliseconds(300)) }
+            guard synced, !Task.isCancelled else { return }
+            await store.filter(query: search, archived: archived)
+        }
+        .onChange(of: archived) { if synced { Task { await store.filter(query: search, archived: archived) } } }
+        // ⌘F goes to the search field.
+        .background {
+            Button("Search tasks") { searching = true }
+                .keyboardShortcut("f", modifiers: .command)
+                .opacity(0)
+                .accessibilityHidden(true)
+        }
+    }
+
+    /// Search, and whether archived tasks are listed.
+    private var searchBar: some View {
+        HStack(spacing: 4) {
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass").font(.system(size: 11, weight: .medium)).foregroundStyle(Theme.muted)
+                TextField("Search tasks", text: $search)
+                    .textFieldStyle(.plain)
+                    .font(.callout)
+                    .focused($searching)
+                    .autocorrectionDisabled()
+                    #if os(iOS)
+                    .textInputAutocapitalization(.never)
+                    .submitLabel(.search)
+                    #else
+                    .onExitCommand {
+                        search = ""
+                        searching = false
+                    }
+                    #endif
+                    .accessibilityLabel("Search tasks")
+                if !search.isEmpty {
+                    Button { search = "" } label: {
+                        Image(systemName: "xmark.circle.fill").font(.system(size: 12)).foregroundStyle(Theme.faint).roomToTap()
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Clear the search")
+                }
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, Theme.tap)
+            .background(Theme.bg.opacity(searching ? 1 : 0.6), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(searching ? Theme.faint : Theme.rule, lineWidth: 1))
+            Menu {
+                Toggle("Show archived", isOn: $archived)
+            } label: {
+                Image(systemName: archived ? "archivebox.fill" : "line.3.horizontal.decrease")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(archived || overFilter ? Theme.text : Theme.muted)
+                    .frame(width: 30, height: 30)
+                    #if os(iOS)
+                    .frame(width: 40, height: 44)
+                    #endif
+                    .contentShape(Rectangle())
+            }
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .background(Theme.text.opacity(overFilter ? 0.07 : 0), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .onPointer { overFilter = $0 }
+            .help("Filter the list")
+            .accessibilityLabel(archived ? "Filter: archived tasks are shown" : "Filter")
+        }
+        .padding(.leading, 12)
+        .padding(.trailing, 8)
+        .padding(.bottom, 6)
+    }
+
+    /// The rows scroll in a List on an iPhone, where a row can be swiped; on a Mac in a plain stack.
+    @ViewBuilder private var list: some View {
+        #if os(iOS)
+        List {
+            Group {
+                rows
+                Color.clear.frame(height: 10)
+            }
+            .listRowSeparator(.hidden)
+            .listRowBackground(Color.clear)
+            .listRowInsets(EdgeInsets(top: 1, leading: 8, bottom: 1, trailing: 8))
+        }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .environment(\.defaultMinListRowHeight, 1)
+        .scrollDismissesKeyboard(.immediately)
+        .refreshable { await store.refresh() }
+        #else
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 2) { rows }
+                .padding(.horizontal, 8)
+                .padding(.bottom, 12)
+        }
+        .refreshable { await store.refresh() }
+        #endif
+    }
+
+    @ViewBuilder private var rows: some View {
+        Button { go(.compose) } label: {
+            HStack(spacing: 9) {
+                Image(systemName: "square.and.pencil").frame(width: 16)
+                Text("New task")
+                Spacer()
+            }
+            .font(.callout.weight(.medium))
+            .rowBackground(selected: current == .compose)
+        }
+        .buttonStyle(.plain)
+        .keyboardShortcut("n", modifiers: .command)
+
+        if let e = store.error {
+            Label(e, systemImage: "exclamationmark.triangle.fill")
+                .font(.caption)
+                .foregroundStyle(Theme.bad)
+                .padding(9)
+        }
+        if let d = store.tasks {
+            if !d.approvals.isEmpty {
+                SectionLabel("Needs you").sectionSpacing()
+                ForEach(d.approvals) { ApprovalCard(approval: $0).padding(.bottom, 6) }
+            }
+            if store.listLoaded {
+                let all = store.listed
+                let shown = all.filter { !$0.archived }
+                let pinned = shown.filter(\.pinned)
+                let live = shown.filter { $0.isLive && !$0.pinned }
+                let rest = shown.filter { !$0.isLive && !$0.pinned }
+                let put = all.filter(\.archived)
+                if !pinned.isEmpty {
+                    SectionLabel("Pinned").sectionSpacing()
+                    ForEach(pinned) { row($0, now: d.now) }
+                }
+                if !live.isEmpty {
+                    SectionLabel("Running").sectionSpacing()
+                    ForEach(live) { row($0, now: d.now) }
+                }
+                if !rest.isEmpty {
+                    SectionLabel(store.query.isEmpty ? "Earlier" : "Found").sectionSpacing()
+                    ForEach(rest) { row($0, now: d.now) }
+                }
+                if !put.isEmpty {
+                    SectionLabel("Archived").sectionSpacing()
+                    ForEach(put) { row($0, now: d.now) }
+                }
+                if all.isEmpty {
+                    Text(store.query.isEmpty ? (store.showArchived ? "No tasks yet, archived or not." : "No tasks yet.") : "No task matches \u{201C}\(store.query)\u{201D}.")
+                        .font(.callout)
+                        .foregroundStyle(Theme.muted)
+                        .padding(9)
+                }
+                if store.hasMore {
+                    Button { Task { await store.loadMore() } } label: {
+                        HStack(spacing: 8) {
+                            if store.loadingMore { ProgressView().controlSize(.small) }
+                            Text(store.loadingMore ? "Loading…" : "Load more")
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(GhostButton())
+                    .disabled(store.loadingMore)
+                    .padding(.top, 8)
+                }
+            } else {
+                ProgressView().controlSize(.small).padding(9)
+            }
+        } else if !store.configured {
+            Text("Add your switchboard server in Settings.").font(.callout).foregroundStyle(Theme.muted).padding(9)
+        } else if store.error == nil {
+            ProgressView().controlSize(.small).padding(9)
+        }
     }
 
     private func row(_ t: TaskItem, now: Double) -> some View {
@@ -93,6 +234,24 @@ struct Sidebar: View {
             .rowBackground(selected: current == .task(t.id))
         }
         .buttonStyle(.plain)
+        .contextMenu { TaskMenuItems(task: t) { actions.run($0, t, store: store, go: go) } }
+        .swipeActions(edge: .leading, allowsFullSwipe: true) {
+            Button { actions.run(.pin, t, store: store, go: go) } label: {
+                Label(t.pinned ? "Unpin" : "Pin", systemImage: t.pinned ? "pin.slash" : "pin")
+            }
+            .tint(Theme.muted)
+        }
+        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+            Button { actions.run(.archive, t, store: store, go: go) } label: {
+                Label(t.archived ? "Unarchive" : "Archive", systemImage: "archivebox")
+            }
+            .tint(Theme.muted)
+            // Not a destructive-role button: the row stays until the question is answered.
+            Button { actions.run(.delete, t, store: store, go: go) } label: {
+                Label("Delete", systemImage: "trash")
+            }
+            .tint(Theme.bad)
+        }
     }
 }
 
@@ -192,9 +351,13 @@ struct TaskDetailView: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.accessibilityReduceMotion) private var still
     let id: Int
+    let go: (Route) -> Void
+    @StateObject private var actions = TaskActions()
     @State private var task: TaskItem?
     @State private var events: [TaskEvent] = []
     @State private var messages: [SessionMessage] = []
+    /// The agent's own checklist, as of the last load.
+    @State private var todos: [Todo] = []
     /// The conversation, rebuilt from the three above after each load.
     @State private var blocks: [Block] = []
     @State private var problem: String?
@@ -202,7 +365,10 @@ struct TaskDetailView: View {
     /// Work lines opened onto their steps and long messages opened in full, by block id. Kept here so a
     /// refresh leaves them as they are.
     @State private var opened: Set<String> = []
-    @State private var sideOpen = false
+    /// The panel open beside the task: the side chat or its changes.
+    @State private var panel: Panel?
+    /// Said for a moment after something was copied.
+    @State private var flash: String?
     /// False until the first load is drawn: nothing animates in on the way.
     @State private var ready = false
     /// How far the transcript is from its end: 0 at the end, 1 a little off, 2 far enough to offer a way back.
@@ -217,6 +383,9 @@ struct TaskDetailView: View {
     /// Too narrow to show the task and the side chat next to each other.
     private var tight: Bool { pane < 700 }
 
+    private enum Panel { case side, changes }
+    private var sideOpen: Bool { panel == .side }
+
     private var approvals: [Approval] { (store.tasks?.approvals ?? []).filter { $0.task_id == id } }
     private var side: [SessionMessage] { messages.filter { $0.kind == "side" } }
     private var waiting: [SessionMessage] { messages.filter { $0.kind != "side" && $0.state == "pending" } }
@@ -230,46 +399,83 @@ struct TaskDetailView: View {
         // In a window too narrow for both, it covers the task until it's closed.
         HStack(spacing: 0) {
             conversation
-            if sideOpen && !compact && !tight {
+            if let panel, !compact, !tight {
                 Rectangle().fill(Theme.rule).frame(width: 1).ignoresSafeArea()
-                SideChat(task: id, messages: side, close: { toggleSide() }, reload: { await load() })
-                    .frame(width: min(380, max(320, pane * 0.4)))
+                panelView(panel)
+                    .frame(width: panel == .side ? min(380, max(320, pane * 0.4)) : min(600, max(360, pane * 0.5)))
                     .transition(.move(edge: .trailing).combined(with: .opacity))
             }
         }
         .overlay {
-            if sideOpen && !compact && tight {
-                SideChat(task: id, messages: side, close: { toggleSide() }, reload: { await load() })
-                    .transition(.move(edge: .trailing).combined(with: .opacity))
+            if let panel, !compact, tight {
+                panelView(panel).transition(.move(edge: .trailing).combined(with: .opacity))
+            }
+        }
+        .overlay(alignment: .top) {
+            if let flash {
+                Text(flash)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(Theme.bg)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(Theme.text, in: Capsule())
+                    .padding(.top, 58)
+                    .transition(.opacity)
+                    .allowsHitTesting(false)
             }
         }
         .clipped()
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pane = $0 }
         .background(Theme.bg)
-        .sheet(isPresented: Binding(get: { sideOpen && compact }, set: { if !$0 { sideOpen = false } })) {
-            SideChat(task: id, messages: side, close: { sideOpen = false }, reload: { await load() })
+        .sheet(isPresented: Binding(get: { panel == .side && compact }, set: { if !$0, panel == .side { panel = nil } })) {
+            SideChat(task: id, messages: side, close: { panel = nil }, reload: { await load() })
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
         }
+        .sheet(isPresented: Binding(get: { panel == .changes && compact }, set: { if !$0, panel == .changes { panel = nil } })) {
+            ChangesPanel(task: id, stat: task?.diffStat, close: { panel = nil })
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
+        }
+        .taskDialogs(actions, store: store, showing: .task(id), go: go)
+        // ⌘⇧C copies the whole conversation.
+        .background {
+            Button("Copy transcript") { copyTranscript() }
+                .keyboardShortcut("c", modifiers: [.command, .shift])
+                .opacity(0)
+                .accessibilityHidden(true)
+        }
+        .onAppear { actions.changed = { await load() } }
         .navigationTitle(task?.title ?? "Task #\(id)")
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if compact, let t = task {
                 ToolbarItemGroup(placement: .topBarTrailing) {
-                    if let l = link(t) {
-                        Link(destination: l) { Image(systemName: "arrow.up.right") }.accessibilityLabel("Open")
+                    if let stat = t.diffStat {
+                        Button { toggle(.changes) } label: { Image(systemName: "plusminus") }
+                            .accessibilityLabel("Changes: \(stat.adds) added, \(stat.dels) removed")
                     }
-                    if t.canRetry {
-                        Button { retry(t) } label: { Image(systemName: "arrow.clockwise") }.accessibilityLabel("Retry")
-                    }
-                    Button { toggleSide() } label: {
+                    Button { toggle(.side) } label: {
                         HStack(spacing: 3) {
                             Image(systemName: sideOpen ? "bubble.left.fill" : "bubble.left")
                             if !side.isEmpty { Text("\(side.count)").font(.caption.weight(.semibold).monospacedDigit()) }
                         }
                     }
                     .accessibilityLabel(side.isEmpty ? "Side chat" : "Side chat, \(side.count) asked")
+                    // An iPhone's bar has room for three: opening the result and retrying live in the menu.
+                    Menu {
+                        if let l = link(t) {
+                            Link(destination: l) { Label("Open", systemImage: "arrow.up.right") }
+                        }
+                        if t.canRetry {
+                            Button { retry(t) } label: { Label("Retry", systemImage: "arrow.clockwise") }
+                        }
+                        more(t)
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                    }
+                    .accessibilityLabel("More")
                 }
             }
         }
@@ -284,8 +490,49 @@ struct TaskDetailView: View {
         }
     }
 
-    private func toggleSide() {
-        withAnimation(still ? nil : .easeOut(duration: 0.2)) { sideOpen.toggle() }
+    private func toggle(_ which: Panel) {
+        withAnimation(still ? nil : .easeOut(duration: 0.2)) { panel = panel == which ? nil : which }
+    }
+
+    @ViewBuilder private func panelView(_ which: Panel) -> some View {
+        switch which {
+        case .side: SideChat(task: id, messages: side, close: { toggle(.side) }, reload: { await load() })
+        case .changes: ChangesPanel(task: id, stat: task?.diffStat, close: { toggle(.changes) })
+        }
+    }
+
+    /// The header menu's items: the transcript to copy or share, then what can be done to the task.
+    @ViewBuilder private func more(_ t: TaskItem) -> some View {
+        Button { copyTranscript() } label: { Label("Copy transcript", systemImage: "doc.on.doc") }
+        ShareLink(item: TranscriptFile(task: id, title: t.title, text: { try await transcript() }), preview: SharePreview(t.title)) {
+            Label("Share…", systemImage: "square.and.arrow.up")
+        }
+        Divider()
+        TaskMenuItems(task: t) { actions.run($0, t, store: store, go: go) }
+    }
+
+    /// The conversation as markdown: the daemon's export, or one made here from what is on screen.
+    private func transcript() async throws -> String {
+        if let text = try? await store.export(id), !text.isEmpty { return text }
+        guard let t = task else { throw APIError(message: "The task hasn't loaded yet.") }
+        return Transcript.markdown(t, blocks: blocks) { Names.vendor($0, store.state) }
+    }
+
+    private func copyTranscript() {
+        Task {
+            guard let text = try? await transcript() else { return }
+            Clipboard.copy(text)
+            note("Transcript copied")
+        }
+    }
+
+    /// A word at the top of the pane for a moment.
+    private func note(_ text: String) {
+        withAnimation(still ? nil : .easeOut(duration: 0.15)) { flash = text }
+        Task {
+            try? await Task.sleep(for: .seconds(1.6))
+            withAnimation(still ? nil : .easeOut(duration: 0.2)) { if flash == text { flash = nil } }
+        }
     }
 
     private var conversation: some View {
@@ -331,7 +578,7 @@ struct TaskDetailView: View {
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 if let t = task {
-                    ReplyBox(task: t, waiting: waiting, problem: sayProblem, run: { await say($0) }, sent: { chase += 1 })
+                    ReplyBox(task: t, waiting: waiting, todos: todos, problem: sayProblem, run: { await say($0) }, sent: { chase += 1 })
                         .overlay(alignment: .top) { jump }
                         .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY.rounded() } action: { replyTop = $0 }
                 }
@@ -357,6 +604,17 @@ struct TaskDetailView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             if !compact {
                 HStack(spacing: 2) {
+                    // Open, the changes have their own close button.
+                    if let stat = t.diffStat, panel != .changes {
+                        Button { toggle(.changes) } label: {
+                            HStack(spacing: 7) {
+                                ghost("plusminus", "Changes")
+                                DiffCount(adds: stat.adds, dels: stat.dels, size: 11.5)
+                            }
+                        }
+                        .buttonStyle(GhostButton())
+                        .help("What this task changed: \(stat.files) file\(stat.files == 1 ? "" : "s")")
+                    }
                     if let l = link(t) {
                         Link(destination: l) { ghost("arrow.up.right", "Open") }.buttonStyle(GhostButton())
                     }
@@ -364,7 +622,7 @@ struct TaskDetailView: View {
                         Button { retry(t) } label: { ghost("arrow.clockwise", "Retry") }.buttonStyle(GhostButton())
                     }
                     // Open, the side chat has its own close button.
-                    if !sideOpen { Button { toggleSide() } label: {
+                    if !sideOpen { Button { toggle(.side) } label: {
                         HStack(spacing: 6) {
                             ghost("bubble.left", "Side chat")
                             if !side.isEmpty {
@@ -379,6 +637,7 @@ struct TaskDetailView: View {
                     }
                     .buttonStyle(GhostButton())
                     .help("Ask about this task without interrupting it") }
+                    GhostMenu(icon: "ellipsis", label: "More") { more(t) }
                 }
             }
         }
@@ -404,7 +663,7 @@ struct TaskDetailView: View {
         }
     }
 
-    /// "Running · Codex gpt-x · sites/website · mini · sb/12 · plan only · uses Gmail · #12"
+    /// "Running · Codex gpt-x · 12m · 48k tokens · sites/website · mini · sb/12 · plan only · uses Gmail · #12"
     private func sub(_ t: TaskItem) -> AttributedString {
         var out = AttributedString(Names.status[t.status] ?? t.status)
         out.swiftUI.foregroundColor = Theme.text
@@ -416,7 +675,9 @@ struct TaskDetailView: View {
             model.swiftUI.font = .system(size: 11.5, design: .monospaced)
             out += dot + AttributedString(Names.vendor(v, store.state)) + model
         }
-        var bits = [t.repo.isEmpty ? "no repo" : t.repo]
+        // What it has used so far: "12m · 48k tokens · $0.12".
+        var bits = t.usage?.bits ?? []
+        bits.append(t.repo.isEmpty ? "no repo" : t.repo)
         if let h = t.host { bits.append(h) }
         if let b = t.branch { bits.append(b) }
         if t.mode != "ask" { bits.append(Modes.name[t.mode] ?? t.mode) }
@@ -430,8 +691,8 @@ struct TaskDetailView: View {
 
     @ViewBuilder private func view(_ b: Block, _ t: TaskItem) -> some View {
         switch b.kind {
-        case .you(let text, let long):
-            Bubble(text: text, width: column * 0.82, shut: long ? !opened.contains(b.id) : nil) { flip(b.id) }
+        case .you(let text, let long, let files):
+            Bubble(text: text, width: column * 0.82, files: files, shut: long ? !opened.contains(b.id) : nil) { flip(b.id) }
                 .padding(.top, b.id == "p" ? 0 : 12)
         case .work(let work):
             WorkRow(work: work, open: opened.contains(b.id)) { flip(b.id) }
@@ -445,6 +706,7 @@ struct TaskDetailView: View {
                 }
                 Markdown(text: text).equatable()
             }
+            .contextMenu { CopyButton(text: text) }
         case .problem(let text):
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Image(systemName: "exclamationmark.triangle").font(.system(size: 12))
@@ -459,6 +721,7 @@ struct TaskDetailView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .card()
+            .contextMenu { CopyButton(text: text) }
         case .approval(let approval):
             ApprovalCard(approval: approval)
         case .next:
@@ -549,6 +812,7 @@ struct TaskDetailView: View {
             events.append(contentsOf: d.events.filter { $0.id > seen })
             task = d.task
             messages = d.messages
+            if todos != d.todos { todos = d.todos }
             problem = nil
             rebuild()
         } catch {
