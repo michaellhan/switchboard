@@ -2,6 +2,6 @@
 .work.think .thought { margin: 10px 0 2px 5px; padding-left: 14px; border-left: 1px solid var(--rule); font-size: 13px; line-height: 1.55; color: var(--muted); white-space: pre-wrap; word-break: break-word; max-height: 320px; overflow: auto; }
 .work.think .thought + .thought { margin-top: 12px; }
 .steps .work.think summary { margin: -6px 0; }
-.pics .sent { justify-content: flex-start; margin: 0; max-width: 100%; }
+.pics .sent { justify-content: flex-start; align-items: flex-start; margin: 0; max-width: 100%; }
 .pics .sent img { max-width: min(100%, 420px); max-height: 320px; }
 .pics .msg { margin-bottom: 8px; }
