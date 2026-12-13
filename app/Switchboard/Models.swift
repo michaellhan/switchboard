@@ -500,7 +500,7 @@ enum Names {
     static let status: [String: String] = [
         "queued": "Queued", "running": "Running", "testing": "Testing", "reviewing": "In review",
         "merging": "Merging", "deploying": "Deploying", "merged": "Merged", "deployed": "Deployed",
-        "deploy_failed": "Deploy failed", "pr_open": "PR open", "done_local": "Done, not pushed",
+        "deploy_failed": "Deploy failed", "pr_open": "PR open", "not_merged": "Not merged", "done_local": "Done, not pushed",
         "no_changes": "No changes", "answered": "Answered", "held": "Held", "failed": "Failed", "cancelled": "Cancelled",
     ]
 }

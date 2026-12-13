@@ -1,7 +1,6 @@
 {
-  "_doc": "Per-repo rules, matched against the path under ~/projects (glob * = one path segment; exact paths beat globs). Tasks merge into main and deploy by default; a PR is the last resort.",
+  "_doc": "Per-repo rules, matched against the path under ~/projects (glob * = one path segment; exact paths beat globs). Tasks always merge into main and deploy; there are no pull requests. require_review: true makes a repo wait for a clean second-vendor review (the work stays on its branch otherwise).",
   "defaults": {
-    "auto_merge": true,
     "require_review": false,
     "base": null,
     "test": null,
@@ -13,7 +12,7 @@
     {
       "match": "markets/*",
       "require_review": true,
-      "_why": "live trading and Kalshi money: merge only after a clean second-vendor review and passing tests, else PR"
+      "_why": "live trading and Kalshi money: merge only after a clean second-vendor review, else the work stays on its branch"
     },
     {
       "match": "archive/combatrobotics",

@@ -39,9 +39,7 @@ test('tasks: approvals are decided once', () => {
 });
 
 test('repo rules: merge by default, markets need a clean review, hucrc is closed, exact beats glob', () => {
-  assert.equal(repoRule(repos, 'sites/website').auto_merge, true);
   assert.equal(repoRule(repos, 'sites/website').require_review, false);
-  assert.equal(repoRule(repos, 'markets/kalshi').auto_merge, true);
   assert.equal(repoRule(repos, 'markets/kalshi').require_review, true);
   assert.equal(repoRule(repos, 'archive/combatrobotics').deny, true);
   assert.equal(repoRule(repos, 'archive/other').deny, undefined);

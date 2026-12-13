@@ -777,13 +777,13 @@ $('ask').onsubmit = async (e) => {
 
 // ---- the sidebar ----
 const STATUS = { queued: 'Queued', running: 'Running', testing: 'Testing', reviewing: 'In review', merging: 'Merging', deploying: 'Deploying',
-  merged: 'Merged', deployed: 'Deployed', deploy_failed: 'Deploy failed', pr_open: 'PR open', done_local: 'Done, not pushed', no_changes: 'No changes', answered: 'Answered', held: 'Held', failed: 'Failed', cancelled: 'Cancelled' };
+  merged: 'Merged', deployed: 'Deployed', deploy_failed: 'Deploy failed', pr_open: 'PR open', not_merged: 'Not merged', done_local: 'Done, not pushed', no_changes: 'No changes', answered: 'Answered', held: 'Held', failed: 'Failed', cancelled: 'Cancelled' };
 const LIVE = ['queued', 'running', 'testing', 'reviewing', 'merging', 'deploying'];
 // A task's lamp: the colour of whoever is running it while it's live, then the outcome.
 function taskLamp(t) {
   const s = t.status;
   if (['merged', 'deployed', 'done_local', 'answered'].includes(s)) return lamp('var(--ok)');
-  if (['pr_open', 'held', 'no_changes'].includes(s)) return lamp('var(--warn)');
+  if (['pr_open', 'not_merged', 'held', 'no_changes'].includes(s)) return lamp('var(--warn)');
   if (['failed', 'deploy_failed'].includes(s)) return lamp('var(--bad)');
   if (s === 'queued' || s === 'cancelled') return lamp('var(--faint)');
   return lamp(t.vendor ? vcolor(t.vendor) : 'var(--faint)', true);

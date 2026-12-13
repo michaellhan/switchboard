@@ -4,10 +4,10 @@ import type { Mode, MessageKind, Att } from './session.ts';
 
 export type TaskStatus =
   | 'queued' | 'running' | 'testing' | 'reviewing' | 'merging' | 'deploying'
-  | 'merged' | 'deployed' | 'deploy_failed' | 'pr_open' | 'done_local' | 'answered' | 'no_changes' | 'held' | 'failed' | 'cancelled';
+  | 'merged' | 'deployed' | 'deploy_failed' | 'pr_open' | 'not_merged' | 'done_local' | 'answered' | 'no_changes' | 'held' | 'failed' | 'cancelled';
 
 export const ACTIVE: TaskStatus[] = ['running', 'testing', 'reviewing', 'merging', 'deploying'];
-export const FINAL: TaskStatus[] = ['merged', 'deployed', 'deploy_failed', 'pr_open', 'done_local', 'answered', 'no_changes', 'failed', 'cancelled'];
+export const FINAL: TaskStatus[] = ['merged', 'deployed', 'deploy_failed', 'pr_open', 'not_merged', 'done_local', 'answered', 'no_changes', 'failed', 'cancelled'];
 
 export interface Task {
   id: number;
@@ -29,7 +29,7 @@ export interface Task {
   attempts: number;
   result: string | null; // final summary / error
   review: string | null; // JSON from reviewer
-  url: string | null;    // PR URL or merged commit
+  url: string | null;    // merged commit (old tasks: PR URL)
   heartbeat: number | null;
   mode: Mode;            // permission mode; can change while it runs
   tools: string[];       // connectors turned on for it (Gmail, Google Calendar, …); these run on Claude

@@ -103,12 +103,13 @@ routed with the vendors it lacks masked out. Limits per host are in `config/repo
    failing tests.
 5. Commit (no attribution), then **merge and deploy by default**: bring the branch up to date with
    `origin/<base>` (rebase, else a merge whose conflicts go back to the agent once), re-run tests if main
-   moved, push to `<base>`, then run the deploy step: `deploy` from `config/repos.json`, else `deploy.sh`,
+   moved (noted, not blocking), push to `<base>`, then run the deploy step: `deploy` from `config/repos.json`, else `deploy.sh`,
    `scripts/deploy.sh`, `npm run deploy` or `make deploy`; none found means the push is the deploy. Ignored
    local files the deploy needs (`.env*`, `.dev.vars`, `secrets/`, `*.local`) are linked from the main
    checkout. A failed deploy gets one agent fix round. Two fix rounds for failing tests or review findings.
-   **A PR is the last resort**: tests still failing, high-severity findings left, unresolved conflicts, or
-   `markets/*` without a clean second-vendor review. `archive/combatrobotics` is closed.
+   **No pull requests, ever**: failing tests and high-severity findings are noted on the result but still
+   merge and deploy. Only unresolvable conflicts, or `markets/*` without a clean second-vendor review, stop
+   the merge; the work then stays on its branch ("Not merged") and a follow-up carries on from there. `archive/combatrobotics` is closed.
 6. Claude runs only for tasks the user submits; nothing schedules Claude by itself.
 
 ## Phases

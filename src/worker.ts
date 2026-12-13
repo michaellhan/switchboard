@@ -1,5 +1,5 @@
 // switchboard worker: runs on each Mac, claims tasks from the daemon when this machine has room,
-// runs them in a git worktree on the chosen vendor, tests, gets a second-vendor review, then merges or opens a PR.
+// runs them in a git worktree on the chosen vendor, tests, gets a second-vendor review, then merges into main and deploys.
 import { readFileSync, existsSync, readdirSync, statSync, mkdirSync, symlinkSync, writeFileSync, rmdirSync, rmSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { homedir, hostname, loadavg, cpus } from 'node:os';
@@ -577,15 +577,17 @@ async function runTask(t: Task, plan: Plan) {
       if (c.code !== 0) throw new Error(`commit failed: ${c.err || c.out}`);
     }
 
-    // 5. Merge and deploy by default; a PR is the last resort.
+    // 5. Always merge into main and deploy; no pull requests. Failing tests or review findings don't stop it,
+    // they are noted on the result. Only a repo marked require_review (markets/*: live money) waits for a clean review.
     const high = (review?.findings ?? []).filter((f) => f.severity === 'high');
-    const testsBlock = tests.ran && !tests.ok;
-    const strict = rule.require_review === true; // e.g. markets/*: live money needs a clean second-vendor review
+    const caveats = [
+      tests.ran && !tests.ok ? `tests still fail after ${rounds} fix rounds` : '',
+      high.length ? `${high.length} high-severity review findings left` : '',
+    ].filter(Boolean);
+    if (caveats.length) r.ev('info', `merging anyway: ${caveats.join('; ')}`);
+    const note = caveats.length ? ` (${caveats.join('; ')})` : '';
     let why = '';
-    if (!rule.auto_merge) why = 'repo rule (config/repos.json)';
-    else if (testsBlock) why = `tests still fail after ${rounds} fix rounds`;
-    else if (high.length) why = `${high.length} high-severity review findings remain`;
-    else if (strict && review?.verdict !== 'approve') why = review ? 'review requested changes (this repo needs a clean review)' : 'no second-vendor review ran (this repo needs one)';
+    if (rule.require_review === true && review?.verdict !== 'approve') why = review ? 'the review asked for changes and this repo needs a clean review' : 'no second-vendor review ran and this repo needs one';
     if (!origin) {
       await r.done({ status: 'done_local', result: `committed on local branch ${branch} (repo has no origin)`, url: null });
       return;
@@ -612,22 +614,21 @@ async function runTask(t: Task, plan: Plan) {
           }
         }
         await r.done(dep.status === 'none'
-          ? { status: 'merged', result: `merged into ${base} as ${sha}; ${dep.note}`, url: sha }
+          ? { status: 'merged', result: `merged into ${base} as ${sha}${note}; ${dep.note}`, url: sha }
           : dep.status === 'ok'
-            ? { status: 'deployed', result: `merged into ${base} as ${sha} and deployed (${dep.note})`, url: sha }
-            : { status: 'deploy_failed', result: `merged into ${base} as ${sha}, but the deploy failed: ${dep.note}`, url: sha });
+            ? { status: 'deployed', result: `merged into ${base} as ${sha} and deployed (${dep.note})${note}`, url: sha }
+            : { status: 'deploy_failed', result: `merged into ${base} as ${sha}${note}, but the deploy failed: ${dep.note}`, url: sha });
         await G.removeWorktree(repo, wt, branch, true);
         return;
       }
       why = merged.why;
     }
-    r.ev('info', `opening a PR instead of merging: ${why}`);
+    // Not merged (unresolvable conflicts, or a repo that needs a clean review): the work stays on its branch on
+    // GitHub, no pull request. A follow-up message carries on from there.
+    r.ev('info', `not merged: ${why}`);
     const push = await G.git(wt, 'push', '-q', '-u', 'origin', `HEAD:refs/heads/${branch}`, '--force-with-lease');
-    if (push.code !== 0) { await r.done({ status: 'failed', result: `push failed: ${push.err.trim()}` }); return; }
-    const prBody = `${body}\n\n${review ? `### Review\n${review.summary}\n\n${review.findings.map((f) => `- **${f.severity}** \`${f.file}:${f.line}\`: ${f.claim}\n  - evidence: ${f.evidence}`).join('\n')}` : ''}\n\n### Agent summary\n${res.text.slice(0, 6000)}`;
-    const pr = onPath('gh') ? await G.sh('gh', ['pr', 'create', '--head', branch, '--base', base, '--title', title, '--body', prBody], wt, 60000) : { code: 1, out: '', err: 'gh not installed' };
-    const url = pr.code === 0 ? pr.out.trim().split('\n').pop() ?? null : null;
-    await r.done({ status: 'pr_open', result: url ? `PR opened: ${url}` : `pushed ${branch} (PR not opened: ${pr.err.trim().slice(0, 300)})`, url });
+    if (push.code !== 0) { await r.done({ status: 'failed', result: `not merged (${why}), and pushing ${branch} failed: ${push.err.trim()}` }); return; }
+    await r.done({ status: 'not_merged', result: `not merged: ${why}${note}. The work is on branch ${branch}.`, url: null });
     await G.removeWorktree(repo, wt, branch, false);
   } catch (e: any) {
     r.ev('error', String(e?.stack ?? e));
@@ -667,7 +668,7 @@ async function mergeAndPush(r: Run, wt: string, base: string, vendor: string, mo
         const wrapped = onPath('calm') ? `calm ${testCmd}` : testCmd;
         const s = await G.shell(wrapped, wt, 25 * 60000);
         r.ev(s.code === 0 ? 'info' : 'error', `tests after updating from ${base}: ${s.code === 0 ? 'passed' : `failed\n${s.out.slice(-2000)}`}`);
-        if (s.code !== 0) return { ok: false, why: `tests fail after merging the latest ${base}` };
+        // Noted, not blocking: tasks always merge.
       }
     }
     const p = await G.git(wt, 'push', '-q', 'origin', `HEAD:refs/heads/${base}`);
