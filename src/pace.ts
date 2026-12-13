@@ -13,7 +13,12 @@ export interface Snapshot {
   durationMins: number | null;
   observedAt: number;      // unix seconds
   source: string;
+  account?: string;        // which login of the vendor this reading is for; absent = the main one
 }
+
+/** The vendor CLI's ordinary login. More accounts are named folders on each Mac (src/accounts.ts). */
+export const MAIN = 'main';
+export const accountOf = (s: { account?: string | null }) => s.account || MAIN;
 
 export interface WindowVerdict {
   key: string;
@@ -25,10 +30,19 @@ export interface WindowVerdict {
   why: string;
 }
 
-export interface VendorVerdict {
-  vendor: Vendor;
+export interface AccountVerdict {
+  account: string;
   state: State;
   windows: WindowVerdict[];
+  load: number;            // the most-used live window, 0..100 (0 with no reading); what "lowest usage" compares
+}
+
+export interface VendorVerdict {
+  vendor: Vendor;
+  state: State;            // the best account's
+  windows: WindowVerdict[];
+  account?: string;        // the account a task would get now: the one with the most room
+  accounts?: AccountVerdict[]; // every account, best first
 }
 
 const RANK: Record<State, number> = { surplus: 0, green: 1, unknown: 2, amber: 3, red: 4 };
@@ -71,12 +85,31 @@ export function judgeWindow(s: Snapshot, cfg: any, now: number): WindowVerdict {
   };
 }
 
-export function judgeVendor(vendor: Vendor, snaps: Snapshot[], cfg: any, now: number): VendorVerdict {
-  const windows = snaps.filter((s) => s.vendor === vendor).map((s) => judgeWindow(s, cfg, now));
-  if (windows.length === 0) return { vendor, state: cfg.unknown_state?.[vendor] ?? 'unknown', windows };
+function judgeAccount(vendor: Vendor, account: string, snaps: Snapshot[], cfg: any, now: number): AccountVerdict {
+  const windows = snaps.map((s) => judgeWindow(s, cfg, now));
+  const live = windows.filter((w) => !w.stale && !w.key.endsWith('.limit_hit')).map((w) => w.usedPct);
+  const load = live.length ? Math.max(...live) : 0;
+  if (windows.length === 0) return { account, state: cfg.unknown_state?.[vendor] ?? 'unknown', windows, load };
   // Surplus (weekly balance about to expire) wins only when every other window is green.
   let state: State = 'green';
   for (const w of windows) state = worst(state, w.state === 'surplus' ? 'green' : w.state);
   if (state === 'green' && windows.some((w) => w.state === 'surplus')) state = 'surplus';
-  return { vendor, state, windows };
+  return { account, state, windows, load };
+}
+
+// Which account goes first: one whose weekly balance is about to expire, then any with room (least used first),
+// then amber, then red. A task already running on an account counts as a little use the readings don't show yet.
+const BUCKET: Record<State, number> = { surplus: 0, green: 1, unknown: 1, amber: 2, red: 3 };
+const BUSY_PCT = 3;
+
+/** A vendor's verdict is its best account's. accounts: the ones that count (default: main and any with a reading);
+ *  busy: tasks running now on each account. */
+export function judgeVendor(vendor: Vendor, snaps: Snapshot[], cfg: any, now: number, o: { accounts?: string[]; busy?: Record<string, number> } = {}): VendorVerdict {
+  const mine = snaps.filter((s) => s.vendor === vendor);
+  const names = o.accounts?.length ? [...new Set(o.accounts)] : [...new Set([MAIN, ...mine.map(accountOf)])];
+  const key = (a: AccountVerdict) => BUCKET[a.state] * 1000 + a.load + BUSY_PCT * (o.busy?.[a.account] ?? 0);
+  const accounts = names.map((a) => judgeAccount(vendor, a, mine.filter((s) => accountOf(s) === a), cfg, now))
+    .sort((a, b) => key(a) - key(b) || Number(b.account === MAIN) - Number(a.account === MAIN) || a.account.localeCompare(b.account));
+  const best = accounts[0];
+  return { vendor, state: best.state, windows: best.windows, account: best.account, accounts };
 }

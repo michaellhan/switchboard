@@ -15,6 +15,15 @@ DIR = os.path.join(HOME, ".switchboard")
 CFG = os.path.join(DIR, "client.json")
 LAST = os.path.join(DIR, "last-post.json")
 MIN_INTERVAL = 120  # seconds between identical posts
+ACCOUNTS = os.path.join(DIR, "accounts", "claude") + os.sep
+
+
+def account():
+    """Which login this session runs as: "main", or the name of the account folder it was started in
+    (CLAUDE_CONFIG_DIR=~/.switchboard/accounts/claude/<name>, see bin/sb-account)."""
+    d = os.environ.get("CLAUDE_CONFIG_DIR", "").rstrip("/")
+    name = d[len(ACCOUNTS):] if d.startswith(ACCOUNTS) else ""
+    return name if name and "/" not in name else "main"
 
 
 def load(path, default):
@@ -30,7 +39,7 @@ def post(cfg, rl):
         cfg.get("url", "http://127.0.0.1:7788").rstrip("/") + "/api/quota/claude",
         data=json.dumps({"rate_limits": rl}).encode(),
         headers={"content-type": "application/json", "x-sb-host": cfg.get("host") or socket.gethostname(),
-                 "x-sb-token": cfg.get("token", "")},
+                 "x-sb-token": cfg.get("token", ""), "x-sb-account": account()},
         method="POST",
     )
     urllib.request.urlopen(req, timeout=3).read()
@@ -40,6 +49,9 @@ def maybe_forward(cfg, data):
     rl = data.get("rate_limits")
     if not rl:
         return
+    global LAST
+    if account() != "main":
+        LAST = os.path.join(DIR, "last-post-%s.json" % account())
     last = load(LAST, {})
     if last.get("rl") == rl and time.time() - last.get("at", 0) < MIN_INTERVAL:
         return
@@ -75,7 +87,7 @@ def maybe_brain_sync():
 
 def own_line(data):
     rl = data.get("rate_limits") or {}
-    parts = [(data.get("model") or {}).get("display_name", "")]
+    parts = [(data.get("model") or {}).get("display_name", ""), "" if account() == "main" else account()]
     for key, label in (("five_hour", "5h"), ("seven_day", "wk")):
         w = rl.get(key)
         if w and isinstance(w.get("used_percentage"), (int, float)):
@@ -94,12 +106,13 @@ def main():
         maybe_forward(cfg, data)
     except Exception:
         pass
-    if cfg.get("brain_sync", True):
+    if cfg.get("brain_sync", True) and account() == "main":
         try:
             maybe_brain_sync()
         except Exception:
             pass
-    chain = cfg.get("chain")
+    # The chained command (budget-auto, say) reads the main account's usage; another account's would mislead it.
+    chain = cfg.get("chain") if account() == "main" else None
     if chain:
         try:
             out = subprocess.run(chain, shell=True, input=raw, capture_output=True, text=True, timeout=5)

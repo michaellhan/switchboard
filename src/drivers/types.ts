@@ -8,6 +8,7 @@ export interface RunOpts {
   model: string;
   effort?: string | null;      // reasoning effort (low, medium, high, max); nothing = the vendor's default
   billing: 'subscription' | 'api';
+  account?: string | null;     // which of the vendor's logins to run as (src/accounts.ts); nothing = the main one
   sessionId?: string | null;   // resume this session/thread
   readOnly?: boolean;          // reviewers: no edits, no commands with side effects
   mode?: Mode;                 // permission mode for this turn (default ask); readOnly wins

@@ -4,6 +4,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { DatabaseSync } from 'node:sqlite';
 import type { Tasks, Task } from '../tasks.ts';
 import type { Store } from '../store.ts';
+import type { Vendor, VendorVerdict } from '../pace.ts';
 import { pushFeature } from './push.ts';
 import { input } from './input.ts';
 import { follow } from './follow.ts';
@@ -34,6 +35,8 @@ export interface Ctx {
   notify(title: string, body: string): void;
   /** Queue a task the way POST /api/tasks does (repo, prompt, class?, vendor?, mode?, ...). Returns the task or throws. */
   submit(body: Record<string, unknown>): Promise<Task>;
+  /** A vendor's quota verdict now, over the accounts the workers are signed in to (its best account's). */
+  verdict?(vendor: Vendor): VendorVerdict;
 }
 
 export interface Feature {

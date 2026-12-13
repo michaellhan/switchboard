@@ -374,7 +374,7 @@ function answers(ctx: Ctx, t: Task): string[] {
 
 function verdicts(ctx: Ctx): Record<string, VendorVerdict> {
   const snaps = ctx.store.latest(), cfg = ctx.routing(), t = ctx.now();
-  return Object.fromEntries(VENDORS.map((v) => [v, judgeVendor(v, snaps, cfg, t)]));
+  return Object.fromEntries(VENDORS.map((v) => [v, ctx.verdict?.(v) ?? judgeVendor(v, snaps, cfg, t)]));
 }
 /** Vendors some live worker can run (for this repo, when one is given). No worker seen at all: assume all three. */
 function offered(ctx: Ctx, repo?: string): string[] {

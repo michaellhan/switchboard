@@ -1,7 +1,7 @@
 // Runs unmodified `claude -p` with stream-json in and out, on the user's own login.
 // Permission prompts come back as control_request/can_use_tool messages and are answered from the phone.
 import { spawn } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import type { Driver, RunOpts, RunResult } from './types.ts';
 import { RATE_LIMIT_RE, SHOWN } from './types.ts';
@@ -9,6 +9,8 @@ import { parseRateLimitEvent } from '../readers/claude.ts';
 import { withSecs } from '../follow.ts';
 import { NO_ONE } from './types.ts';
 import { fromClaude, claudeAnswers } from '../control.ts';
+import { accountEnv, mcpFile } from '../accounts.ts';
+import { MAIN } from '../pace.ts';
 
 // ask mode: Bash runs inside Claude Code's sandbox (writes limited to the worktree, network off) and is
 // auto-approved there; edits inside the worktree are auto-accepted; anything else asks the phone.
@@ -32,6 +34,8 @@ export function claudeArgs(o: RunOpts): string[] {
   const deny = [...(o.tools?.deny ?? []), ...(o.ask && (mode === 'ask' || mode === 'auto') ? [] : ['AskUserQuestion'])];
   if (deny.length) a.push('--disallowedTools', deny.join(','));
   for (const d of o.addDirs ?? []) a.push('--add-dir', d);
+  // Another account's folder has no ~/.claude.json of the user's, so their own MCP servers are handed over.
+  if (o.account && o.account !== MAIN && o.billing !== 'api' && existsSync(mcpFile(o.account))) a.push('--mcp-config', mcpFile(o.account));
   if (o.onPartial) a.push('--include-partial-messages'); // text and reasoning as they are written (stream_event lines)
   if (o.schema) a.push('--json-schema', JSON.stringify(o.schema));
   if (o.sessionId) { a.push('--resume', o.sessionId); if (o.fork) a.push('--fork-session'); }
@@ -89,8 +93,10 @@ export function claudePartials(o: Pick<RunOpts, 'onPartial'>, now: () => number 
 export const claudeDriver = (bin = 'claude'): Driver => ({
   vendor: 'claude',
   run: (o) => new Promise<RunResult>((resolve) => {
-    const env = { ...process.env };
-    if (o.billing !== 'api') delete env.ANTHROPIC_API_KEY; // subscription runs must not silently bill the API key
+    const env: NodeJS.ProcessEnv = { ...process.env };
+    delete env.CLAUDE_CONFIG_DIR; // the account is chosen here, not by whatever started the worker
+    if (o.billing !== 'api') { delete env.ANTHROPIC_API_KEY; Object.assign(env, accountEnv('claude', o.account)); } // subscription runs must not silently bill the API key
+    const account = o.billing !== 'api' && o.account ? o.account : MAIN;
     const p = spawn(bin, claudeArgs(o), { cwd: o.cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
     // A fork gets its own id, so the one it was copied from must not be reported back.
     let sessionId: string | null = o.fork ? null : o.sessionId ?? null;
@@ -125,7 +131,7 @@ export const claudeDriver = (bin = 'claude'): Driver => ({
           break;
         case 'rate_limit_event': {
           const snaps = parseRateLimitEvent(d, Math.floor(Date.now() / 1000));
-          if (snaps.length) o.onQuota?.(snaps);
+          if (snaps.length) o.onQuota?.(snaps.map((s) => ({ ...s, account })));
           if (d.rate_limit_info?.status === 'rejected') o.onEvent('limit', `Claude ${d.rate_limit_info.rateLimitType ?? ''} limit reached`);
           break;
         }

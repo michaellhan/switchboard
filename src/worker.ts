@@ -6,6 +6,8 @@ import { homedir, hostname, loadavg, cpus } from 'node:os';
 import { execFile, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { claudeDriver } from './drivers/claude.ts';
+import { MULTI, accountEnv, accountFolders, syncAccount } from './accounts.ts';
+import { MAIN } from './pace.ts';
 import { codexDriver } from './drivers/codex.ts';
 import { agyDriver } from './drivers/agy.ts';
 import { SHOWN, NO_ONE, type Driver, type RunOpts, type RunResult, type SentFile, type Asked } from './drivers/types.ts';
@@ -59,8 +61,8 @@ function onPath(cmd: string) {
   return (process.env.PATH ?? '').split(':').some((d) => d && existsSync(join(d, cmd)));
 }
 
-function run(cmd: string, args: string[], timeoutMs = 30000): Promise<{ code: number; out: string }> {
-  return new Promise((resolve) => execFile(cmd, args, { timeout: timeoutMs, encoding: 'utf8', cwd: HOME }, (e: any, out, err) =>
+function run(cmd: string, args: string[], timeoutMs = 30000, env: Record<string, string> = {}): Promise<{ code: number; out: string }> {
+  return new Promise((resolve) => execFile(cmd, args, { timeout: timeoutMs, encoding: 'utf8', cwd: HOME, env: { ...process.env, ...env } }, (e: any, out, err) =>
     resolve({ code: e ? (typeof e.code === 'number' ? e.code : 1) : 0, out: `${out}\n${err}` })));
 }
 
@@ -73,10 +75,31 @@ async function vendorsAvailable(): Promise<string[]> {
     onPath('codex') || CODEX_BIN !== 'codex' ? run(CODEX_BIN, ['login', 'status']) : null,
     onPath('agy') ? run('agy', ['-p', '/usage', '--output-format', 'text'], 60000) : null,
   ]);
-  if (c && /"loggedIn":\s*true/.test(c.out)) v.push('claude');
-  if (x && x.code === 0 && /logged in/i.test(x.out) && !/not logged in/i.test(x.out)) v.push('codex');
+  if (c && claudeIn(c.out)) v.push('claude');
+  if (x && codexIn(x)) v.push('codex');
   if (a && a.code === 0 && /\d+\s*%/.test(a.out) && !/sign in|log ?in|authenticat/i.test(a.out)) v.push('agy');
   return v;
+}
+
+const claudeIn = (out: string) => /"loggedIn":\s*true/.test(out);
+const codexIn = (r: { code: number; out: string }) => r.code === 0 && /logged in/i.test(r.out) && !/not logged in/i.test(r.out);
+
+/** The accounts each vendor can run as on this Mac: its main login, plus every account folder that is signed in
+ *  (bin/sb-account add). Each folder's shared settings are refreshed on the way. Never reads a login. */
+async function accountsAvailable(vendors: string[]): Promise<Record<string, string[]>> {
+  const out: Record<string, string[]> = {};
+  for (const v of MULTI) {
+    if (!vendors.includes(v)) continue;
+    out[v] = [MAIN];
+    if (process.env.SB_VENDORS) continue; // tests
+    for (const name of accountFolders(v)) {
+      try { syncAccount(v, name); } catch {}
+      const env = accountEnv(v, name);
+      const ok = v === 'claude' ? claudeIn((await run('claude', ['auth', 'status'], 30000, env)).out) : codexIn(await run(CODEX_BIN, ['login', 'status'], 30000, env));
+      if (ok) out[v].push(name);
+    }
+  }
+  return out;
 }
 
 function listRepos(): string[] {
@@ -104,14 +127,18 @@ function freeMemPct(): number {
 
 const CODEX_BIN = process.env.SB_CODEX_BIN ?? (onPath('codex') || !existsSync(BUNDLED_CODEX) ? 'codex' : BUNDLED_CODEX);
 
-let caps = { vendors: [] as string[], repos: [] as string[], xcode: false, at: 0, models: {} as Record<string, string[]>, connectors: [] as string[], cards: {} as Record<string, Card> };
+let caps = { vendors: [] as string[], accounts: {} as Record<string, string[]>, repos: [] as string[], xcode: false, at: 0, models: {} as Record<string, string[]>, connectors: [] as string[], cards: {} as Record<string, Card> };
 // What each repo here is (its README's opening, folders, live address), for the daemon's project guess: sent after
 // every refresh, since the daemon's own Mac may not have the repo.
 let cardsSent = -1;
 async function refreshCaps() {
   const vendors = await vendorsAvailable();
   // The app-server restarts when its flags change, so they are only looked at again while nothing runs.
-  if (vendors.includes('codex') && (!caps.at || running.size === 0)) { const a = await codexAskArgs(); codexAsks = a.length > 0; codexClient.configure(a, {}); }
+  const accounts = await accountsAvailable(vendors);
+  if (vendors.includes('codex') && (!caps.at || running.size === 0)) {
+    const a = await codexAskArgs(); codexAsks = a.length > 0;
+    for (const name of accounts.codex ?? [MAIN]) codexFor(name).configure(a, accountEnv('codex', name));
+  }
   const models = await offeredModels(vendors);
   if (!process.env.SB_VENDORS) await addExtras(vendors, models);
   // The claude.ai connectors (Gmail, Google Calendar, …) this Mac's Claude Code has. A failed check keeps the last list.
@@ -122,7 +149,7 @@ async function refreshCaps() {
   } else connectors = [];
   const repos = listRepos(), cards: Record<string, Card> = {};
   for (const r of repos) { try { cards[r] = card(r, PROJECTS); } catch {} }
-  caps = { vendors, repos, xcode: existsSync('/Applications/Xcode.app'), at: now(), models, connectors, cards };
+  caps = { vendors, accounts, repos, xcode: existsSync('/Applications/Xcode.app'), at: now(), models, connectors, cards };
   sweepAttachments();
 }
 
@@ -235,7 +262,28 @@ const withModels = (vendor: string, d: Driver): Driver => ({
     return d.run(tuned(vendor, m ? { ...o, model: m } : o));
   },
 });
-const DRIVERS: Record<string, Driver> = { claude: claudeDriver(), codex: withModels('codex', codexDriver(codexClient)), agy: withModels('agy', agyDriver()) };
+// One Codex app-server per account: each runs with its own CODEX_HOME and reports its own quota.
+const codexClients = new Map<string, CodexClient>([[MAIN, codexClient]]);
+const codexDrivers = new Map<string, Driver>();
+function codexFor(account?: string | null): CodexClient {
+  const name = account || MAIN;
+  let c = codexClients.get(name);
+  if (!c) {
+    c = new CodexClient((snaps) => { api('POST', '/api/quota/snapshots', { snaps }).catch(() => {}); }, CODEX_BIN, codexClient.args, accountEnv('codex', name));
+    c.account = name;
+    codexClients.set(name, c);
+  }
+  return c;
+}
+const codexAs: Driver = {
+  vendor: 'codex',
+  run(o) {
+    const name = o.account || MAIN;
+    if (!codexDrivers.has(name)) codexDrivers.set(name, codexDriver(codexFor(name)));
+    return codexDrivers.get(name)!.run(o);
+  },
+};
+const DRIVERS: Record<string, Driver> = { claude: claudeDriver(), codex: withModels('codex', codexAs), agy: withModels('agy', agyDriver()) };
 
 // Extra models (config/routing.json "extra") run on a second Codex app-server that knows their providers.
 // Every run's token cost goes to the spend ledger here, so the monthly cap counts fixes and retries too.
@@ -263,6 +311,7 @@ function record(task: number, vendor: string, o: RunOpts, res: RunResult, t0: nu
 async function meter(r: Run, vendor: string, o: RunOpts): Promise<RunResult> {
   const t0 = Date.now(), w0 = r.waitedMs;
   r.box.turn();
+  if (o.account === undefined && r.accounts[vendor]) o = { ...o, account: r.accounts[vendor] };
   const res = await DRIVERS[vendor].run(o);
   r.follow.stop();
   await r.show(true); // the pictures this turn left in the outbox
@@ -314,6 +363,8 @@ class Run {
   waitedMs = 0;
   /** Notes earlier tasks in this project left (project memory); goes with the rules of every turn. */
   memory = '';
+  /** The account each vendor runs as in this task (the implementer's, the reviewer's); the main one when not named. */
+  accounts: Record<string, string> = {};
   constructor(t: Task) {
     this.t = t;
     this.mode = asMode(t.mode);
@@ -494,7 +545,7 @@ const folderRules = (dir: string, inside: string[]) => [
   'Finish with the answer itself, written for the user.',
 ].join('\n');
 
-type Plan = { vendor: string; model: string; billing: string; reviewer?: any; budgetUsd: number; followup?: string[]; followupFiles?: Att[]; sameSession?: boolean;
+type Plan = { vendor: string; account?: string; model: string; billing: string; reviewer?: any; budgetUsd: number; followup?: string[]; followupFiles?: Att[]; sameSession?: boolean;
   /** hold: stop once the work is committed and tested, before review and merge (a race's contender, a split's part).
    *  finish: the work is already on the task's branch; go straight to review, merge and deploy.
    *  merge: branches of a split's parts to bring into the worktree, in order, before the agent starts. */
@@ -604,7 +655,7 @@ async function learn(t: Task) {
   try {
     // Not through meter(): that belongs to a task that is running, and this one is over.
     const o: RunOpts = {
-      cwd, prompt: q.prompt, model: q.model ?? '', billing: 'subscription', sessionId: q.session, fork: true, readOnly: true, schema: q.schema, timeoutMs: ms, signal: ac.signal,
+      cwd, prompt: q.prompt, model: q.model ?? '', billing: 'subscription', account: q.account, sessionId: q.session, fork: true, readOnly: true, schema: q.schema, timeoutMs: ms, signal: ac.signal,
       tools: q.vendor === 'claude' ? toolRules([], caps.connectors, 'plan') : undefined, onEvent: () => {}, approve: async () => false,
     };
     const t0 = Date.now();
@@ -636,7 +687,11 @@ async function runScratch(r: Run, t: Task, plan: Plan) {
   });
   await r.set({ sessionId: res.sessionId, attempts: (t.attempts ?? 0) + 1 });
   if (r.ac.signal.aborted) return r.done({});
-  if (res.rateLimited) return r.done({ status: 'held', result: `${plan.vendor} hit its usage limit; press Retry after a reset` });
+  if (res.rateLimited) {
+    await api('POST', '/api/quota/mark-limited', { vendor: plan.vendor, account: plan.account }).catch(() => {});
+    const more = (caps.accounts[plan.vendor] ?? []).length > 1;
+    return r.done({ status: 'held', result: `${plan.vendor}${more ? ` account ${plan.account ?? MAIN}` : ''} hit its usage limit; press Retry ${more ? 'to carry on with another account' : 'after a reset'}` });
+  }
   if (!res.ok) return r.done({ status: 'failed', result: res.error ?? 'no result' });
   const files = readdirSync(dir).filter((f) => !f.startsWith('.'));
   const where = files.length ? `\n\nFiles (${files.length}) in ${dir} on ${HOST}: ${files.slice(0, 12).join(', ')}${files.length > 12 ? ', …' : ''}` : '';
@@ -664,6 +719,8 @@ async function createProject(r: Run, t: Task): Promise<void> {
 
 async function runTask(t: Task, plan: Plan) {
   const r = new Run(t);
+  if (plan.reviewer?.account) r.accounts[plan.reviewer.vendor] = plan.reviewer.account;
+  if (plan.account) r.accounts[plan.vendor] = plan.account;
   await recall(r);
   const open = opening(t, plan);
   if (t.repoMode === 'none' || t.repoMode === 'folder') {
@@ -702,22 +759,26 @@ async function runTask(t: Task, plan: Plan) {
     logFollowups(r, plan);
     let files = await firstFiles(r, t, plan, session);
     let res: RunResult | null = finishOnly ? { ok: true, rateLimited: false, text: '', sessionId: session, costUsd: 0 } : null;
-    const tried: string[] = [];
-    for (let attempt = 0; attempt < (finishOnly ? 0 : 3); attempt++) {
+    const tried: string[] = [], triedAccounts: string[] = [];
+    for (let attempt = 0; attempt < (finishOnly ? 0 : 4); attempt++) {
       res = await converse(r, { vendor, model, billing, cwd: wt, prompt, files, rules: TASK_RULES, session, budgetUsd: plan.budgetUsd, timeoutMs });
       if (r.ac.signal.aborted) break;
       await r.set({ sessionId: res.sessionId, attempts: (t.attempts ?? 0) + 1 });
       if (!res.rateLimited) break;
-      tried.push(vendor);
-      r.ev('limit', `${vendor} hit its usage limit; handing off`);
-      await api('POST', '/api/quota/mark-limited', { vendor }).catch(() => {});
-      const next = await api('POST', `/api/tasks/${t.id}/reroute`, { exclude: tried, vendors: caps.vendors }).catch(() => null);
-      if (!next?.pick) { await r.done({ status: 'held', result: `all available vendors are at their limits (${tried.join(', ')}); press Retry after a reset` }); return; }
+      // Another account of the same vendor goes first; a vendor is out once every account of it here was tried.
+      const was = r.accounts[vendor] ?? MAIN;
+      triedAccounts.push(`${vendor}/${was}`);
+      if ((caps.accounts[vendor] ?? [MAIN]).every((a) => triedAccounts.includes(`${vendor}/${a}`))) tried.push(vendor);
+      r.ev('limit', `${vendor}${(caps.accounts[vendor] ?? []).length > 1 ? ` account ${was}` : ''} hit its usage limit; handing off`);
+      await api('POST', '/api/quota/mark-limited', { vendor, account: was }).catch(() => {});
+      const next = await api('POST', `/api/tasks/${t.id}/reroute`, { exclude: tried, excludeAccounts: triedAccounts, vendors: caps.vendors }).catch(() => null);
+      if (!next?.pick) { await r.done({ status: 'held', result: `all available vendors are at their limits (${triedAccounts.join(', ')}); press Retry after a reset` }); return; }
       const d = await G.diffText(wt, startRef, 20000);
       prompt = `${open.prompt.includes(t.prompt) ? open.prompt : `${t.prompt}\n\n${open.prompt}`}\n\nAnother agent (${vendor}) started this task and stopped at its usage limit. Its work so far is already in this worktree:\n\n${d.text || '(no changes yet)'}\n\nContinue from here.`;
       vendor = next.pick.vendor; model = next.pick.model; billing = next.pick.billing; session = null;
+      if (next.pick.account) r.accounts[vendor] = next.pick.account; else delete r.accounts[vendor];
       files = [...await r.fetch([...(t.attachments ?? []), ...(plan.followupFiles ?? [])]), ...await r.links([t.prompt, ...(plan.followup ?? [])].join('\n\n'))]; // the next agent starts fresh, so it gets them all
-      await r.set({ vendor, model, billing });
+      await r.set({ vendor, account: r.accounts[vendor] ?? null, model, billing });
     }
     if (r.ac.signal.aborted) { await r.done({}); return; }
     if (!res || !res.ok) { await r.done({ status: 'failed', result: res?.error ?? 'no result' }); return; }
@@ -1021,7 +1082,7 @@ async function sideChat(q: { id: number; text: string; task: Task; earlier?: num
     const from = sameVendor ? t.sideSession ?? t.sessionId : null;
     let made = false;
     if (from && vendor === 'claude' && !existsSync(home)) { mkdirSync(home, { recursive: true }); made = true; }
-    const base = { model, billing: 'subscription' as const, readOnly: true, timeoutMs: 15 * 60000, onEvent: () => {}, approve: async () => false,
+    const base = { model, billing: 'subscription' as const, account: vendor === t.vendor ? t.account : undefined, readOnly: true, timeoutMs: 15 * 60000, onEvent: () => {}, approve: async () => false,
       tools: vendor === 'claude' ? toolRules(t.tools ?? [], caps.connectors, 'plan') : undefined };
     let res: RunResult | null = null;
     if (from && vendor !== 'agy') {
@@ -1058,14 +1119,14 @@ async function tick() {
   // The daemon can only read quota for vendors signed in on its own Mac; report Codex's from here.
   if (caps.vendors.includes('codex') && now() - lastQuota > 300) {
     lastQuota = now();
-    codexClient.poll().catch(() => {}); // snapshots go to the daemon through the client's callback
+    for (const name of caps.accounts.codex ?? [MAIN]) codexFor(name).poll().catch(() => {}); // snapshots go to the daemon through each client's callback
   }
   const lim = limits();
   const load = loadavg()[0] / cpus().length;
   const mem = freeMemPct();
   const room = running.size - asking.size < lim.max_running && load < lim.max_load_per_core && mem >= lim.min_free_mem_pct;
   const res = await api('POST', '/api/worker/heartbeat', {
-    host: HOST, vendors: caps.vendors, repos: caps.repos, xcode: caps.xcode, running: [...running.keys()], models: caps.models,
+    host: HOST, vendors: caps.vendors, accounts: caps.accounts, repos: caps.repos, xcode: caps.xcode, running: [...running.keys()], models: caps.models,
     load: Number(load.toFixed(2)), freeMemPct: mem, room, maxRunning: lim.max_running, head: gitHead().slice(0, 7),
     apiKey: !!process.env.ANTHROPIC_API_KEY, connectors: caps.connectors,
     ...(cardsSent !== caps.at ? { cards: caps.cards } : {}),
@@ -1092,11 +1153,11 @@ function gitHead(): string {
 async function main() {
   await refreshCaps();
   const head = gitHead();
-  console.log(`switchboard worker ${HOST} ${head.slice(0, 7)} → ${URL_}; vendors: ${caps.vendors.join(', ') || 'none'}; ${caps.repos.length} repos`);
+  console.log(`switchboard worker ${HOST} ${head.slice(0, 7)} → ${URL_}; vendors: ${caps.vendors.map((v) => ((caps.accounts[v] ?? []).length > 1 ? `${v} (${caps.accounts[v].join(', ')})` : v)).join(', ') || 'none'}; ${caps.repos.length} repos`);
   for (;;) {
     try { await tick(); } catch (e: any) { console.error(`tick: ${e.message}`); }
     // Pick up deploys (repo-sync / git pull) only when idle, so running tasks are never cut off.
-    if (running.size === 0 && sideBusy === 0 && head && gitHead() && gitHead() !== head) { console.log('new code; restarting'); codexClient.stop(); process.exit(0); }
+    if (running.size === 0 && sideBusy === 0 && head && gitHead() && gitHead() !== head) { console.log('new code; restarting'); for (const c of codexClients.values()) c.stop(); process.exit(0); }
     await new Promise((r) => setTimeout(r, 10000));
   }
 }

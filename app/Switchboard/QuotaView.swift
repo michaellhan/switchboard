@@ -133,25 +133,45 @@ struct VendorCard: View {
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(Tint.quota(verdict.state))
             }
-            ForEach(verdict.windows) { w in
-                VStack(alignment: .leading, spacing: 5) {
-                    HStack(alignment: .firstTextBaseline) {
-                        Text(w.label.capitalized).font(.caption).foregroundStyle(Theme.muted)
-                        Spacer()
-                        if let used = w.usedPct {
-                            Text("\(Int(used.rounded()))%").font(.callout.monospaced().weight(.medium))
+            if let accounts = verdict.accounts, accounts.count > 1 {
+                // Several logins: each with its own meters, the one the next task goes to first.
+                ForEach(Array(accounts.enumerated()), id: \.element.id) { i, a in
+                    Rectangle().fill(Theme.rule).frame(height: 1)
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(a.account).font(.callout.weight(.semibold))
+                        if i == 0 && a.state != "red" {
+                            Text("next task").font(.caption2.weight(.semibold)).foregroundStyle(Theme.muted)
                         }
+                        Spacer()
+                        Text(Tint.quotaWord(a.state)).font(.caption2.weight(.semibold)).foregroundStyle(Tint.quota(a.state))
                     }
-                    Meter(value: (w.usedPct ?? 0) / 100, color: Tint.quota(w.state))
-                    Text(resetLine(w)).font(.caption2).foregroundStyle(Theme.muted)
+                    meters(a.windows)
                 }
-            }
-            if verdict.windows.isEmpty {
-                Text("No reading yet.").font(.callout).foregroundStyle(Theme.muted)
+            } else {
+                meters(verdict.windows)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .card()
+    }
+
+    @ViewBuilder private func meters(_ windows: [QuotaWindow]) -> some View {
+        ForEach(windows) { w in
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(alignment: .firstTextBaseline) {
+                    Text(w.key.hasSuffix(".limit_hit") ? "Limit reached" : w.label.capitalized).font(.caption).foregroundStyle(Theme.muted)
+                    Spacer()
+                    if let used = w.usedPct {
+                        Text("\(Int(used.rounded()))%").font(.callout.monospaced().weight(.medium))
+                    }
+                }
+                Meter(value: (w.usedPct ?? 0) / 100, color: Tint.quota(w.state))
+                Text(resetLine(w)).font(.caption2).foregroundStyle(Theme.muted)
+            }
+        }
+        if windows.isEmpty {
+            Text("No reading yet.").font(.callout).foregroundStyle(Theme.muted)
+        }
     }
 
     private func resetLine(_ w: QuotaWindow) -> String {

@@ -13,10 +13,20 @@ struct QuotaWindow: Codable, Identifiable {
     var label: String { (key.split(separator: ".").last.map(String.init) ?? key).replacingOccurrences(of: "_", with: " ") }
 }
 
-struct VendorVerdict: Codable {
-    let vendor: String
+/// One login of a vendor (the CLI's own is "main"; more are added with bin/sb-account).
+struct AccountVerdict: Codable, Identifiable {
+    let account: String
     let state: String
     let windows: [QuotaWindow]
+    var id: String { account }
+}
+
+struct VendorVerdict: Codable {
+    let vendor: String
+    let state: String        // the best account's
+    let windows: [QuotaWindow]
+    /// Every account, the one the next task goes to first (absent from an older daemon).
+    var accounts: [AccountVerdict]? = nil
 }
 
 struct Pick: Codable {

@@ -45,6 +45,33 @@ It reads the daemon url, host name and token from `~/.switchboard/client.json`; 
 `~/.switchboard/worker.env` (`SB_VENDORS=codex,agy` to keep a vendor off this Mac, `ANTHROPIC_API_KEY` to
 allow API overflow here). Log: `~/Library/Logs/switchboard-worker.log`. It only picks up new code when idle.
 
+## More than one account (Claude, Codex)
+
+Each vendor's ordinary login is the account `main`. To add another subscription of your own, sign it in on each Mac
+that should use it, under the same name on both:
+
+```bash
+~/projects/ai/switchboard/bin/sb-account add claude second
+```
+
+That makes `~/.switchboard/accounts/claude/second` and runs the CLI's own sign-in there (`claude auth login` with
+`CLAUDE_CONFIG_DIR`, `codex login` with `CODEX_HOME`): pick the other account in the browser. Switchboard never sees
+the login; it only tells the unmodified CLI which folder to use. The worker notices within 10 minutes.
+
+- A task goes to the account with the lowest usage (its most-used live window; an account with a weekly balance about
+  to expire goes first, one at its limit last). The Quota pane shows every account and which gets the next task.
+- A task's follow-ups stay on the account that holds its session while that account has room. When an account hits
+  its limit mid-task, the task carries on with another account of the same vendor, then with another vendor.
+- The folder shares `main`'s settings, skills and rules (links, refreshed by the worker) and gets your own MCP
+  servers. Connector tasks (Gmail, Calendar, ...) always run as `main`, whose connectors the worker reports.
+- Readings: Codex accounts are read directly every 5 minutes. A Claude account is read by the status line when you
+  use it yourself (`bin/sb-account run claude second`), and from its task runs when Claude says how full it is or
+  that it is at its limit; with no reading yet it counts as unused.
+- `bin/sb-account list` shows what is signed in here; `remove` signs out and deletes the folder.
+- Antigravity has no documented way to keep a second login, so it stays one account.
+- The vendors' terms are about your own use: several subscriptions of yours is one thing, pooling other people's
+  accounts is not allowed by any of the three.
+
 ## Each Mac (brain: shared memory)
 
 ```bash

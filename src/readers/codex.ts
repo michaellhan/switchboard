@@ -36,6 +36,8 @@ export class CodexClient {
   onRateLimits: (snaps: Snapshot[]) => void;
   lastError = '';
   bin: string;
+  /** Which login this app-server runs as (its CODEX_HOME is in env); its quota readings carry the name. */
+  account: string | undefined;
 
   args: string[];
   env: Record<string, string>;
@@ -45,6 +47,7 @@ export class CodexClient {
     this.bin = bin;
     this.args = args;
     this.env = env;
+    this.account = undefined;
   }
 
   // New flags or env (e.g. an API key file appeared): restart the app-server so it picks them up.
@@ -100,9 +103,13 @@ export class CodexClient {
       return;
     }
     if (msg.method === 'account/rateLimits/updated') {
-      this.onRateLimits(parseRateLimits(msg.params, Math.floor(Date.now() / 1000), 'codex-notify'));
+      this.onRateLimits(this.tag(parseRateLimits(msg.params, Math.floor(Date.now() / 1000), 'codex-notify')));
     }
     for (const l of this.listeners) l(msg.method, msg.params);
+  }
+
+  private tag(snaps: Snapshot[]): Snapshot[] {
+    return this.account ? snaps.map((s) => ({ ...s, account: this.account })) : snaps;
   }
 
   private send(obj: any) {
@@ -125,7 +132,7 @@ export class CodexClient {
 
   async poll(): Promise<Snapshot[]> {
     const res = await this.request('account/rateLimits/read', null);
-    const snaps = parseRateLimits(res, Math.floor(Date.now() / 1000));
+    const snaps = this.tag(parseRateLimits(res, Math.floor(Date.now() / 1000)));
     this.onRateLimits(snaps);
     return snaps;
   }

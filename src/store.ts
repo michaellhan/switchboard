@@ -2,7 +2,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
-import type { Snapshot, Vendor } from './pace.ts';
+import { accountOf, MAIN, type Snapshot, type Vendor } from './pace.ts';
 
 export class Store {
   db: DatabaseSync;
@@ -21,6 +21,11 @@ export class Store {
         source TEXT PRIMARY KEY, at INTEGER NOT NULL, body TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     `);
+    // Readings are kept per account (a vendor may have several logins); older rows are the main one's.
+    if (!(this.db.prepare('PRAGMA table_info(snapshots)').all() as any[]).some((c) => c.name === 'account')) {
+      this.db.exec(`ALTER TABLE snapshots ADD COLUMN account TEXT NOT NULL DEFAULT '${MAIN}'`);
+    }
+    this.db.exec('CREATE INDEX IF NOT EXISTS snap_vaw ON snapshots(vendor, account, window, observed_at)');
   }
 
   /** A setting made in the apps or the dashboard, as JSON; null when it was never set. */
@@ -33,35 +38,35 @@ export class Store {
   }
 
   addSnapshot(s: Snapshot) {
+    const a = accountOf(s);
     // Skip exact repeats so frequent status-line posts don't bloat the table.
     const last = this.db.prepare(
-      'SELECT used_pct, resets_at FROM snapshots WHERE vendor=? AND window=? ORDER BY observed_at DESC LIMIT 1',
-    ).get(s.vendor, s.window) as any;
+      'SELECT id, used_pct, resets_at FROM snapshots WHERE vendor=? AND account=? AND window=? ORDER BY observed_at DESC, id DESC LIMIT 1',
+    ).get(s.vendor, a, s.window) as any;
     if (last && last.used_pct === s.usedPct && last.resets_at === s.resetsAt) {
-      this.db.prepare('UPDATE snapshots SET observed_at=?, source=? WHERE id=(SELECT id FROM snapshots WHERE vendor=? AND window=? ORDER BY observed_at DESC LIMIT 1)')
-        .run(s.observedAt, s.source, s.vendor, s.window);
+      this.db.prepare('UPDATE snapshots SET observed_at=?, source=? WHERE id=?').run(s.observedAt, s.source, last.id);
       return;
     }
     this.db.prepare(
-      'INSERT INTO snapshots (vendor, window, used_pct, resets_at, duration_mins, observed_at, source) VALUES (?,?,?,?,?,?,?)',
-    ).run(s.vendor, s.window, s.usedPct, s.resetsAt, s.durationMins, s.observedAt, s.source);
+      'INSERT INTO snapshots (vendor, account, window, used_pct, resets_at, duration_mins, observed_at, source) VALUES (?,?,?,?,?,?,?,?)',
+    ).run(s.vendor, a, s.window, s.usedPct, s.resetsAt, s.durationMins, s.observedAt, s.source);
   }
 
+  /** The newest reading of every window of every account. */
   latest(): Snapshot[] {
     const rows = this.db.prepare(`
-      SELECT s.* FROM snapshots s JOIN (
-        SELECT vendor, window, MAX(observed_at) m FROM snapshots GROUP BY vendor, window
-      ) l ON s.vendor=l.vendor AND s.window=l.window AND s.observed_at=l.m`).all() as any[];
+      SELECT * FROM snapshots WHERE id IN (
+        SELECT id FROM (SELECT id, ROW_NUMBER() OVER (PARTITION BY vendor, account, window ORDER BY observed_at DESC, id DESC) n FROM snapshots) WHERE n = 1)`).all() as any[];
     return rows.map((r) => ({
       vendor: r.vendor as Vendor, window: r.window, usedPct: r.used_pct, resetsAt: r.resets_at,
-      durationMins: r.duration_mins, observedAt: r.observed_at, source: r.source,
+      durationMins: r.duration_mins, observedAt: r.observed_at, source: r.source, account: r.account,
     }));
   }
 
-  history(vendor: string, window: string, since: number) {
+  history(vendor: string, window: string, since: number, account = MAIN) {
     return this.db.prepare(
-      'SELECT used_pct, resets_at, observed_at FROM snapshots WHERE vendor=? AND window=? AND observed_at>=? ORDER BY observed_at',
-    ).all(vendor, window, since);
+      'SELECT used_pct, resets_at, observed_at FROM snapshots WHERE vendor=? AND account=? AND window=? AND observed_at>=? ORDER BY observed_at',
+    ).all(vendor, account, window, since);
   }
 
   setRaw(source: string, body: string, at: number) {

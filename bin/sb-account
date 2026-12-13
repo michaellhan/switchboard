@@ -1,0 +1,5 @@
+#!/bin/bash
+# Accounts on this Mac: sign a second (third, ...) Claude or Codex login in to its own folder, so switchboard can
+# send each task to the account with the most quota left. Usage: sb-account list | add|login|run|remove <vendor> <name>
+export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$HOME/.nvm/versions/node/$(ls "$HOME/.nvm/versions/node" 2>/dev/null | tail -1)/bin:/usr/bin:/bin:$PATH"
+exec node --disable-warning=ExperimentalWarning "$(dirname "$0")/../src/account-cli.ts" "$@"

@@ -1,7 +1,7 @@
 // Learns how much of each quota window a task of a given class uses on each vendor, from the quota readings
 // before and after the task, and lets the router avoid starting a task on a vendor that would run out midway.
 import type { DatabaseSync } from 'node:sqlite';
-import type { Snapshot } from './pace.ts';
+import { accountOf, MAIN, type Snapshot } from './pace.ts';
 
 const START_FRESH = 15 * 60; // a start reading older than this says too little about the start
 const SETTLE_WITHIN = 30 * 60; // give up on a run whose end reading hasn't come in by then
@@ -29,11 +29,13 @@ export class Costs {
     `);
   }
 
-  /** The task started running: remember every vendor's latest readings. A retry starts a new measurement. */
-  start(taskId: number, cls: string, snaps: Snapshot[], now: number) {
+  /** The task started running: remember every vendor's latest readings, for the account of each vendor the task
+   *  uses (accounts: vendor -> account; the main one otherwise). A retry starts a new measurement. */
+  start(taskId: number, cls: string, snaps: Snapshot[], now: number, accounts: Record<string, string> = {}) {
     this.db.prepare('DELETE FROM cost_runs WHERE task_id=? AND finished IS NOT NULL').run(taskId);
-    const s: Record<string, { used: number; resetsAt: number | null; at: number }> = {};
-    for (const x of snaps) if (now - x.observedAt <= START_FRESH) s[`${x.vendor}.${x.window}`] = { used: x.usedPct, resetsAt: x.resetsAt, at: x.observedAt };
+    const s: Record<string, any> = {};
+    for (const x of snaps) if (now - x.observedAt <= START_FRESH && accountOf(x) === (accounts[x.vendor] ?? MAIN)) s[`${x.vendor}.${x.window}`] = { used: x.usedPct, resetsAt: x.resetsAt, at: x.observedAt };
+    if (Object.keys(accounts).length) s._accounts = accounts;
     this.db.prepare('INSERT OR IGNORE INTO cost_runs (task_id, cls, started, start_snap) VALUES (?,?,?,?)').run(taskId, cls, now, JSON.stringify(s));
   }
 
@@ -55,7 +57,7 @@ export class Costs {
         const overlap = (this.db.prepare(`SELECT vendors FROM cost_runs WHERE task_id != ? AND started < ? AND COALESCE(finished, ?) > ?`)
           .all(r.task_id, r.finished, now, r.started) as any[]).some((o) => o.vendors == null || vendor in JSON.parse(o.vendors));
         if (overlap) continue;
-        for (const x of snaps.filter((s) => s.vendor === vendor)) {
+        for (const x of snaps.filter((s) => s.vendor === vendor && accountOf(s) === (start._accounts?.[vendor] ?? MAIN))) {
           const key = `${x.vendor}.${x.window}`;
           const s0 = start[key];
           if (!s0) continue;

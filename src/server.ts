@@ -6,7 +6,8 @@ import { homedir } from 'node:os';
 import { execFile, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { Store } from './store.ts';
-import { judgeVendor, type Vendor, type VendorVerdict } from './pace.ts';
+import { judgeVendor, accountOf, MAIN, type Vendor, type VendorVerdict } from './pace.ts';
+import { okAccount, isMulti } from './accounts.ts';
 import { route } from './router.ts';
 import { parseStatusline } from './readers/claude.ts';
 import { CodexClient } from './readers/codex.ts';
@@ -51,10 +52,41 @@ const status: Record<string, { ok: boolean; at: number; msg: string }> = {};
 const plural = (n: number) => `${n} window${n === 1 ? "" : "s"}`;
 const mark = (k: string, ok: boolean, msg: string) => { status[k] = { ok, at: now(), msg }; };
 
-function verdicts(cfg: any): Record<Vendor, VendorVerdict> {
+/** A vendor's accounts that count: the ones a given worker is signed in to, or every live worker's. */
+function accountsOf(vendor: string, w?: any): string[] {
+  const of = (x: any): string[] => { const a = (Array.isArray(x?.accounts?.[vendor]) ? x.accounts[vendor] : []).filter(okAccount); return a.length ? a : [MAIN]; };
+  if (w) return of(w);
+  const live = tasks.workers().filter((x) => now() - x.seenAt < 3600 && (x.vendors ?? []).includes(vendor));
+  return live.length ? [...new Set(live.flatMap(of))] : [MAIN];
+}
+
+/** Tasks running now on each of a vendor's accounts: use the quota readings don't show yet. */
+function busyOn(vendor: string): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const x of tasks.list(200)) if (x.vendor === vendor && ACTIVE.includes(x.status)) out[accountOf(x)] = (out[accountOf(x)] ?? 0) + 1;
+  return out;
+}
+
+/** Every vendor's verdict: its best account's. worker: only the accounts that Mac has; without: accounts
+ *  ("vendor/account") that just hit their limit; mainOnly: a vendor that must run as its main login. */
+function verdicts(cfg: any, o: { worker?: any; without?: string[]; mainOnly?: string[] } = {}): Record<Vendor, VendorVerdict> {
   const snaps = store.latest();
   const t = now();
-  return Object.fromEntries(VENDORS.map((v) => [v, judgeVendor(v, snaps, cfg, t)])) as Record<Vendor, VendorVerdict>;
+  return Object.fromEntries(VENDORS.map((v) => {
+    const accounts = (o.mainOnly?.includes(v) ? [MAIN] : accountsOf(v, o.worker)).filter((a) => !o.without?.includes(`${v}/${a}`));
+    if (!accounts.length) return [v, { vendor: v, state: 'red', windows: [], accounts: [] }];
+    return [v, judgeVendor(v, snaps, cfg, t, { accounts, busy: busyOn(v) })];
+  })) as Record<Vendor, VendorVerdict>;
+}
+
+/** Which Macs are signed in to each account, for the dashboard. */
+function accountHosts(): Record<string, Record<string, string[]>> {
+  const out: Record<string, Record<string, string[]>> = {};
+  for (const w of tasks.workers()) {
+    if (now() - w.seenAt >= 3600) continue;
+    for (const v of w.vendors ?? []) if (VENDORS.includes(v)) for (const a of accountsOf(v, w)) ((out[v] ??= {})[a] ??= []).push(w.host);
+  }
+  return out;
 }
 
 function state() {
@@ -64,7 +96,7 @@ function state() {
   const left = Math.max(0, (cfg.overflow?.monthly_cap_usd ?? 0) - spent);
   const classes = Object.keys(cfg.routes);
   const routes = Object.fromEntries(classes.map((c) => [c, route({ cls: c }, v, cfg, left)]));
-  return { now: now(), vendors: v, snapshots: store.latest(), routes, overflow: { spent, left, enabled: !!cfg.overflow?.enabled }, readers: status, models: cfg.models, modelWarnings: modelProblems(), costs: costs.table(), ...withUncensored(cfg) };
+  return { now: now(), vendors: v, accountHosts: accountHosts(), snapshots: store.latest(), routes, overflow: { spent, left, enabled: !!cfg.overflow?.enabled }, readers: status, models: cfg.models, modelWarnings: modelProblems(), costs: costs.table(), ...withUncensored(cfg) };
 }
 
 // --- readers -------------------------------------------------------------
@@ -117,7 +149,7 @@ function vendorsUsed(id: number, vendor: string | null): Record<string, string> 
   for (const e of tasks.events(id, 0, 5000) as any[]) {
     const rv = /^review by (\w+)\//.exec(e.text);
     if (rv) out[rv[1]] ??= 'review';
-    const h = /^(\w+) hit its usage limit/.exec(e.text);
+    const h = /^(\w+)(?: account [\w-]+)? hit its usage limit/.exec(e.text);
     if (h) out[h[1]] = 'impl';
   }
   if (vendor) out[vendor] = 'impl';
@@ -152,10 +184,10 @@ function extraState(cfg: any) {
 
 // A task the user pinned to an extra model: that model implements, and the vendor the router would have
 // picked for the task reviews it.
-function planForExtra(t: Task, w: any, exclude: string[], cfg: any) {
+function planForExtra(t: Task, w: any, exclude: string[], cfg: any, all: Record<Vendor, VendorVerdict>) {
   const id = t.vendorPin!, e = extras(cfg)[id];
   const normal = (w.vendors ?? []).filter((x: string) => !isExtra(cfg, x));
-  const d = route({ cls: t.taskClass, text: t.prompt }, masked(verdicts(cfg), { only: normal }), cfg, 0);
+  const d = route({ cls: t.taskClass, text: t.prompt }, masked(all, { only: normal }), cfg, 0);
   const running = tasks.list(200).filter((x) => x.id !== t.id && x.vendor === id && ACTIVE.includes(x.status)).length;
   const r = planExtra({ id, e, model: t.modelPin, exclude, worker: w, spent: hostedSpent(cfg), running });
   const reasons = [`you picked ${e.name} · ${t.modelPin}`];
@@ -165,23 +197,50 @@ function planForExtra(t: Task, w: any, exclude: string[], cfg: any) {
   return { ...d, pick: { vendor: id, tier: 'pick', model: t.modelPin!, billing: r.billing } as any, reviewer, fallbacks: [], reasons, budgetUsd: r.budgetUsd };
 }
 
-function planFor(t: Task, w: any, exclude: string[] = []): any {
+/** Put the account on a decision's picks: the one holding the task's session while it has room, else the vendor's
+ *  account with the lowest usage. API-billed and extra-model picks have none. */
+function stamp(d: any, v: Record<Vendor, VendorVerdict>, t: Task) {
+  for (const p of [d.pick, d.reviewer, ...(d.fallbacks ?? [])]) {
+    if (!p || p.billing === 'api' || !VENDORS.includes(p.vendor)) continue;
+    const all = v[p.vendor as Vendor].accounts ?? [];
+    const held = p === d.pick && t.sessionId && t.vendor === p.vendor ? all.find((a) => a.account === accountOf(t) && a.state !== 'red') : undefined;
+    p.account = (held ?? all[0])?.account ?? MAIN;
+    if (p === d.pick && all.length > 1) {
+      d.reasons.push(held
+        ? `${p.vendor} account ${held.account}: the task's session is there`
+        : `${p.vendor} account ${p.account}: the lowest usage of ${all.length} (${all.map((a) => `${a.account} ${a.windows.length ? `${Math.round(a.load)}%` : 'no reading'}${a.state === 'red' ? ', no room' : ''}`).join('; ')})`);
+    }
+  }
+  return d;
+}
+
+function planFor(t: Task, w: any, exclude: string[] = [], without: string[] = []): any {
   const cfg = loadCfg();
-  if (isExtra(cfg, t.vendorPin) && !t.tools.length) return planForExtra(t, w, exclude, cfg);
+  // The claude.ai connectors belong to a login, and a worker reports its main one's.
+  const all = verdicts(cfg, { worker: w, without, mainOnly: t.tools.length ? ['claude'] : [] });
+  exclude = [...exclude, ...VENDORS.filter((k) => without.some((x) => x.startsWith(`${k}/`)) && !(all[k].accounts ?? []).length)];
+  if (isExtra(cfg, t.vendorPin) && !t.tools.length) return stamp(planForExtra(t, w, exclude, cfg, all), all, t);
   const pin = t.tools.length ? 'claude' : t.vendorPin; // connectors live in Claude Code
-  const v = masked(verdicts(cfg), { exclude, only: w.vendors ?? [], pin });
+  const v = masked(all, { exclude, only: w.vendors ?? [], pin });
   // A vendor the user pinned is used even if the task may run it out; otherwise learned costs steer away.
   const d = route({ cls: t.taskClass, text: t.prompt }, v, cfg, overflowLeft(cfg), pin ? undefined : (c, vn) => costs.estimate(c, vn));
   if (d.pick?.billing === 'api' && !w.apiKey) d.pick = null;
   if (t.tools.length) d.reasons.unshift(`uses ${t.tools.join(', ')}: runs on Claude`);
   // A model the user picked runs on its own vendor; after a hand-off the router's choice for the new vendor stands.
   if (t.modelPin && d.pick && d.pick.vendor === t.vendorPin) { d.pick = { ...d.pick, model: t.modelPin }; d.reasons.push(`you picked ${t.modelPin}`); }
-  return d;
+  return stamp(d, v, t);
 }
 
 function workerFresh(host: string) {
   const w = tasks.workers().find((x) => x.host === host);
   return w && now() - w.seenAt < 120 ? w : null;
+}
+
+/** The accounts a worker says it is signed in to, by vendor. */
+function cleanAccounts(m: any): Record<string, string[]> {
+  const out: Record<string, string[]> = {};
+  for (const [k, v] of Object.entries(m ?? {})) if (isMulti(k) && Array.isArray(v)) out[k] = [...new Set(v.filter(okAccount))].slice(0, 12);
+  return out;
 }
 
 function cleanModels(m: any): Record<string, string[]> {
@@ -204,7 +263,7 @@ function heartbeat(b: any) {
   tasks.seenWorker(host, {
     vendors: b.vendors ?? [], repos: (b.repos ?? []).slice(0, 2000), xcode: !!b.xcode, running: b.running ?? [],
     load: b.load, freeMemPct: b.freeMemPct, room: !!b.room, maxRunning: b.maxRunning, apiKey: !!b.apiKey,
-    models: cleanModels(b.models), connectors: (Array.isArray(b.connectors) ? b.connectors : []).slice(0, 50).map((x: any) => String(x).slice(0, 60)),
+    models: cleanModels(b.models), accounts: cleanAccounts(b.accounts), connectors: (Array.isArray(b.connectors) ? b.connectors : []).slice(0, 50).map((x: any) => String(x).slice(0, 60)),
   }, t);
   const running = new Set<number>((b.running ?? []).map(Number));
   for (const id of running) tasks.update(id, { heartbeat: t }, t);
@@ -244,13 +303,13 @@ function heartbeat(b: any) {
     const cfg = loadCfg();
     const more: Record<string, unknown> = {};
     each((f) => f.onPlan?.(ctx, q, d, more, b));
-    if (!tasks.claim(q.id, host, { vendor: d.pick.vendor, model: d.pick.model, billing: d.pick.billing, result: null }, t)) continue;
+    if (!tasks.claim(q.id, host, { vendor: d.pick.vendor, account: d.pick.account ?? null, model: d.pick.model, billing: d.pick.billing, result: null }, t)) continue;
     // What the user sent since it last ran becomes this turn's prompt. Its session lives on the Mac that ran it.
     const sent = tasks.takeMessages(q.id);
     const followup = sent.map((x) => x.text), followupFiles = sent.flatMap((x) => x.attachments);
-    const sameSession = (!q.host || q.host === host) && (!q.vendor || q.vendor === d.pick.vendor);
-    costs.start(q.id, d.taskClass, store.latest(), t);
-    tasks.addEvent(q.id, 'route', `${host}: ${d.pick.vendor}/${d.pick.model} (${d.pick.billing}); reviewer ${d.reviewer ? `${d.reviewer.vendor}/${d.reviewer.model}` : 'none'}\n${d.reasons.join('\n')}`, t);
+    const sameSession = (!q.host || q.host === host) && (!q.vendor || (q.vendor === d.pick.vendor && accountOf(q) === (d.pick.account ?? MAIN)));
+    costs.start(q.id, d.taskClass, store.latest(), t, Object.fromEntries([d.reviewer, d.pick].filter((x) => x?.account).map((x) => [x.vendor, x.account])));
+    tasks.addEvent(q.id, 'route', `${host}: ${d.pick.vendor}/${d.pick.model}${d.pick.account && d.pick.account !== MAIN ? ` as ${d.pick.account}` : ''} (${d.pick.billing}); reviewer ${d.reviewer ? `${d.reviewer.vendor}/${d.reviewer.model}` : 'none'}\n${d.reasons.join('\n')}`, t);
     return {
       ...extra,
       task: tasks.get(q.id),
@@ -349,6 +408,7 @@ const ctx: Ctx = {
   bytes: (req, limit) => readBytes(req, limit),
   notify,
   submit: (body) => submitTask({ ...body }, now()),
+  verdict: (vendor) => verdicts(loadCfg())[vendor],
 };
 
 const SNAP_WINDOW = /^[a-z0-9_]{1,32}$/;
@@ -357,7 +417,7 @@ function cleanSnaps(raw: any[]): Snapshot[] {
     s && VENDORS.includes(s.vendor) && SNAP_WINDOW.test(s.window) && Number.isFinite(s.usedPct) && s.usedPct >= 0 && s.usedPct <= 100,
   ).slice(0, 20).map((s) => ({
     vendor: s.vendor, window: s.window, usedPct: s.usedPct, resetsAt: Number.isFinite(s.resetsAt) ? s.resetsAt : null,
-    durationMins: Number.isFinite(s.durationMins) ? s.durationMins : null, observedAt: now(), source: String(s.source ?? 'worker').slice(0, 64),
+    durationMins: Number.isFinite(s.durationMins) ? s.durationMins : null, observedAt: now(), source: String(s.source ?? 'worker').slice(0, 64), ...(okAccount(s.account) && s.account !== MAIN ? { account: s.account } : {}),
   }));
 }
 
@@ -665,6 +725,7 @@ async function handleTasks(req: IncomingMessage, res: ServerResponse, p: string,
       if (task.status === 'cancelled') { send(res, 200, { cancelled: true }); return true; }
       const patch: any = {};
       for (const k of WORKER_PATCH) if (k in b) patch[k] = b[k];
+      if ('account' in b) patch.account = okAccount(b.account) ? b.account : null;
       if (patch.status && !STATUSES.has(patch.status)) delete patch.status;
       tasks.update(id, { ...patch, heartbeat: t }, t);
       if (patch.status && patch.status !== task.status) tasks.addEvent(id, 'status', patch.status, t);
@@ -685,8 +746,8 @@ async function handleTasks(req: IncomingMessage, res: ServerResponse, p: string,
     if (action === 'reroute') {
       const b = await json();
       const w = workerFresh(task.host ?? '') ?? { vendors: b.vendors ?? [] };
-      const d = planFor(task, w, (b.exclude ?? []).map(String));
-      if (d.pick) tasks.addEvent(id, 'route', `handoff to ${d.pick.vendor}/${d.pick.model}\n${d.reasons.join('\n')}`, t);
+      const d = planFor(task, w, (b.exclude ?? []).map(String), (Array.isArray(b.excludeAccounts) ? b.excludeAccounts : []).map(String));
+      if (d.pick) tasks.addEvent(id, 'route', `handoff to ${d.pick.vendor}/${d.pick.model}${d.pick.account && d.pick.account !== MAIN ? ` as ${d.pick.account}` : ''}\n${d.reasons.join('\n')}`, t);
       send(res, 200, d);
       return true;
     }
@@ -729,10 +790,12 @@ async function handleTasks(req: IncomingMessage, res: ServerResponse, p: string,
     return true;
   }
   if (req.method === 'POST' && p === '/api/quota/mark-limited') {
-    const v = String((await json()).vendor);
+    const b = await json(), v = String(b.vendor);
     if (!VENDORS.includes(v as Vendor)) { send(res, 400, { error: 'bad vendor' }); return true; }
-    // A task hit this vendor's limit: treat it as red for an hour, or until a fresher reading says otherwise.
-    store.addSnapshot({ vendor: v as Vendor, window: 'limit_hit', usedPct: 100, resetsAt: t + 3600, durationMins: 60, observedAt: t, source: 'task' });
+    const account = okAccount(b.account) ? b.account : MAIN;
+    // A task hit this account's limit: treat it as red for an hour, unless the vendor already said when the limit lifts.
+    const known = store.latest().find((s) => s.vendor === v && accountOf(s) === account && s.window === 'limit_hit');
+    if (!(known?.resetsAt && known.resetsAt > t + 3600)) store.addSnapshot({ vendor: v as Vendor, window: 'limit_hit', usedPct: 100, resetsAt: t + 3600, durationMins: 60, observedAt: t, source: 'task', account });
     send(res, 200, { ok: true });
     return true;
   }
@@ -811,7 +874,8 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   }
   if (req.method === 'GET' && p.startsWith('/api/history/')) {
     const [, , , vendor, window] = p.split('/');
-    return send(res, 200, store.history(vendor, window, now() - 8 * 86400));
+    const account = url.searchParams.get('account');
+    return send(res, 200, store.history(vendor, window, now() - 8 * 86400, okAccount(account) ? account : MAIN));
   }
   if (req.method === 'GET' && p.startsWith('/api/raw/')) {
     return send(res, 200, store.getRaw(p.slice('/api/raw/'.length)) ?? null);
@@ -819,9 +883,11 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   if (req.method === 'POST' && p === '/api/quota/claude') {
     const body = JSON.parse((await readBody(req)) || '{}');
     const host = String(req.headers['x-sb-host'] ?? 'unknown').slice(0, 64);
-    const snaps = parseStatusline(body, now(), host);
+    // The status-line hook names the account when the session ran in an account's folder (bin/sb-statusline).
+    const account = [req.headers['x-sb-account'], body.account].find((a) => okAccount(a) && a !== MAIN) as string | undefined;
+    const snaps = parseStatusline(body, now(), host, account);
     for (const s of snaps) store.addSnapshot(s);
-    mark('claude', snaps.length > 0, `${plural(snaps.length)} from ${host}`);
+    mark('claude', snaps.length > 0, `${plural(snaps.length)} from ${host}${account ? ` (account ${account})` : ''}`);
     return send(res, 200, { stored: snaps.length });
   }
   if (req.method === 'POST' && p === '/api/refresh') {

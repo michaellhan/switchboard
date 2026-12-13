@@ -203,12 +203,12 @@ export const insight: Feature = {
       const before = memory.asked(task.id);
       const seen = sinceEvent(ctx, task.id, before?.lastEvent ?? 0);
       let quota = 'unknown';
-      try { if (task.vendor === 'claude' || task.vendor === 'codex') quota = judgeVendor(task.vendor, ctx.store.latest(), ctx.routing(), ctx.now()).state; } catch {}
+      try { if (task.vendor === 'claude' || task.vendor === 'codex') { const v = ctx.verdict?.(task.vendor) ?? judgeVendor(task.vendor, ctx.store.latest(), ctx.routing(), ctx.now()); quota = (v.accounts?.find((a) => a.account === (task.account ?? 'main')) ?? v).state; } } catch {}
       const skip = skipLearning(task, { said: seen.said.length, steps: seen.steps, first: !before }, quota);
       if (skip) { ctx.send(res, 200, { skip }); return true; }
       memory.markAsked(task.id, seen.last, ctx.now());
       const known = [...memory.list(task.repo), ...(task.repo ? memory.list('') : [])].filter((n) => !n.disabled).map((n) => n.text);
-      ctx.send(res, 200, { prompt: lessonPrompt({ repo: task.repo, said: seen.said, known }), schema: LESSON_SCHEMA, vendor: task.vendor, model: task.model, session: task.sessionId, timeoutMs: 90000 });
+      ctx.send(res, 200, { prompt: lessonPrompt({ repo: task.repo, said: seen.said, known }), schema: LESSON_SCHEMA, vendor: task.vendor, account: task.account, model: task.model, session: task.sessionId, timeoutMs: 90000 });
       return true;
     }
     if (post && p === '/api/memory/learn') {
