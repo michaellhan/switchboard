@@ -237,11 +237,13 @@ struct TaskItem: Decodable, Identifiable, Hashable {
     let attachments: [Attachment]
     let usage: Usage?
     let diffStat: DiffStat?
+    /// How hard it thinks (low | medium | high | max); nil for the vendor's own default.
+    let effort: String?
 
     enum CodingKeys: String, CodingKey {
         case id, createdAt, updatedAt, repo, prompt, taskClass, vendorPin, modelPin, status, host, vendor, model, branch, result, url
         case sentMode = "mode", sentTools = "tools", sideSession
-        case named = "title", pinned, archived, attachments, usage, diffStat
+        case named = "title", pinned, archived, attachments, usage, diffStat, effort
     }
 
     init(from decoder: Decoder) throws {
@@ -271,6 +273,7 @@ struct TaskItem: Decodable, Identifiable, Hashable {
         attachments = (try? c.decodeIfPresent([Attachment].self, forKey: .attachments)) ?? []
         usage = (try? c.decodeIfPresent(Usage.self, forKey: .usage)) ?? nil
         diffStat = (try? c.decodeIfPresent(DiffStat.self, forKey: .diffStat)) ?? nil
+        effort = (try? c.decodeIfPresent(String.self, forKey: .effort)) ?? nil
     }
 
     /// How much it may do without asking: ask | auto | bypass | plan.
@@ -302,6 +305,8 @@ struct TasksResp: Decodable {
     let tasks: [TaskItem]
     let workers: [Worker]
     let approvals: [Approval]
+    /// Questions agents are waiting on (Control.swift); older daemons send none.
+    let questions: [AgentQuestion]
     let repos: [String]
     /// Connectors a Claude worker has signed in (Gmail, Google Calendar, Google Drive…).
     let connectors: [String]
@@ -309,7 +314,7 @@ struct TasksResp: Decodable {
     /// There are older tasks than these: ask again with `before`.
     let more: Bool
 
-    enum CodingKeys: String, CodingKey { case tasks, workers, approvals, repos, connectors, now, more }
+    enum CodingKeys: String, CodingKey { case tasks, workers, approvals, questions, repos, connectors, now, more }
 }
 
 extension TasksResp {
@@ -318,6 +323,7 @@ extension TasksResp {
         tasks = try c.decode([TaskItem].self, forKey: .tasks)
         workers = try c.decode([Worker].self, forKey: .workers)
         approvals = try c.decode([Approval].self, forKey: .approvals)
+        questions = (try? c.decodeIfPresent([AgentQuestion].self, forKey: .questions)) ?? []
         repos = try c.decode([String].self, forKey: .repos)
         connectors = try c.decodeIfPresent([String].self, forKey: .connectors) ?? []
         now = try c.decode(Double.self, forKey: .now)

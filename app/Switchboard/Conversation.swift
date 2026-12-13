@@ -309,6 +309,8 @@ struct ReplyBox: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
+            // A question the agent is waiting on sits right above the box.
+            ForEach(store.questions.filter { $0.task_id == task.id }) { QuestionCard(ask: $0).padding(.bottom, 8) }
             if live, !todos.isEmpty {
                 TodoCard(todos: todos, tint: task.vendor.map(Tint.vendor) ?? Theme.warn).padding(.bottom, 8)
             }
@@ -333,11 +335,15 @@ struct ReplyBox: View {
                         if let item = suggest.picked { suggest.take(item, into: &draft) } else { Task { await send(now: false) } }
                     }
                     #endif
-                HStack(spacing: 2) {
-                    AttachButton(uploads: uploads)
-                    PromptsChip(text: $draft)
-                    modeChip
-                    Spacer(minLength: 8)
+                HStack(alignment: .bottom, spacing: 8) {
+                    // The chips wrap onto a second row on a narrow screen rather than run out of the box.
+                    Flow(spacing: 2, lineSpacing: 4) {
+                        AttachButton(uploads: uploads)
+                        PromptsChip(text: $draft)
+                        modeChip
+                        NextTurnChips(task: task, run: run)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     Button { Task { if stops { await stop() } else { await send(now: false) } } } label: {
                         SendFace(ready: stops || canSend, busy: sending, stop: stops)
                     }
@@ -365,6 +371,7 @@ struct ReplyBox: View {
         .padding(.bottom, 12)
         .frame(maxWidth: .infinity)
         .draft($draft, key: Drafts.task(task.id))
+        .task(id: task.id) { await Catalog.shared.load(store) }
         .onChange(of: draft) { suggest.update(draft, repo: task.repo.isEmpty ? nil : task.repo, store: store) }
         // The transcript fades out behind the top of the box instead of ending at a hard edge.
         .background {

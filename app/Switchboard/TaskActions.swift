@@ -165,6 +165,8 @@ extension Transcript {
             case .work(let work):
                 let line = work.steps.count == 1 ? work.steps[0].text : work.lead + work.strong + work.trail
                 if !line.isEmpty { out += ["_" + line + "_", ""] }
+            case .asked(let text):
+                out += ["### Question", "", text.replacingOccurrences(of: "\n", with: "  \n"), ""]
             case .approval, .next, .live:
                 break
             }
