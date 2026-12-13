@@ -91,6 +91,12 @@ The dashboard and the apps share one set of features:
 - Search the task list, pin, rename, archive, delete, run again, or edit and run as a new task (the ⋯ menu).
 - Copy any answer, or copy or download the whole conversation as Markdown.
 - An unsent message is kept as a draft.
+- Pick the model and the effort: "Who runs it" opens a second chip with that vendor's models (Auto leaves it to
+  switchboard), and Effort goes from low to max (Auto is the vendor's default). Picking a model pins the task to its
+  vendor. The reply box has the same two chips for the next turn.
+- When the agent needs a decision it asks: a card under "Needs you" and above the reply box, with a few options to
+  tap, "Something else" to type an answer, and Send when there is more than one thing to pick. The agent carries on
+  with your answer; the question and the answer stay in the conversation.
 - Dashboard keys: ⌘K or `/` search, `c` new task, `j`/`k` next and previous task, Esc closes.
 
 ## Apps (Mac and iPhone)
