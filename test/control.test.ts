@@ -10,7 +10,7 @@ import { Tasks } from '../src/tasks.ts';
 import { Questions } from '../src/features/control.ts';
 import {
   asEffort, nearestEffort, agyModel, catalog, pinModel, cleanQuestions, parseQuestionBlock, stripQuestionBlock, cleanAnswers,
-  answerLine, qaText, answerMessage, noAnswer, fromClaude, claudeAnswers, fromCodex, codexAnswers, QUESTION_RULES,
+  answerLine, qaText, answerMessage, noAnswer, fromClaude, claudeAnswers, fromCodex, codexAnswers, questionRules,
 } from '../src/control.ts';
 import { claudeArgs } from '../src/drivers/claude.ts';
 import { codexDriver } from '../src/drivers/codex.ts';
@@ -78,7 +78,8 @@ test('questions: cleaned, parsed from a ```question block, and answered', () => 
   assert.equal(stripQuestionBlock(text), 'I need one thing decided.');
   assert.equal(parseQuestionBlock('```question\nnot json\n```'), null);
   assert.equal(parseQuestionBlock('```json\n{"question":"x?"}\n```'), null);
-  assert.match(QUESTION_RULES, /```question/);
+  assert.match(questionRules(), /Ask by ending your turn with only this fenced block[\s\S]*```question/);
+  assert.match(questionRules('request_user_input'), /your request_user_input tool[\s\S]*```question/);
 
   const one = got.questions;
   assert.deepEqual(cleanAnswers(one, [{ picked: ['Yes', 'No', 'Maybe'] }]), [{ picked: ['Yes'], other: '' }]); // single choice

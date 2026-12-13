@@ -9,7 +9,7 @@ import { claudeDriver } from './drivers/claude.ts';
 import { codexDriver } from './drivers/codex.ts';
 import { agyDriver } from './drivers/agy.ts';
 import { SHOWN, NO_ONE, type Driver, type RunOpts, type RunResult, type SentFile, type Asked } from './drivers/types.ts';
-import { asEffort, nearestEffort, agyModel, parseQuestionBlock, stripQuestionBlock, answerMessage, noAnswer, QUESTION_RULES, type Question } from './control.ts';
+import { asEffort, nearestEffort, agyModel, parseQuestionBlock, stripQuestionBlock, answerMessage, noAnswer, questionRules, type Question } from './control.ts';
 import { CodexClient } from './readers/codex.ts';
 import * as G from './git.ts';
 import { REVIEW_SCHEMA, reviewPrompt, cleanReview, fixPrompt, type Review } from './review.ts';
@@ -103,7 +103,7 @@ let caps = { vendors: [] as string[], repos: [] as string[], xcode: false, at: 0
 async function refreshCaps() {
   const vendors = await vendorsAvailable();
   // The app-server restarts when its flags change, so they are only looked at again while nothing runs.
-  if (vendors.includes('codex') && (!caps.at || running.size === 0)) codexClient.configure(await codexAskArgs(), {});
+  if (vendors.includes('codex') && (!caps.at || running.size === 0)) { const a = await codexAskArgs(); codexAsks = a.length > 0; codexClient.configure(a, {}); }
   const models = await offeredModels(vendors);
   if (!process.env.SB_VENDORS) await addExtras(vendors, models);
   // The claude.ai connectors (Gmail, Google Calendar, …) this Mac's Claude Code has. A failed check keeps the last list.
@@ -198,6 +198,9 @@ async function codexAskArgs(): Promise<string[]> {
   const r = await run(CODEX_BIN, ['features', 'list'], 20000);
   return r.code === 0 && r.out.split('\n').some((l) => l.trim().split(/\s+/)[0] === ASK_FLAG) ? ['--enable', ASK_FLAG] : [];
 }
+let codexAsks = false;
+/** The question tool of its own that an agent has in a run, where switchboard can answer it. */
+const askTool = (vendor: string, mode: Mode) => (vendor === 'claude' ? (mode === 'ask' || mode === 'auto' ? 'AskUserQuestion' : null) : vendor === 'codex' && codexAsks ? 'request_user_input' : null);
 /** The reasoning efforts each Codex model takes, from its model list. */
 const CODEX_EFFORTS: Record<string, string[]> = {};
 /** The effort as a vendor takes it: Codex gets the nearest level its model supports, Antigravity the same model
@@ -238,9 +241,10 @@ const withSpend = (vendor: string, d: Driver): Driver => ({
 
 /** One agent run for a task, with its time, tokens and money added to the task's totals. */
 async function meter(r: Run, vendor: string, o: RunOpts): Promise<RunResult> {
-  const t0 = Date.now();
+  const t0 = Date.now(), w0 = r.waitedMs;
   const res = await DRIVERS[vendor].run(o);
-  api('POST', `/api/tasks/${r.t.id}/usage`, { secs: (Date.now() - t0) / 1000, tokensIn: res.tokens?.in ?? 0, tokensOut: res.tokens?.out ?? 0, usd: res.paidUsd ?? res.costUsd ?? 0 }).catch(() => {});
+  // Time spent waiting for the user to answer a question isn't the agent's.
+  api('POST', `/api/tasks/${r.t.id}/usage`, { secs: Math.max(0, Date.now() - t0 - (r.waitedMs - w0)) / 1000, tokensIn: res.tokens?.in ?? 0, tokensOut: res.tokens?.out ?? 0, usd: res.paidUsd ?? res.costUsd ?? 0 }).catch(() => {});
   return res;
 }
 
@@ -278,6 +282,8 @@ class Run {
   /** The reasoning effort for the next turn (null: the vendor's default), and the model the user picked for it. */
   effort: string | null;
   pin: { vendor: string; model: string } | null = null;
+  /** How long this run has waited for the user to answer questions. */
+  waitedMs = 0;
   constructor(t: Task) {
     this.t = t;
     this.mode = asMode(t.mode);
@@ -306,7 +312,7 @@ class Run {
     }
     this.ev('info', `asked you: ${qs.map((q) => q.question).join(' / ')}`.slice(0, 600));
     asking.set(this.t.id, (asking.get(this.t.id) ?? 0) + 1);
-    const deadline = Date.now() + ASK_TIMEOUT_S * 1000;
+    const from = Date.now(), deadline = from + ASK_TIMEOUT_S * 1000;
     try {
       while (Date.now() < deadline && !signal.aborted && !(orMessage && this.queue.length)) {
         await new Promise((r) => setTimeout(r, 2000));
@@ -323,6 +329,7 @@ class Run {
     } finally {
       const n = (asking.get(this.t.id) ?? 1) - 1;
       if (n > 0) asking.set(this.t.id, n); else asking.delete(this.t.id);
+      this.waitedMs += Date.now() - from;
     }
     if (signal.aborted) return { note: 'The turn was stopped before the user answered.' };
     if (orMessage && this.queue.length) return { note: '', message: true };
@@ -446,7 +453,7 @@ async function converse(r: Run, o: { vendor: string; model: string; billing: str
       if (r.ac.signal.aborted) ac.abort();
       r.redirect = null;
       r.turn = { abort: stop };
-      const rules = [r.mode === 'plan' ? '' : o.rules, QUESTION_RULES, MODE_RULES[r.mode]].filter(Boolean).join('\n\n');
+      const rules = [r.mode === 'plan' ? '' : o.rules, questionRules(askTool(o.vendor, r.mode)), MODE_RULES[r.mode]].filter(Boolean).join('\n\n');
       // The model for this turn: the one the user picked since the run began, else the plan's.
       const model = r.pin?.vendor === o.vendor ? r.pin.model : o.model;
       if (model !== r.t.model && o.vendor === r.t.vendor) await r.set({ model });

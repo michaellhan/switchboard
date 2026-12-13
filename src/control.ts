@@ -174,16 +174,21 @@ export function noAnswer(mode: Mode, hours = 12): string {
   return `${waited} Carry on with your best judgement: take the option that is easiest to undo, and say in your summary what you assumed.`;
 }
 
-/** Added to a task's rules, so every agent knows how to ask. */
-export const QUESTION_RULES = [
-  'If the task hinges on a decision only the user can make (a real choice between approaches, something hard to undo, a fact you cannot find), ask instead of guessing.',
-  'Use your own question tool if you have one (AskUserQuestion, request_user_input): a short question and 2 to 4 options, each with a one-line description. The user can always type something else.',
-  'If you have no such tool, end your turn with only this fenced block and nothing after it; the answer arrives as the next message:',
-  '```question',
-  '{"question": "Which …?", "options": [{"label": "…", "description": "…"}, {"label": "…", "description": "…"}], "multiSelect": false}',
-  '```',
-  'Ask only when it matters. For anything small, decide and say what you assumed.',
-].join('\n');
+/** Added to a task's rules, so every agent knows how to ask. tool: the agent's own question tool that switchboard
+ *  can answer (Claude's AskUserQuestion, Codex's request_user_input), if it has one in this run. */
+export function questionRules(tool: string | null = null): string {
+  return [
+    'If the task hinges on a decision only the user can make (a real choice between approaches, something hard to undo, a fact you cannot find), ask instead of guessing: a short question and 2 to 4 options, each with a one-line description. The user can always type something else.',
+    tool
+      ? `Ask with your ${tool} tool and wait for its result. If that tool is not there, end your turn with only this fenced block and nothing after it; the answer arrives as the next message:`
+      : 'Ask by ending your turn with only this fenced block and nothing after it; the answer arrives as the next message:',
+    '```question',
+    '{"question": "Which …?", "options": [{"label": "…", "description": "…"}, {"label": "…", "description": "…"}], "multiSelect": false}',
+    '```',
+    'Do not ask any other way: no question written as plain text, no tool that leaves you waiting or sleeping for a reply inside your turn.',
+    'Ask only when it matters. For anything small, decide and say what you assumed.',
+  ].join('\n');
+}
 
 // Claude Code's AskUserQuestion: input { questions: [{ question, header, options: [{ label, description }],
 // multiSelect }] }; the host allows it with updatedInput { questions, answers: { [question text]: "label" } }
