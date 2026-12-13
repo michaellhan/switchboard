@@ -1,0 +1,26 @@
+/* control: the card for a question an agent asks, and the answered pair in the conversation.
+   Colours and type come from the variables at the top of index.html. */
+#asks:empty, #asks-side:empty { display: none; }
+.qcard .dim a { color: inherit; }
+.qq + .qq { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--rule); }
+.qq .label { margin: 10px 0 0; }
+.qopts { display: grid; gap: 6px; margin: 8px 0 2px; }
+.qopt { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; padding: 8px 12px; border-radius: 9px; border: 1px solid var(--rule); background: var(--inset); color: var(--text); transition: border-color 0.12s, background-color 0.12s; }
+.qopt:hover:not(:disabled) { border-color: var(--faint); }
+.qopt[aria-pressed="true"] { border-color: var(--text); background: var(--surface); }
+.qopt > span { flex: 1; min-width: 0; }
+.qopt b { display: block; font-weight: 500; }
+.qopt small { display: block; color: var(--muted); font-size: 12.5px; line-height: 1.35; white-space: normal; }
+.qopt .ic { opacity: 0; }
+.qopt[aria-pressed="true"] .ic { opacity: 1; }
+.qcard .qtext { width: 100%; border-radius: 9px; }
+.qcard .actions { margin-top: 8px; }
+/* Above the reply box the card floats over the conversation like the box itself. */
+.reply .qcard { margin: 0 12px 8px; max-height: 52vh; overflow: auto; box-shadow: 0 1px 2px -1px rgb(0 0 0 / 0.08), 0 6px 16px rgb(0 0 0 / 0.07); }
+
+/* A question and the answer it got, in the conversation. */
+.qa { border-left: 2px solid var(--rule); padding: 1px 0 1px 12px; font-size: 13.5px; line-height: 1.45; }
+.qa-q { color: var(--muted); }
+.qa-q:not(:first-child) { margin-top: 6px; }
+.qa-a { font-weight: 500; }
+.qa-a.none { font-weight: 400; color: var(--muted); }
