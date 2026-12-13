@@ -222,8 +222,8 @@ test('cards: read from a checkout, kept from workers, dropped with the repo', ()
   assert.equal(storedCard(db, 'sites/other'), null);
   // A heartbeat that carries cards is answered with how many arrived; one without them gets nothing added.
   const ctx: any = { db, now: () => 3 }, reply: any = {}, plain: any = {};
-  where.onHeartbeat!(ctx, { host: 'mini', cards: { 'sites/third': { about: 'y' } } } as any, reply);
-  where.onHeartbeat!(ctx, { host: 'mini' } as any, plain);
+  where.onCheckin!(ctx, { host: 'mini', cards: { 'sites/third': { about: 'y' } } } as any, reply);
+  where.onCheckin!(ctx, { host: 'mini' } as any, plain);
   assert.deepEqual([reply, plain, storedCard(db, 'sites/third')?.about], [{ cards: 1 }, {}, 'y']);
 });
 

@@ -58,7 +58,7 @@ export interface Feature {
   /** An agent asked for an approval. */
   onApproval?(ctx: Ctx, approval: { id: number; taskId: number; summary: string }, task: Task): void;
   /** A worker checked in: `body` is what it sent, `reply` what it gets back (a feature may add to it). */
-  onHeartbeat?(ctx: Ctx, body: any, reply: Record<string, any>): void;
+  onCheckin?(ctx: Ctx, body: any, reply: Record<string, any>): void;
 }
 
 export const FEATURES: Feature[] = [

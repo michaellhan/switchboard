@@ -3,7 +3,7 @@
 //   - schedules: a saved request (or a chain template) that runs at set times, in this Mac's time zone
 //   - chains: "when this finishes, do that" — ordered steps, each handed the result of the one before
 //   - watchers: a URL or a command checked every few minutes; when it breaks, a fix task is queued once
-// Own tables (auto_*), routes under /api/automations, the minute tick, onStatus (chains) and onHeartbeat
+// Own tables (auto_*), routes under /api/automations, the minute tick, onStatus (chains) and onCheckin
 // (command checks go to a worker and come back on /api/automations/checks/:id/result).
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { DatabaseSync } from 'node:sqlite';
@@ -726,5 +726,5 @@ export const automation: Feature = {
   handle,
   tick: () => engine?.tick(),
   onStatus(_ctx, task) { engine?.onTask(task).catch((e) => console.error('automation: chain:', e)); },
-  onHeartbeat(_ctx, body, reply) { engine?.heartbeat(body, reply); },
+  onCheckin(_ctx, body, reply) { engine?.heartbeat(body, reply); },
 };

@@ -303,7 +303,8 @@ async function askPicker(system: string, user: string): Promise<string> {
     if (e.key_file && !key) { errors.push(`${e.name}: no API key`); continue; }
     try {
       const r = await fetch(`${e.base_url.replace(/\/$/, '')}/chat/completions`, {
-        method: 'POST', signal: AbortSignal.timeout(30_000),
+        // A guess is waited for on screen: a slow source gets 15 s when another one can answer instead.
+        method: 'POST', signal: AbortSignal.timeout(c === chain[chain.length - 1] ? 30_000 : 15_000),
         headers: { ...(key ? { authorization: `Bearer ${key}` } : {}), 'content-type': 'application/json' },
         body: JSON.stringify({ model: c.model, temperature: 0, max_tokens: 4000, messages: [{ role: 'system', content: system }, { role: 'user', content: user }] }),
       });
@@ -490,7 +491,7 @@ async function handleTasks(req: IncomingMessage, res: ServerResponse, p: string,
   const json = async () => JSON.parse((await readBody(req)) || '{}');
   const t = now();
   const m = p.match(/^\/api\/tasks\/(\d+)(?:\/(\w+))?$/);
-  if (req.method === 'POST' && p === '/api/worker/heartbeat') { const hb = await json(), reply: any = heartbeat(hb); each((f) => f.onHeartbeat?.(ctx, hb, reply)); send(res, 200, reply); return true; }
+  if (req.method === 'POST' && p === '/api/worker/heartbeat') { const hb = await json(), reply: any = heartbeat(hb); each((f) => f.onCheckin?.(ctx, hb, reply)); send(res, 200, reply); return true; }
   if (req.method === 'GET' && p === '/api/tasks') {
     const found = tasks.search({ q: url.searchParams.get('q') ?? '', archived: url.searchParams.get('archived') === '1',
       before: Number(url.searchParams.get('before')) || undefined, limit: Number(url.searchParams.get('limit')) || 60 });
