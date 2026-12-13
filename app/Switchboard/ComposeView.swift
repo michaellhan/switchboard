@@ -31,6 +31,12 @@ struct ComposeView: View {
     @StateObject private var suggest = Suggester()
     /// A drag with files is over the box.
     @State private var dropping = false
+    /// Race or split ("" for neither), and whether a race waits for a go-ahead after the judge picks.
+    @State private var multi = ""
+    @State private var raceAsk = false
+    /// Both need a project to change: not for no repo or a plan-only task.
+    private var multiOk: Bool { repo != "none" && mode != "plan" }
+    private var multiPick: String { multiOk ? multi : "" }
     /// The project whose files "@" offers: only one picked by hand.
     private var mentionRepo: String? { ["", "none", "new"].contains(repo) ? nil : repo }
 
@@ -97,6 +103,7 @@ struct ComposeView: View {
                 }
                 composer
                 whereLine.padding(.horizontal, 4)
+                if multiOk { MultiHint(pick: $multi, ask: raceAsk, prompt: trimmed).padding(.horizontal, 4) }
                 route.padding(.horizontal, 4)
                 if let note = Modes.note[mode] {
                     Text(note).font(.caption).foregroundStyle(Theme.muted).padding(.horizontal, 4)
@@ -228,6 +235,7 @@ struct ComposeView: View {
                             }
                         }
                         if !uncModels.isEmpty { uncSwitch }
+                        if multiOk { MultiChips(pick: $multi, ask: $raceAsk) }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 Button { Task { await run() } } label: { SendFace(ready: ready, busy: busy) }
@@ -344,8 +352,10 @@ struct ComposeView: View {
             let picked: Any
             if let pick = toolsPick { picked = pick.isEmpty ? "none" as Any : pick as Any } else { picked = "auto" }
             let made = try await store.submit(repo: repo == "new" ? "new:" + newClean : repo, prompt: trimmed, cls: cls, vendor: runVendor, model: runModel,
-                                              uncensored: uncAuto, mode: mode, tools: picked, attachments: uploads.ids)
+                                              uncensored: uncAuto, mode: mode, tools: picked, attachments: uploads.ids, extra: Multi.body(multiPick, ask: raceAsk))
             prompt = ""
+            multi = ""
+            raceAsk = false
             Drafts.set("", for: Drafts.new)
             uploads.clear()
             repo = ""

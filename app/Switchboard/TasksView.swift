@@ -219,21 +219,24 @@ struct Sidebar: View {
     }
 
     private func row(_ t: TaskItem, now: Double) -> some View {
+        Group {
         Button { go(.task(t.id)) } label: {
             HStack(alignment: .top, spacing: 9) {
                 Lamp(color: Tint.task(t), live: t.isLive && t.status != "queued").padding(.top, 5)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(t.title).font(.callout).foregroundStyle(Theme.text).lineLimit(1)
-                    Text("\(Names.status[t.status] ?? t.status) · \(t.repo.isEmpty ? "no repo" : t.repo) · \(When.ago(t.updatedAt, now: now))")
+                    Text("\(Multi.tag(t))\(Names.status[t.status] ?? t.status) · \(t.repo.isEmpty ? "no repo" : t.repo) · \(When.ago(t.updatedAt, now: now))")
                         .font(.caption)
                         .foregroundStyle(Theme.muted)
                         .lineLimit(1)
                 }
                 Spacer(minLength: 0)
+                if t.group != nil { Color.clear.frame(width: 22, height: 1) }
             }
             .rowBackground(selected: current == .task(t.id))
         }
         .buttonStyle(.plain)
+        .overlay(alignment: .trailing) { MultiChevron(task: t, showing: current) }
         .contextMenu { TaskMenuItems(task: t) { actions.run($0, t, store: store, go: go) } }
         .swipeActions(edge: .leading, allowsFullSwipe: true) {
             Button { actions.run(.pin, t, store: store, go: go) } label: {
@@ -251,6 +254,9 @@ struct Sidebar: View {
                 Label("Delete", systemImage: "trash")
             }
             .tint(Theme.bad)
+        }
+        // A race's attempts or a split's parts, while it is unfolded.
+        MultiSubRows(task: t, showing: current, go: go)
         }
     }
 }
@@ -353,6 +359,7 @@ struct TaskDetailView: View {
     let id: Int
     let go: (Route) -> Void
     @StateObject private var actions = TaskActions()
+    @ObservedObject private var multi = Multi.shared
     @State private var task: TaskItem?
     @State private var events: [TaskEvent] = []
     @State private var messages: [SessionMessage] = []
@@ -540,9 +547,11 @@ struct TaskDetailView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     if let t = task {
-                        ForEach(blocks) { b in
+                        MultiChildNote(task: t, go: go)
+                        ForEach(multi.shown(blocks, t)) { b in
                             view(b, t).transition(.asymmetric(insertion: .opacity.combined(with: .offset(y: 5)), removal: .identity))
                         }
+                        MultiCard(task: t, go: go)
                         // How far the end of the transcript sits below the top of the reply box, measured on
                         // screen so it holds whatever the scroll view makes of its insets.
                         Color.clear.frame(height: 1).id("end")

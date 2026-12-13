@@ -92,6 +92,15 @@ The dashboard and the apps share one set of features:
 - Copy any answer, or copy or download the whole conversation as Markdown.
 - An unsent message is kept as a draft.
 - Dashboard keys: ⌘K or `/` search, `c` new task, `j`/`k` next and previous task, Esc closes.
+- **Race** (a switch on a new task that changes a project): two agents on different plans each try it in their own
+  copy. A third reads both results and says in plain words what each one did and which is better; that one is then
+  reviewed, merged and deployed as usual and the other is thrown away. Until the merge starts you can pick the other
+  one ("Use this one"); with "Ask me first" nothing merges until you say so. If neither is good enough, nothing merges.
+- **Split** (a switch on a new task): a planner breaks a big request into 2 to 5 parts that touch different files. They
+  are built side by side on both Macs, then put together, tested and reviewed as one change. A part that fails can be
+  retried on its own. A request that does not split cleanly runs as one task. Split is only ever suggested, never
+  turned on for you.
+- A race or a split is one task in the list; its attempts or parts fold out under it and each has its own conversation.
 
 ## Apps (Mac and iPhone)
 

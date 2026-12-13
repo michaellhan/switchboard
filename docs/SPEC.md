@@ -77,6 +77,19 @@ Tasks (all need the `x-sb-token` header when `SB_TOKEN` is set, reads included):
 - `GET/POST /api/prompts {name, text}`, `POST /api/prompts/:id/delete`: saved prompts, typed as `/name`
 - `GET /api/files?repo=&q=`: the repo's tracked files matching what was typed after `@`
 - `POST /api/approvals/:id/decide {decision: allow|deny}`
+- Race and split (`src/features/multi.ts`): `POST /api/tasks` also takes `race: true | {confirm?, vendors?: [a, b], judge?}`
+  (two vendors each try it, a judge picks; `confirm` waits for a go-ahead after the verdict), `split: true` (a planner
+  breaks it into parts, one integration merges them) and `hold: true` (stop after the commit and the tests, branch kept).
+  A task that stands for several has `group: race|split` and is never run itself; its steps have `parent` and are left
+  out of `GET /api/tasks`. Deleting or cancelling the parent does the same to its steps; their usage adds up on it.
+  - `GET /api/multi/:id`: a group (`kind`, `phase`, `contenders[]`, `judge`, `verdict {winner, a, b, why, risk}`, `chosen`,
+    `by`, `window`, `windowNote`; or `planner`, `parts[]`, `integration`), or for a step `{child: {parent, role, slot, kind, title}}`
+  - `POST /api/multi/:id/use {slot: A|B}` (pick an attempt, allowed until the chosen one starts merging), `/go` (go ahead
+    with the judge's pick), `/discard` (drop every attempt or part), `/retry {part?}` (one failed part, or what is unfinished)
+  - `GET /api/multi/suggest?task=`: `{split, why}`, a cheap guess that a request is several jobs
+  - `POST /api/hold/:id/finish` (review, merge and deploy a held task, no new agent turn), `POST /api/hold/:id/discard`
+    (remove its branch and worktree); the worker hears both through its heartbeat (`plan.finish`, `discard: [{id, repo, branch}]`)
+    and answers a discard with `POST /api/hold/discarded {id}`
 - Worker side: `POST /api/worker/heartbeat` (returns a task and plan when the host has room),
   `/api/tasks/:id/{events,update,reroute,diff,usage}`, `POST /api/approvals`, `GET /api/approvals/:id`,
   `POST /api/quota/{snapshots,mark-limited}`, `POST /api/spend`
