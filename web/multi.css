@@ -6,7 +6,7 @@
 .mg-lead { margin: 0 0 12px; font-size: 14.5px; }
 .mg-foot { margin: 12px 0 0; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
 .mg-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-.mg-col { min-width: 0; display: flex; flex-direction: column; background: var(--inset); border: 1px solid var(--rule); border-radius: 10px; padding: 10px 12px 6px 15px; box-shadow: inset 3px 0 0 var(--c, var(--faint)); }
+.mg-col { min-width: 0; display: flex; flex-direction: column; background: var(--inset); border: 1px solid var(--rule); border-radius: 10px; padding: 10px 12px 6px; }
 .mg-col.won { background: var(--surface); border-color: var(--faint); }
 .mg-col.out { opacity: 0.62; }
 .mg-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
@@ -29,9 +29,9 @@
 .mg-end button { padding: 4px 12px; font-size: 13px; white-space: nowrap; }
 
 .mg-rows { border: 1px solid var(--rule); border-radius: 10px; overflow: hidden; }
-.mg-row { display: flex; align-items: center; gap: 10px; padding-right: 10px; box-shadow: inset 3px 0 0 var(--c, var(--faint)); }
+.mg-row { display: flex; align-items: center; gap: 10px; padding-right: 10px; }
 .mg-row + .mg-row { border-top: 1px solid var(--rule); }
-.mg-row > a, .mg-row > .mg-a { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; padding: 9px 4px 9px 15px; text-decoration: none; }
+.mg-row > a, .mg-row > .mg-a { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; padding: 9px 4px 9px 12px; text-decoration: none; }
 .mg-row > a:hover { background: color-mix(in srgb, var(--rule) 45%, transparent); }
 .mg-t { flex: 1; min-width: 0; }
 .mg-t b { display: block; font-weight: 500; font-size: 14px; overflow-wrap: anywhere; }
