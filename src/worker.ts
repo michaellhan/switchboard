@@ -1070,7 +1070,7 @@ async function tick() {
     apiKey: !!process.env.ANTHROPIC_API_KEY, connectors: caps.connectors,
     ...(cardsSent !== caps.at ? { cards: caps.cards } : {}),
   });
-  if (res) cardsSent = caps.at;
+  if (res?.cards != null) cardsSent = caps.at; // kept by the daemon; an older daemon ignores them, so send again
   for (const d of res?.discard ?? []) if (!running.has(Number(d.id))) await discardTask(d);
   for (const q of res?.side ?? []) { sideBusy++; sideLine = sideLine.then(() => sideChat(q)).catch((e) => console.error(`side chat: ${e.message}`)).finally(() => { sideBusy--; }); }
   if (res?.task && res?.plan) {

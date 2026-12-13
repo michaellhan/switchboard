@@ -112,9 +112,10 @@ function onAnswer(ctx: Ctx, q: { id: number; task_id: number; questions: { optio
 export const where: Feature = {
   name: 'where',
   init(ctx) { tables(ctx.db); answered.push(onAnswer); },
-  onHeartbeat(ctx, b: any) {
+  onHeartbeat(ctx, b: any, reply: any) {
     const host = String(b?.host ?? '');
-    if (b?.cards && typeof b.cards === 'object') storeCards(ctx.db, host, b.cards, ctx.now());
+    // Say they arrived: a worker keeps sending its cards until a daemon that knows what to do with them has them.
+    if (b?.cards && typeof b.cards === 'object') { storeCards(ctx.db, host, b.cards, ctx.now()); if (reply && typeof reply === 'object') reply.cards = Object.keys(b.cards).length; }
   },
   onSubmit(ctx, task, b) {
     if (b?._where && task.repoMode === 'ask') ask(ctx, task, b._where);

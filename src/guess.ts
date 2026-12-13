@@ -230,7 +230,9 @@ export type Signals = {
   folders: { repo: string; dir: string; strong: boolean; claimed: string[] }[];
   /** A word of the prompt inside a folder's or repo's name ("sports" in getsports and in sports-trader): a hint only. */
   weak: { repo: string; name: string; word: string }[];
-  links: { url: string; repos: string[] }[];              // a link, and the repos that serve it
+  /** A link, and the repos that serve it. loose: no project is known to own that address and all there is to go on
+   *  is a mention of it in some project's docs (which may be an example), so it is a hint, never enough to run on. */
+  links: { url: string; repos: string[]; loose?: true }[];
   also: string[];                                         // repos that have a folder with a named repo's name
 };
 
@@ -278,12 +280,15 @@ export function signals(text: string, repos: string[], cards: Map<string, Card>)
   for (const u of urlsIn(text)) {
     const owner = live.find((r) => cards.get(r)?.domain === u.host);
     const seg = norm(u.seg);
-    const claims = live.filter((r) => r !== owner && ((u.seg && cards.get(r)?.urls.includes(`${u.host}/${u.seg}`)) || (seg && base.get(r) === seg && (owner || live.some((o) => cards.get(o)?.urls.some((x) => x.startsWith(u.host)))))));
+    const isNamed = (r: string) => !!seg && base.get(r) === seg && (!!owner || live.some((o) => cards.get(o)?.urls.some((x) => x.startsWith(u.host))));
+    const claims = live.filter((r) => r !== owner && ((u.seg && cards.get(r)?.urls.includes(`${u.host}/${u.seg}`)) || isNamed(r)));
     const hostOnly = owner ? [] : live.filter((r) => cards.get(r)?.urls.includes(u.host));
     const ownerHas = owner && (!seg || cards.get(owner)!.dirs.some((d) => norm(d) === seg));
     const found = dedupe([...claims, ...(owner && (ownerHas || !claims.length) ? [owner] : []), ...(hostOnly.length <= 2 ? hostOnly : [])]);
-    if (found.length) links.push({ url: u.seg ? `${u.host}/${u.seg}` : u.host, repos: found });
+    const loose = !owner && !hostOnly.length && !claims.some(isNamed);
+    if (found.length) links.push({ url: u.seg ? `${u.host}/${u.seg}` : u.host, repos: found, ...(loose ? { loose: true as const } : {}) });
   }
+  for (const l of links) if (l.loose) also.push(...l.repos.filter((r) => !named.includes(r)));
   const pointed = new Set([...named, ...folders.flatMap((f) => [f.repo, ...f.claimed]), ...links.flatMap((l) => l.repos)]);
   const weak: Signals['weak'] = soft.filter((x) => !pointed.has(x.repo));
   for (const w of new Set(words)) {
@@ -383,7 +388,7 @@ export class Guesser {
     try { recent = this.recent().filter((r) => listed.includes(r)).slice(0, 4); } catch {}
     const facts = [
       ...sig.named.map((r) => `- it names ${r}`),
-      ...sig.links.map((l) => `- it links ${l.url}, served from ${l.repos.join(' or ')}`),
+      ...sig.links.map((l) => (l.loose ? `- it links ${l.url}, which the docs of ${l.repos.join(' and ')} mention (maybe only as an example)` : `- it links ${l.url}, served from ${l.repos.join(' or ')}`)),
       ...sig.folders.map((f) => `- "${f.dir}" is a folder inside ${f.repo}${f.claimed.length ? `, and the docs of ${f.claimed.join(' and ')} point at that page (it may be built there)` : ''}`),
       ...(sig.weak.length ? [`- weaker: ${sig.weak.map((x) => `"${x.word}" is part of ${x.name === x.repo.split('/').pop() ? x.repo : `${x.repo}'s folder ${x.name}`}`).join('; ')}`] : []),
       ...sig.also.map((r) => `- ${r} also has a folder by that name`),
@@ -426,7 +431,7 @@ export class Guesser {
       // points at the project, the closest past chats were mostly there, or the only folder a word of the prompt
       // is part of is there. Without that, only a confident pick for a full request that nothing argues against.
       const share = (r: string) => hist.share.get(r) ?? 0, top = hist.repos[0];
-      const firm = dedupe([...sig.named, ...sig.links.flatMap((l) => l.repos)]);
+      const firm = dedupe([...sig.named, ...sig.links.filter((l) => !l.loose).flatMap((l) => l.repos)]);
       const against = det.length > 0 && !det.includes(j.repo);
       const rivals = weak.filter((r) => r !== j.repo);
       const elsewhere = !!top && top !== j.repo && share(top) >= 0.5 && share(j.repo) < 0.2;
@@ -489,7 +494,7 @@ export class Guesser {
     const hist = await this.history(text, repos, cards);
     // Everything the prompt points at is one project, and the user's past chats don't say otherwise: that one.
     const det = detOf(sig);
-    const firm = named.length > 0 || sig.links.length > 0 || sig.folders.some((f) => f.strong);
+    const firm = named.length > 0 || sig.links.some((l) => !l.loose) || sig.folders.some((f) => f.strong);
     if (det.length === 1 && firm) {
       const top = hist.repos[0];
       const elsewhere = top && top !== det[0] && (hist.share.get(top) ?? 0) >= 0.5 && (hist.share.get(det[0]) ?? 0) < 0.2;
@@ -567,9 +572,9 @@ export class Guesser {
 
 const dedupe = (xs: string[]) => [...new Set(xs.filter(Boolean))];
 /** The projects a prompt's own signals point at. */
-const detOf = (s: Signals) => dedupe([...s.named, ...s.links.flatMap((l) => l.repos), ...s.folders.flatMap((f) => [...f.claimed, f.repo])]);
+const detOf = (s: Signals) => dedupe([...s.named, ...s.links.filter((l) => !l.loose).flatMap((l) => l.repos), ...s.folders.flatMap((f) => [...f.claimed, f.repo])]);
 const whyOf = (s: Signals) => s.named.length ? `the prompt names ${s.named.map((r) => r.split('/').pop()).join(', ')}`
-  : s.links.length ? `${s.links[0].url} is served from ${s.links[0].repos[0]}`
+  : s.links.length ? (s.links[0].loose ? `the docs of ${s.links[0].repos[0]} mention ${s.links[0].url}` : `${s.links[0].url} is served from ${s.links[0].repos[0]}`)
   : s.folders.length ? `${s.folders[0].dir} is a folder in ${s.folders[0].repo}` : '';
 
 /** Repos whose name the prompt uses, longest first, leaving out a name found only inside a longer one's match. */

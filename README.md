@@ -97,7 +97,7 @@ The dashboard and the apps share one set of features:
   browser may send the audio to its own speech service.
 - `/` in a message box lists saved prompts; `@` lists the project's files.
 - **Auto project**: leave the project on Auto and switchboard works out where the request belongs. It goes by a
-  project's name in the request, a link to a page a project serves (`michael-han.com/stat110`), the name of a folder
+  project's name in the request, a link to a page a project serves (your site's address and the page), the name of a folder
   only one project has (`getsports` inside the website), and your closest past chats; when those agree it just runs.
   Otherwise a small model reads a card for every project (what it is, its folders and pages, where it is live, recent
   commits; each Mac sends the cards for the repos it has) and its pick runs without asking only when something else

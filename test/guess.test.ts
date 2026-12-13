@@ -162,6 +162,20 @@ test('a page name or a link decides without the model, unless past chats were so
   assert.ok(d.choices.includes('sites/website'));
 });
 
+test('a link a project only mentions in its docs is a hint, not proof', async () => {
+  // The site's own repo has not reported in (it lives on another Mac): all that is known is a mention elsewhere.
+  const few = ['ai/switchboard', 'markets/kalshi'];
+  const known = new Map<string, Card>([['ai/switchboard', c({ urls: ['michael-han.com/stat110'] })], ['markets/kalshi', c({})]]);
+  const sig = signals('https://michael-han.com/stat110 is broken on phones', few, known);
+  assert.deepEqual(sig.links, [{ url: 'michael-han.com/stat110', repos: ['ai/switchboard'], loose: true }]);
+  let seen = '';
+  const g = new Guesser(noEmbed, null, root, async (_s: string, u: string) => { seen = u; return '{"kind":"repo","repo":"ai/switchboard","confidence":0.8}'; });
+  g.cardOf = (r) => known.get(r) ?? null;
+  const d = await g.guess('https://michael-han.com/stat110 is broken on phones', few);
+  assert.match(seen, /maybe only as an example/);
+  assert.deepEqual([d.repo, d.sure], ['ai/switchboard', false]);
+});
+
 test('the model alone does not run a task: something else has to agree', async () => {
   const kalshi = async () => '{"kind":"repo","repo":"markets/kalshi","alternatives":["sites/website"],"confidence":0.9,"why":"sports bot"}';
   // "sports" is part of a folder in two repos: ask, with both offered.
@@ -206,6 +220,11 @@ test('cards: read from a checkout, kept from workers, dropped with the repo', ()
   assert.equal(storedCard(db, '../bad'), null);
   storeCards(db, 'macbook', { 'sites/demo': k }, 2);
   assert.equal(storedCard(db, 'sites/other'), null);
+  // A heartbeat that carries cards is answered with how many arrived; one without them gets nothing added.
+  const ctx: any = { db, now: () => 3 }, reply: any = {}, plain: any = {};
+  where.onHeartbeat!(ctx, { host: 'mini', cards: { 'sites/third': { about: 'y' } } } as any, reply);
+  where.onHeartbeat!(ctx, { host: 'mini' } as any, plain);
+  assert.deepEqual([reply, plain, storedCard(db, 'sites/third')?.about], [{ cards: 1 }, {}, 'y']);
 });
 
 test('which project: a typed answer is worked out or asked again', async () => {
