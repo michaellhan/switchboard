@@ -79,6 +79,20 @@ vendors before it merges. Settings live in `config/routing.json` under `extra`.
   at a time. `planned` lists larger models for a Mac with more memory: `bin/local-models.sh sb-qwen3.5:27b`
   prepares one by name, `bin/local-models.sh --list` shows them all.
 
+## Using it
+
+The dashboard and the apps share one set of features:
+
+- Attach files to a new task or a message: the paperclip, paste, or drag and drop. Images go to the model; other files
+  are saved on the worker Mac and named to the agent. 25 MB a file, 10 a message.
+- `/` in a message box lists saved prompts; `@` lists the project's files.
+- Changes shows the task's diff, file by file, and stays after the task is merged.
+- The agent's to-do list sits above the reply box while it works. A finished task shows its time and tokens.
+- Search the task list, pin, rename, archive, delete, run again, or edit and run as a new task (the ⋯ menu).
+- Copy any answer, or copy or download the whole conversation as Markdown.
+- An unsent message is kept as a draft.
+- Dashboard keys: ⌘K or `/` search, `c` new task, `j`/`k` next and previous task, Esc closes.
+
 ## Apps (Mac and iPhone)
 
 Native SwiftUI apps live in `app/` (one codebase, targets `Switchboard_macOS` and `Switchboard_iOS`). They talk to the

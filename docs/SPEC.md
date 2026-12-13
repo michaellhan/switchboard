@@ -61,14 +61,29 @@ Tasks (all need the `x-sb-token` header when `SB_TOKEN` is set, reads included):
 - `POST /api/tasks {repo, prompt, class?, vendor?}`: queue a task; `repo` is a path under `~/projects`
 - `GET /api/tasks`: recent tasks, workers, pending approvals, known repos; `GET /api/tasks/:id?after=N`: task + new log lines
 - `POST /api/tasks/:id/cancel`, `POST /api/tasks/:id/retry`
+- `GET /api/tasks?q=&archived=1&before=&limit=`: search titles and prompts, include archived tasks, page back (`more` says
+  there are older ones); pinned tasks are always on the first page
+- Attachments: `POST /api/uploads?name=` (raw body, 25 MB at most) returns `{id, name, mime, size}`; send the ids as
+  `attachments` with a new task or a message (10 at most). `GET /api/uploads/:id` returns the bytes. Each upload belongs
+  to one task; one no task claimed is deleted after a day. The worker downloads them to `~/.switchboard/attach/<task>/`,
+  outside the worktree: Claude and Codex see images directly (large or HEIC ones are converted to JPEG, 2000 px at
+  most), other files and other vendors get the path.
+- `POST /api/tasks/:id/{rename {title}, pin {on}, archive {on}, delete, fork {prompt?}}`: delete refuses a running task;
+  fork queues the same request again as a new task (with its attachments), optionally with the prompt changed
+- `GET /api/tasks/:id/diff`: the change as the worker last posted it (`{stat, files:[{path, adds, dels, status}], text, truncated, at}`),
+  kept after the worktree is gone; `GET /api/tasks/:id/export`: the conversation as Markdown
+- `GET /api/tasks/:id` also carries `todos` (the agent's latest to-do list), `usage` (`secs`, `tokensIn`, `tokensOut`,
+  `usd` for paid runs) and `diffStat`
+- `GET/POST /api/prompts {name, text}`, `POST /api/prompts/:id/delete`: saved prompts, typed as `/name`
+- `GET /api/files?repo=&q=`: the repo's tracked files matching what was typed after `@`
 - `POST /api/approvals/:id/decide {decision: allow|deny}`
 - Worker side: `POST /api/worker/heartbeat` (returns a task and plan when the host has room),
-  `/api/tasks/:id/{events,update,reroute}`, `POST /api/approvals`, `GET /api/approvals/:id`,
+  `/api/tasks/:id/{events,update,reroute,diff,usage}`, `POST /api/approvals`, `GET /api/approvals/:id`,
   `POST /api/quota/{snapshots,mark-limited}`, `POST /api/spend`
 
 `SB_TOKEN` lives in `~/.switchboard/daemon.env` on the mini and as `token` in each Mac's client.json; the
 dashboard asks for it once and keeps it in the browser. Optional `SB_NTFY_TOPIC` pushes approval requests
-to ntfy.sh; off unless set.
+and finished or failed tasks to ntfy.sh; off unless set.
 
 ## Tasks (phase 2–3)
 

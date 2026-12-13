@@ -11,6 +11,15 @@
         ],
         "createdAt": "2026-12-11T16:52:19.103Z",
         "reason": "The Working/Thinking shimmer is a loading state, not decorative heading text; it is off under reduced motion"
+      },
+      {
+        "rule": "broken-image",
+        "value": "*",
+        "files": [
+          "web/index.html"
+        ],
+        "createdAt": "2026-12-13T14:20:51.588Z",
+        "reason": "agent: attachment <img> gets its src at runtime from a blob fetched with the auth header; it cannot carry a static src"
       }
     ]
   }

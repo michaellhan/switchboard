@@ -88,7 +88,7 @@ const row = (r: any): Task => ({
   result: r.result, review: r.review, url: r.url, heartbeat: r.heartbeat,
   mode: r.mode ?? 'ask', tools: safeList(r.tools), sideSession: r.side_session ?? null,
   title: r.title ?? null, pinned: !!r.pinned, archived: !!r.archived, attachments: safeAtts(r.attachments),
-  usage: r.secs || r.tokens_in || r.tokens_out || r.usd ? { secs: r.secs ?? 0, tokensIn: r.tokens_in ?? 0, tokensOut: r.tokens_out ?? 0, usd: r.usd ?? 0 } : null,
+  usage: r.secs || r.tokens_in || r.tokens_out || r.usd ? { secs: Math.round((r.secs ?? 0) * 10) / 10, tokensIn: r.tokens_in ?? 0, tokensOut: r.tokens_out ?? 0, usd: r.usd ?? 0 } : null,
   diffStat: safeObj(r.diff_stat),
 });
 const safeObj = (s: any) => { try { return s ? JSON.parse(s) : null; } catch { return null; } };
