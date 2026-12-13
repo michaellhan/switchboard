@@ -239,11 +239,14 @@ struct TaskItem: Decodable, Identifiable, Hashable {
     let diffStat: DiffStat?
     /// How hard it thinks (low | medium | high | max); nil for the vendor's own default.
     let effort: String?
+    /// A step of a race or a split: the task it belongs to. `group` is race or split on a task that stands for several.
+    let parent: Int?
+    let group: String?
 
     enum CodingKeys: String, CodingKey {
         case id, createdAt, updatedAt, repo, prompt, taskClass, vendorPin, modelPin, status, host, vendor, model, branch, result, url
         case sentMode = "mode", sentTools = "tools", sideSession
-        case named = "title", pinned, archived, attachments, usage, diffStat, effort
+        case named = "title", pinned, archived, attachments, usage, diffStat, effort, parent, group
     }
 
     init(from decoder: Decoder) throws {
@@ -274,6 +277,8 @@ struct TaskItem: Decodable, Identifiable, Hashable {
         usage = (try? c.decodeIfPresent(Usage.self, forKey: .usage)) ?? nil
         diffStat = (try? c.decodeIfPresent(DiffStat.self, forKey: .diffStat)) ?? nil
         effort = (try? c.decodeIfPresent(String.self, forKey: .effort)) ?? nil
+        parent = ((try? c.decodeIfPresent(Double.self, forKey: .parent)) ?? nil).map { Int($0) }
+        group = (try? c.decodeIfPresent(String.self, forKey: .group)) ?? nil
     }
 
     /// How much it may do without asking: ask | auto | bypass | plan.

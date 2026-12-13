@@ -1,0 +1,51 @@
+/* Race and split cards (web/multi.js). Only the page's own variables: vendor lines and status lamps carry the colour. */
+#race[hidden], #split[hidden], #racego[hidden], #mg-hint[hidden] { display: none; }
+#mg-hint .ghost { height: 24px; margin-left: 4px; color: var(--text); background: color-mix(in srgb, var(--text) 7%, transparent); }
+
+.mg { padding-bottom: 12px; }
+.mg-lead { margin: 0 0 12px; font-size: 14.5px; }
+.mg-foot { margin: 12px 0 0; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
+.mg-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.mg-col { min-width: 0; display: flex; flex-direction: column; background: var(--inset); border: 1px solid var(--rule); border-radius: 10px; padding: 10px 12px 6px 15px; box-shadow: inset 3px 0 0 var(--c, var(--faint)); }
+.mg-col.won { background: var(--surface); border-color: var(--faint); }
+.mg-col.out { opacity: 0.62; }
+.mg-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.mg-top .jack { gap: 7px; }
+.mg-top .jack b { font-weight: 600; }
+.mg-tag { font: 600 11px/1 var(--mono); letter-spacing: 0.09em; text-transform: uppercase; color: var(--muted); white-space: nowrap; }
+.mg-col.won .mg-tag { color: var(--text); }
+.mg-state { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 12px; margin-top: 6px; font-size: 13px; color: var(--muted); }
+.mg-sum { flex: 1; margin: 8px 0 4px; font-size: 13.5px; overflow-wrap: anywhere; }
+.mg-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 4px; margin: 2px 0 0 -9px; }
+.mg-acts .quiet, .mg-acts .ink { margin: 4px 0 4px auto; padding: 4px 12px; font-size: 13px; }
+.mg-verdict { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--rule); }
+.mg-verdict .who { flex-wrap: wrap; }
+.mg-verdict .who .ghost { margin-left: auto; height: 26px; }
+.mg-verdict p { margin: 0 0 8px; font-size: 14px; overflow-wrap: anywhere; }
+.mg-verdict p:last-child { margin-bottom: 0; }
+.mg-verdict p b { font-weight: 600; }
+.mg-end { display: flex; align-items: center; gap: 12px; margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--rule); font-size: 13px; color: var(--muted); }
+.mg-end span { flex: 1; }
+.mg-end button { padding: 4px 12px; font-size: 13px; white-space: nowrap; }
+
+.mg-rows { border: 1px solid var(--rule); border-radius: 10px; overflow: hidden; }
+.mg-row { display: flex; align-items: center; gap: 10px; padding-right: 10px; box-shadow: inset 3px 0 0 var(--c, var(--faint)); }
+.mg-row + .mg-row { border-top: 1px solid var(--rule); }
+.mg-row > a, .mg-row > .mg-a { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; padding: 9px 4px 9px 15px; text-decoration: none; }
+.mg-row > a:hover { background: color-mix(in srgb, var(--rule) 45%, transparent); }
+.mg-t { flex: 1; min-width: 0; }
+.mg-t b { display: block; font-weight: 500; font-size: 14px; overflow-wrap: anywhere; }
+.mg-t small { display: block; font-size: 12.5px; color: var(--muted); overflow-wrap: anywhere; }
+.mg-row button { padding: 4px 12px; font-size: 13px; white-space: nowrap; }
+
+/* The task list: a group's steps, shown under it. */
+.row .mg-x { height: 24px; width: 24px; padding: 0; justify-content: center; flex: none; align-self: center; }
+.row .mg-x svg { transition: transform 0.12s; }
+.row .mg-x[aria-expanded="true"] svg { transform: rotate(180deg); }
+.row.mg-sub { margin-left: 17px; padding-top: 5px; padding-bottom: 5px; }
+.row.mg-sub b { font-size: 13.5px; }
+
+@media (max-width: 640px) {
+  .mg-cols { grid-template-columns: 1fr; }
+  .mg-end { flex-wrap: wrap; }
+}

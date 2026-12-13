@@ -10,6 +10,7 @@ import { follow } from './follow.ts';
 import { automation } from './automation.ts';
 import { control } from './control.ts';
 import { insight } from './insight.ts';
+import { multi } from './multi.ts';
 
 /** What the daemon hands a feature. */
 export interface Ctx {
@@ -46,6 +47,13 @@ export interface Feature {
   tick?(ctx: Ctx): void | Promise<void>;
   /** A task's status changed (after it is stored). */
   onStatus?(ctx: Ctx, task: Task, from: string): void;
+  /** A task was just queued from this request body (POST /api/tasks, or { fork: id } for "run again"). */
+  onSubmit?(ctx: Ctx, task: Task, body: Record<string, any>): void;
+  /** A queued task is about to go to a worker: may change the decision's pick (the model, say) and put extra
+   *  fields for the worker into `more` (they travel in the plan). */
+  onPlan?(ctx: Ctx, task: Task, decision: any, more: Record<string, unknown>, worker: any): void;
+  /** A worker's heartbeat: extra fields for the answer to that host (commands that need no free slot). */
+  onHeartbeat?(ctx: Ctx, host: string, body: any): Record<string, unknown> | void;
   /** An agent asked for an approval. */
   onApproval?(ctx: Ctx, approval: { id: number; taskId: number; summary: string }, task: Task): void;
   /** A worker checked in: `body` is what it sent, `reply` what it gets back (a feature may add to it). */
@@ -59,6 +67,7 @@ export const FEATURES: Feature[] = [
   automation,
   control,
   insight,
+  multi,
 ];
 
 /** Run a hook on every feature; one feature's failure never stops the daemon or the others. */

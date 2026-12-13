@@ -240,8 +240,10 @@ final class Store: ObservableObject {
     /// task's id when the daemon says it.
     @discardableResult
     func submit(repo: String, prompt: String, cls: String, vendor: String, model: String?, effort: String? = nil, uncensored: Bool = false, mode: String = "ask",
-                tools: Any = "auto", attachments: [Int] = []) async throws -> Int? {
+                tools: Any = "auto", attachments: [Int] = [], extra: [String: Any] = [:]) async throws -> Int? {
         var body: [String: Any] = ["repo": repo, "prompt": prompt, "mode": mode, "tools": tools]
+        // Switches a feature adds to the composer, e.g. race or split.
+        body.merge(extra) { old, _ in old }
         if !cls.isEmpty { body["class"] = cls }
         // The Uncensored switch on Auto: the daemon picks the model for the task's kind.
         if uncensored {

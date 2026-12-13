@@ -41,6 +41,8 @@ export interface Task {
   attachments: Att[];    // files sent with the first prompt
   usage: Usage | null;   // what the agents' runs added up to
   diffStat: DiffStat | null; // size of the change it made (the diff itself is in the diffs table)
+  parent: number | null; // the task this one is a step of (a race's contender, a split's part); such tasks stay out of the list
+  group: string | null;  // race or split: this task stands for several child tasks (src/features/multi.ts)
 }
 
 export interface Usage { secs: number; tokensIn: number; tokensOut: number; usd: number }
@@ -91,6 +93,7 @@ const row = (r: any): Task => ({
   title: r.title ?? null, pinned: !!r.pinned, archived: !!r.archived, attachments: safeAtts(r.attachments),
   usage: r.secs || r.tokens_in || r.tokens_out || r.usd ? { secs: Math.round((r.secs ?? 0) * 10) / 10, tokensIn: r.tokens_in ?? 0, tokensOut: r.tokens_out ?? 0, usd: r.usd ?? 0 } : null,
   diffStat: safeObj(r.diff_stat),
+  parent: r.parent ?? null, group: r.grp ?? null,
 });
 const safeObj = (s: any) => { try { return s ? JSON.parse(s) : null; } catch { return null; } };
 const safeAtts = (s: any): Att[] => { try { const j = JSON.parse(s ?? '[]'); return Array.isArray(j) ? j.filter((a) => a && Number.isInteger(a.id)) : []; } catch { return []; } };
@@ -104,6 +107,7 @@ const COLS: Record<string, string> = {
   sessionId: 'session_id', attempts: 'attempts', result: 'result', review: 'review', url: 'url',
   heartbeat: 'heartbeat', taskClass: 'task_class', mode: 'mode', sideSession: 'side_session',
   title: 'title', pinned: 'pinned', archived: 'archived', vendorPin: 'vendor_pin', modelPin: 'model_pin', effort: 'effort',
+  parent: 'parent', group: 'grp',
 };
 
 export class Tasks {
@@ -147,12 +151,13 @@ export class Tasks {
       try { this.db.exec(`ALTER TABLE tasks ADD COLUMN ${col}`); } catch {} // already there
     }
     try { this.db.exec("ALTER TABLE messages ADD COLUMN attachments TEXT NOT NULL DEFAULT '[]'"); } catch {}
+    for (const col of ['parent INTEGER', 'grp TEXT']) { try { this.db.exec(`ALTER TABLE tasks ADD COLUMN ${col}`); } catch {} }
   }
 
-  create(t: { repo: string; repoMode?: RepoMode; prompt: string; taskClass: string; vendorPin?: string | null; modelPin?: string | null; effort?: string | null; mode?: Mode; tools?: string[]; attachments?: Att[] }, now: number): Task {
+  create(t: { repo: string; repoMode?: RepoMode; prompt: string; taskClass: string; vendorPin?: string | null; modelPin?: string | null; effort?: string | null; mode?: Mode; tools?: string[]; attachments?: Att[]; parent?: number | null }, now: number): Task {
     const r = this.db.prepare(
-      'INSERT INTO tasks (created_at, updated_at, repo, repo_mode, prompt, task_class, vendor_pin, model_pin, effort, status, mode, tools, attachments) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING *',
-    ).get(now, now, t.repo, t.repoMode ?? 'pick', t.prompt, t.taskClass, t.vendorPin ?? null, t.modelPin ?? null, t.effort ?? null, 'queued', t.mode ?? 'ask', JSON.stringify(t.tools ?? []), JSON.stringify(t.attachments ?? []));
+      'INSERT INTO tasks (created_at, updated_at, repo, repo_mode, prompt, task_class, vendor_pin, model_pin, effort, status, mode, tools, attachments, parent) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING *',
+    ).get(now, now, t.repo, t.repoMode ?? 'pick', t.prompt, t.taskClass, t.vendorPin ?? null, t.modelPin ?? null, t.effort ?? null, 'queued', t.mode ?? 'ask', JSON.stringify(t.tools ?? []), JSON.stringify(t.attachments ?? []), t.parent ?? null);
     const task = row(r);
     this.claimUploads(task.attachments, task.id);
     return task;
@@ -161,7 +166,7 @@ export class Tasks {
   /** The sidebar's list: newest first, pinned ones always on the first page, archived ones only when asked for. */
   search(o: { q?: string; archived?: boolean; before?: number; limit?: number }): { tasks: Task[]; more: boolean } {
     const limit = Math.min(200, Math.max(1, o.limit ?? 60));
-    const where: string[] = [], vals: any[] = [];
+    const where: string[] = ['parent IS NULL'], vals: any[] = []; // a race's contenders and a split's parts show under their parent
     if (!o.archived) where.push('archived=0');
     if (o.before) { where.push('id<?'); vals.push(o.before); }
     const q = (o.q ?? '').trim();
@@ -176,7 +181,7 @@ export class Tasks {
     const tasks = rows.slice(0, limit);
     if (!o.before && !q) {
       const have = new Set(tasks.map((t) => t.id));
-      for (const p of (this.db.prepare(`SELECT * FROM tasks WHERE pinned=1${o.archived ? '' : ' AND archived=0'} ORDER BY id DESC LIMIT 50`).all() as any[]).map(row)) if (!have.has(p.id)) tasks.push(p);
+      for (const p of (this.db.prepare(`SELECT * FROM tasks WHERE pinned=1 AND parent IS NULL${o.archived ? '' : ' AND archived=0'} ORDER BY id DESC LIMIT 50`).all() as any[]).map(row)) if (!have.has(p.id)) tasks.push(p);
     }
     return { tasks, more };
   }
@@ -184,8 +189,9 @@ export class Tasks {
   /** What an agent's run cost, added to the task's running totals. */
   addUsage(id: number, u: Partial<Usage>) {
     const n = (x: any, max: number) => (Number.isFinite(Number(x)) ? Math.min(max, Math.max(0, Number(x))) : 0);
-    this.db.prepare('UPDATE tasks SET secs=secs+?, tokens_in=tokens_in+?, tokens_out=tokens_out+?, usd=usd+? WHERE id=?')
-      .run(n(u.secs, 86400), Math.round(n(u.tokensIn, 1e9)), Math.round(n(u.tokensOut, 1e9)), n(u.usd, 100), id);
+    // A child's runs count toward its parent too, so a race or a split shows what it cost as a whole.
+    this.db.prepare('UPDATE tasks SET secs=secs+?, tokens_in=tokens_in+?, tokens_out=tokens_out+?, usd=usd+? WHERE id=? OR id=(SELECT parent FROM tasks WHERE id=?)')
+      .run(n(u.secs, 86400), Math.round(n(u.tokensIn, 1e9)), Math.round(n(u.tokensOut, 1e9)), n(u.usd, 100), id, id);
   }
 
   // --- the change a task made ---
@@ -243,6 +249,7 @@ export class Tasks {
   /** Remove a task and everything kept for it. Returns its uploads, whose files the caller deletes. */
   remove(id: number): Upload[] {
     const ups = (this.db.prepare('SELECT * FROM uploads WHERE task_id=?').all(id) as any[]).map(upload);
+    for (const c of this.children(id)) ups.push(...this.remove(c.id)); // its child tasks go with it
     for (const t of ['events', 'messages', 'approvals', 'uploads', 'diffs']) this.db.prepare(`DELETE FROM ${t} WHERE task_id=?`).run(id);
     this.db.prepare('DELETE FROM tasks WHERE id=?').run(id);
     return ups;
@@ -265,6 +272,11 @@ export class Tasks {
   get(id: number): Task | null {
     const r = this.db.prepare('SELECT * FROM tasks WHERE id=?').get(id);
     return r ? row(r) : null;
+  }
+
+  /** The tasks that are steps of this one, oldest first. */
+  children(id: number): Task[] {
+    return (this.db.prepare('SELECT * FROM tasks WHERE parent=? ORDER BY id').all(id) as any[]).map(row);
   }
 
   list(limit = 50): Task[] {
