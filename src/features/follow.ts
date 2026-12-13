@@ -98,7 +98,7 @@ export class LiveText {
   }
 
   /** The task stopped running, or something new is in its log. */
-  clear(task: number) { this.ended.delete(task); if (this.recs.delete(task)) this.bump(task); }
+  clear(task: number) { this.ended.delete(task); this.recs.delete(task); this.bump(task); }
   nudge(task: number) { this.bump(task); }
 
   /** A worker that died mid-message leaves text behind. */
@@ -116,7 +116,7 @@ async function handle(ctx: Ctx, req: IncomingMessage, res: ServerResponse, url: 
   if (what === 'live' && req.method === 'GET') {
     const wait = Math.min(25, Math.max(0, Number(url.searchParams.get('wait')) || 0));
     let state = live.read(id);
-    if (wait > 0 && ACTIVE.includes(task.status) && url.searchParams.get('v') === state.v) {
+    if (wait > 0 && url.searchParams.get('v') === state.v) {
       await live.wait(id, wait * 1000, (stop) => req.on('close', stop));
       state = live.read(id);
     }

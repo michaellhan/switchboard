@@ -382,6 +382,7 @@
     .aside { padding-top: env(safe-area-inset-top); }
   }
 </style>
+<link rel="stylesheet" href="/web/follow.css">
 </head>
 <body data-pane="">
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
@@ -1641,5 +1642,6 @@ setInterval(() => { if (!document.hidden) loadTasks(); }, 4000);
 // A running task is followed more closely than the list.
 setInterval(() => { if (!document.hidden && open && openLive) loadDetail(); }, 1500);
 </script>
+<script src="/web/follow.js"></script>
 </body>
 </html>

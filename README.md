@@ -91,6 +91,13 @@ The dashboard and the apps share one set of features:
 - Search the task list, pin, rename, archive, delete, run again, or edit and run as a new task (the ⋯ menu).
 - Copy any answer, or copy or download the whole conversation as Markdown.
 - An unsent message is kept as a draft.
+- The answer appears as it is written (Claude and Codex). The model's reasoning is a folded "Thought for 12s" line
+  that opens; Codex gives only the time.
+- An agent can show you pictures: whatever it saves to its outbox folder (`~/.switchboard/outbox/<task>/`, outside
+  the project) appears in the conversation. 10 a turn, 10 MB each.
+- When a task changes how something looks, the agent is told to look at the result before it says it is done and to
+  show before and after pictures. `bin/sb-shot.mjs <url | file.html> <out.png>` takes the screenshot with a Chromium
+  of its own (Playwright's, or one in `SB_CHROME`): headless, muted, on a throwaway profile, never a window.
 - Dashboard keys: ⌘K or `/` search, `c` new task, `j`/`k` next and previous task, Esc closes.
 
 ## Apps (Mac and iPhone)

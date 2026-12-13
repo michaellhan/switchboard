@@ -164,7 +164,9 @@ extension Transcript {
                 out += ["> " + text.replacingOccurrences(of: "\n", with: "\n> "), ""]
             case .work(let work):
                 let line = work.steps.count == 1 ? work.steps[0].text : work.lead + work.strong + work.trail
-                if !line.isEmpty { out += ["_" + line + "_", ""] }
+                if !line.isEmpty, work.steps.count > 1 || work.steps[0].kind != .think { out += ["_" + line + "_", ""] } // reasoning stays out
+            case .shown(_, let files):
+                out += files.map { "_Picture: \($0.name)_" } + [""]
             case .approval, .next, .live:
                 break
             }
