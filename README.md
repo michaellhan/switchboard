@@ -87,6 +87,14 @@ The dashboard and the apps share one set of features:
 
 - Attach files to a new task or a message: the paperclip, paste, or drag and drop. Images go to the model; other files
   are saved on the worker Mac and named to the agent. 25 MB a file, 10 a message.
+- Links in a prompt or a message are read for the agent before its turn (5 a message at most): the page is saved as
+  text on the worker Mac and the agent is told where it is. GitHub issues, pull requests and discussions go through
+  `gh`; linked PDFs and images are downloaded. Addresses on this Mac, private networks and the tailnet are skipped. The
+  log says "Read example.com: 12 kB" and the message gets a chip per page. A link in backticks is left alone.
+- Dictate into either message box with the microphone: click to start, click again or Esc to stop, or hold it while you
+  talk. The apps recognise speech on the device (nothing leaves it; if your language can't be recognised on the device
+  the button says so). The dashboard uses the browser's dictation, so the button is only there on https, and the
+  browser may send the audio to its own speech service.
 - `/` in a message box lists saved prompts; `@` lists the project's files.
 - Changes shows the task's diff, file by file, and stays after the task is merged.
 - The agent's to-do list sits above the reply box while it works. A finished task shows its time and tokens.

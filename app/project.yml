@@ -50,6 +50,9 @@ targets:
         NSLocalNetworkUsageDescription: Switchboard talks to the Mac that runs your switchboard daemon.
         # "Take photo" in the composer's attach menu (iPhone).
         NSCameraUsageDescription: Switchboard uses the camera when you take a photo to send with a task.
+        # The microphone button in the composers: dictation, recognised on the device.
+        NSMicrophoneUsageDescription: Switchboard listens to the microphone while you dictate a task or a message. The audio stays on this device and isn't saved.
+        NSSpeechRecognitionUsageDescription: Switchboard turns what you dictate into text on this device.
         # switchboard://pair?url=…&token=… sets a device up from another one's pairing code.
         CFBundleURLTypes:
           - CFBundleURLName: com.mhan.switchboard

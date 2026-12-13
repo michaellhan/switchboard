@@ -169,6 +169,7 @@ struct ComposeView: View {
                 // The chips wrap onto a second row rather than run out of the box.
                 Flow(spacing: 2, lineSpacing: 4) {
                         AttachButton(uploads: uploads)
+                        MicButton(text: $prompt)
                         PromptsChip(text: $prompt)
                         menu(repoIcon, repoLabel, selection: $repo) {
                             Text("Auto project").tag("")

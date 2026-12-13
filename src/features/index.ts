@@ -5,6 +5,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { Tasks, Task } from '../tasks.ts';
 import type { Store } from '../store.ts';
 import { pushFeature } from './push.ts';
+import { input } from './input.ts';
 
 /** What the daemon hands a feature. */
 export interface Ctx {
@@ -47,6 +48,7 @@ export interface Feature {
 
 export const FEATURES: Feature[] = [
   pushFeature,
+  input,
 ];
 
 /** Run a hook on every feature; one feature's failure never stops the daemon or the others. */
