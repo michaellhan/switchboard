@@ -76,6 +76,25 @@ Tasks (all need the `x-sb-token` header when `SB_TOKEN` is set, reads included):
   `usd` for paid runs) and `diffStat`
 - `GET/POST /api/prompts {name, text}`, `POST /api/prompts/:id/delete`: saved prompts, typed as `/name`
 - `GET /api/files?repo=&q=`: the repo's tracked files matching what was typed after `@`
+- Automations (`src/features/automation.ts`, tables `auto_*`). `GET /api/automations`: `{tz, tzLabel, graceHours,
+  schedules, templates, chains, watchers, origins}`, each with its state, last runs and plain sentences (`summary`,
+  `line`); `origins` maps a task id to what started it (`{kind, id, name, label}`), which is also the first line
+  of that task's log.
+  - `POST /api/automations/schedules {name, spec, job, paused?}` and `POST .../schedules/:id` to change one.
+    `spec` is `{type: daily|weekly|monthly|every|once}` with `time` "HH:MM", `days` (0 = Sunday), `day` (1 to 31,
+    the last day in a shorter month), `n` and `unit` (minutes, 5 at least, or hours) or `at` "YYYY-MM-DDTHH:MM", in
+    the daemon's time zone. `job` is a task body (`prompt, repo, class, vendor, model, mode`) or
+    `{template, values}`. `POST .../:id/{run, pause {on}, delete}`, `GET .../:id/history`. `run` answers 409
+    while the previous run is still going.
+  - `POST /api/automations/templates {name, steps}` (12 steps at most), `POST .../templates/:id/{run {values}, delete}`;
+    `POST /api/automations/chains {name?, steps}` starts a chain now; `POST /api/automations/chains/then
+    {taskId, prompt, ...}` adds a step after a task; `POST .../chains/:id/{continue, stop, delete, template {name?}}`.
+  - `POST /api/automations/watchers {name, kind: url|command, job, cooldownMin?, dailyCap?, paused?}` with
+    `url, everyMin, failures, failFrom (500|400), timeoutSec, contains` or `repo, command, host, everyMin (10 at
+    least), timeoutMin`; `POST .../watchers/:id/{check, pause {on}, delete}`, `GET .../:id/history`.
+  - Worker side: a heartbeat's answer may carry `checks: [{id, token, repo, command, timeoutSec}]`; the worker runs
+    each at low priority in the project's folder, not beside a task in that project, and answers
+    `POST /api/automations/checks/:id/result {token, host, command, code, out, timedOut, skipped}`.
 - `POST /api/approvals/:id/decide {decision: allow|deny}`
 - Worker side: `POST /api/worker/heartbeat` (returns a task and plan when the host has room),
   `/api/tasks/:id/{events,update,reroute,diff,usage}`, `POST /api/approvals`, `GET /api/approvals/:id`,
@@ -109,7 +128,8 @@ routed with the vendors it lacks masked out. Limits per host are in `config/repo
    checkout. A failed deploy gets one agent fix round. Two fix rounds for failing tests or review findings.
    **A PR is the last resort**: tests still failing, high-severity findings left, unresolved conflicts, or
    `markets/*` without a clean second-vendor review. `archive/combatrobotics` is closed.
-6. Claude runs only for tasks the user submits; nothing schedules Claude by itself.
+6. Claude runs only for tasks the user submits and for the automations the user set up (schedules, chains and
+   watchers), which are routed by quota like any task; nothing else starts Claude by itself.
 
 ## Phases
 

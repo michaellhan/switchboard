@@ -91,12 +91,22 @@ The dashboard and the apps share one set of features:
 - Search the task list, pin, rename, archive, delete, run again, or edit and run as a new task (the ⋯ menu).
 - Copy any answer, or copy or download the whole conversation as Markdown.
 - An unsent message is kept as a draft.
+- Automations (in the sidebar) start tasks by themselves, routed by quota and reviewed like any task:
+  - a **schedule** runs a saved request every day, on chosen weekdays, every month, every few minutes or hours, or
+    once. Times are the daemon Mac's. A run missed while switchboard was off happens once when it is back, if
+    that is within 6 hours; a run is skipped while the one before it is still going.
+  - a **chain** runs steps one after another, each with the result of the one before (`{{previous}}`). Then… in a
+    task's ⋯ menu adds a step after that task. A saved chain can have blanks (`{{name}}`) to fill in per run, and
+    a schedule can run one. A step that fails, is stopped or is held stops the chain until you continue or stop it.
+  - a **watcher** checks a web address, or runs a command in a project on a worker (its tests by default), and
+    starts a fix task with what it found (`{{evidence}}`) when the check breaks: one task per outage, 3 a day at
+    most, an hour apart at least.
 - Dashboard keys: ⌘K or `/` search, `c` new task, `j`/`k` next and previous task, Esc closes.
 
 ## Apps (Mac and iPhone)
 
 Native SwiftUI apps live in `app/` (one codebase, targets `Switchboard_macOS` and `Switchboard_iOS`). They talk to the
-daemon's API with the same token as the dashboard: Tasks and approvals, New task, Quota and routing, Settings.
+daemon's API with the same token as the dashboard: Tasks and approvals, New task, Automations, Quota and routing, Settings.
 
 - Build: `cd app && xcodegen` (the `.xcodeproj` is generated, not committed), then
   `xcodebuild -scheme Switchboard_macOS -configuration Release -jobs 4 build` or the `Switchboard_iOS` scheme for a device.

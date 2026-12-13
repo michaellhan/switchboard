@@ -155,6 +155,7 @@ struct Sidebar: View {
         }
         .buttonStyle(.plain)
         .keyboardShortcut("n", modifiers: .command)
+        AutomationsRow(selected: current == .automations) { go(.automations) }
 
         if let e = store.error {
             Label(e, systemImage: "exclamationmark.triangle.fill")
@@ -230,6 +231,7 @@ struct Sidebar: View {
                         .lineLimit(1)
                 }
                 Spacer(minLength: 0)
+                AutomationBadge(task: t.id)
             }
             .rowBackground(selected: current == .task(t.id))
         }
@@ -597,6 +599,7 @@ struct TaskDetailView: View {
                 HStack(spacing: 6) {
                     Lamp(color: Tint.task(t), live: t.isLive && t.status != "queued")
                     Text(sub(t)).lineLimit(1).truncationMode(.tail)
+                    AutomationMark(task: t.id)
                 }
                 .font(.system(size: 12.5))
                 .foregroundStyle(Theme.muted)
