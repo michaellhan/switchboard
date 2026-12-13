@@ -18,9 +18,10 @@ done
 echo $$ > "$lock/pid"
 trap 'rm -rf "$lock"' EXIT
 xcodegen >/dev/null || exit 1
+dest=generic/platform=iOS; [ -n "$dev" ] && dest="id=$dev"
 case "$what" in
   mac) args=(-scheme Switchboard_macOS) ;;
-  ios) args=(-scheme Switchboard_iOS -destination "${dev:+id=$dev}${dev:-generic/platform=iOS}" -allowProvisioningUpdates) ;;
+  ios) args=(-scheme Switchboard_iOS -destination "$dest" -allowProvisioningUpdates) ;;
   *) echo "usage: build.sh mac|ios [Debug|Release] [device id]"; exit 2 ;;
 esac
 xcodebuild -project Switchboard.xcodeproj "${args[@]}" -configuration "$conf" -derivedDataPath build -jobs 4 build 2>&1 \
