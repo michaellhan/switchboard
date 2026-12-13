@@ -29,15 +29,16 @@ test('extra config: providers, Codex flags, and the key only in the environment'
   assert.deepEqual(codexEnv({ extra: { ou: { ...cfg.extra.ou, key_file: join(dir, 'missing') } } }), {});
 });
 
-test('model list: skips unavailable and embedding models, reads per-token prices', async () => {
+test('model list: skips unavailable (unless featured) and embedding models, reads per-token prices', async () => {
   const fake = (async () => new Response(JSON.stringify({ data: [
     { id: 'a-uncensored', available: true, pricing: { prompt: '0.000001', completion: '0.000002' } },
     { id: 'b-off', available: false, pricing: { prompt: '0.000001', completion: '0.000002' } },
+    { id: 'c-featured', available: false },
     { id: 'nomic-embed-text:latest' },
     { id: 'qwen:9b' },
   ] }))) as unknown as typeof fetch;
-  const m = await listModels(cfg.extra.ou, fake);
-  assert.deepEqual(m.ids, ['a-uncensored', 'qwen:9b']);
+  const m = await listModels({ ...cfg.extra.ou, top: ['c-featured'] }, fake);
+  assert.deepEqual(m.ids, ['a-uncensored', 'c-featured', 'qwen:9b']);
   assert.deepEqual(m.price['a-uncensored'], { in: 0.000001, out: 0.000002 });
   assert.equal(m.price['qwen:9b'], undefined);
   assert.equal(costUsd(m.price['a-uncensored'], 1000, 50).toFixed(4), '0.0011');
@@ -112,4 +113,16 @@ test('uncensored: featured models first, default is the first preferred one a wo
   assert.deepEqual(u.options.map((o) => `${o.vendor}/${o.model}`), ['ou/star', 'ou/a', 'ou/b', 'local/sb-a']);
   assert.deepEqual(u.default, { vendor: 'local', model: 'sb-a' });
   assert.equal(uncensored(cfg, {}).default, null);
+});
+
+test('uncensored settings: your default wins, a kind can have its own model, missing models fall back', async () => {
+  const { uncensored, uncensoredFor } = await import('../src/extra.ts');
+  const cfg = { extra: { uncensored_default: ['ou/a'], ou: { base_url: 'x', uncensored: true } } };
+  const state = { ou: { models: ['a', 'smart', 'cheap'], top: [] } };
+  const u = uncensored(cfg, state, { default: 'ou/cheap', byKind: { feature: 'ou/smart', bulk: 'ou/gone' } });
+  assert.deepEqual(u.default, { vendor: 'ou', model: 'cheap' });
+  assert.deepEqual(u.byKind, { feature: 'ou/smart' });
+  assert.deepEqual(uncensoredFor(u, 'feature'), { vendor: 'ou', model: 'smart' });
+  assert.deepEqual(uncensoredFor(u, 'bulk'), { vendor: 'ou', model: 'cheap' });
+  assert.deepEqual(uncensored(cfg, state, { default: 'ou/gone' }).default, { vendor: 'ou', model: 'a' });
 });

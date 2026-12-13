@@ -1,9 +1,10 @@
 // Runs unmodified `claude -p` with stream-json in and out, on the user's own login.
 // Permission prompts come back as control_request/can_use_tool messages and are answered from the phone.
 import { spawn } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import type { Driver, RunOpts, RunResult } from './types.ts';
-import { RATE_LIMIT_RE } from './types.ts';
+import { RATE_LIMIT_RE, SHOWN } from './types.ts';
 import { parseRateLimitEvent } from '../readers/claude.ts';
 
 // ask mode: Bash runs inside Claude Code's sandbox (writes limited to the worktree, network off) and is
@@ -31,6 +32,22 @@ export function claudeArgs(o: RunOpts): string[] {
   return a;
 }
 
+/** The user's turn: plain text, or text plus the attached images as content blocks. */
+export function claudeContent(o: Pick<RunOpts, 'prompt' | 'files'>): string | any[] {
+  const blocks: any[] = [];
+  for (const f of o.files ?? []) {
+    if (!SHOWN.test(f.mime)) continue;
+    try { blocks.push({ type: 'image', source: { type: 'base64', media_type: f.mime, data: readFileSync(f.path).toString('base64') } }); } catch {}
+  }
+  return blocks.length ? [{ type: 'text', text: o.prompt }, ...blocks] : o.prompt;
+}
+
+/** Claude's TodoWrite list in switchboard's shape. */
+export function claudeTodos(input: any): { text: string; status: string }[] | null {
+  if (!Array.isArray(input?.todos)) return null;
+  return input.todos.filter((t: any) => t && typeof t.content === 'string').map((t: any) => ({ text: t.content, status: t.status === 'completed' || t.status === 'in_progress' ? t.status : 'pending' }));
+}
+
 export const claudeDriver = (bin = 'claude'): Driver => ({
   vendor: 'claude',
   run: (o) => new Promise<RunResult>((resolve) => {
@@ -56,6 +73,7 @@ export const claudeDriver = (bin = 'claude'): Driver => ({
         case 'assistant':
           for (const c of d.message?.content ?? []) {
             if (c.type === 'text' && c.text) o.onEvent('text', c.text);
+            else if (c.type === 'tool_use' && c.name === 'TodoWrite' && claudeTodos(c.input)) o.onEvent('todo', JSON.stringify(claudeTodos(c.input)));
             else if (c.type === 'tool_use') o.onEvent('tool', `${c.name} ${JSON.stringify(c.input).slice(0, 400)}`);
           }
           break;
@@ -92,7 +110,7 @@ export const claudeDriver = (bin = 'claude'): Driver => ({
       }
     });
 
-    write({ type: 'user', message: { role: 'user', content: o.prompt } });
+    write({ type: 'user', message: { role: 'user', content: claudeContent(o) } });
 
     p.on('close', (code) => {
       const text = final?.result ?? '';
@@ -105,6 +123,7 @@ export const claudeDriver = (bin = 'claude'): Driver => ({
         structured: final?.structured_output,
         sessionId: final?.session_id ?? sessionId,
         costUsd: o.billing === 'api' ? Number(final?.total_cost_usd ?? 0) : 0,
+        tokens: final?.usage ? { in: (final.usage.input_tokens ?? 0) + (final.usage.cache_creation_input_tokens ?? 0), out: final.usage.output_tokens ?? 0 } : undefined,
         error: isErr ? (text || stderr.trim() || `claude exited ${code}`).slice(0, 2000) : undefined,
       });
     });

@@ -28,7 +28,12 @@ export function extras(cfg: any): Record<string, ExtraCfg> {
 export type ModelOpt = { vendor: string; model: string };
 /** The composer's Uncensored switch: every model of an uncensored source that a worker offers now (featured
  *  ones first), and the default, the first of cfg.extra.uncensored_default that is available. */
-export function uncensored(cfg: any, state: Record<string, { models: string[]; top: string[] }>): { default: ModelOpt | null; options: ModelOpt[] } {
+/** Your choices for the Uncensored switch, set in Settings: the model to use, and a different one for some kinds
+ *  of task. Each is "source/model". */
+export interface UncSettings { default?: string | null; byKind?: Record<string, string> }
+export function uncensored(cfg: any, state: Record<string, { models: string[]; top: string[] }>, settings: UncSettings = {}): {
+  default: ModelOpt | null; options: ModelOpt[]; chosen: string | null; byKind: Record<string, string>;
+} {
   const options: ModelOpt[] = [];
   for (const [id, e] of Object.entries(extras(cfg))) {
     const s = state[id];
@@ -36,9 +41,17 @@ export function uncensored(cfg: any, state: Record<string, { models: string[]; t
     const top = s.top.filter((m) => s.models.includes(m));
     for (const model of [...top, ...s.models.filter((m) => !top.includes(m)).sort()]) options.push({ vendor: id, model });
   }
-  const pref: string[] = cfg?.extra?.uncensored_default ?? [];
-  const def = pref.map((p) => options.find((o) => `${o.vendor}/${o.model}` === p)).find(Boolean) ?? options[0] ?? null;
-  return { default: def, options };
+  const find = (k: unknown) => options.find((o) => `${o.vendor}/${o.model}` === k);
+  const pref: string[] = [...(settings.default ? [settings.default] : []), ...(cfg?.extra?.uncensored_default ?? [])];
+  const def = pref.map(find).find(Boolean) ?? options[0] ?? null;
+  // Picks for models no worker offers now are kept in the settings but not used.
+  const byKind = Object.fromEntries(Object.entries(settings.byKind ?? {}).filter(([, k]) => find(k)));
+  return { default: def, options, chosen: settings.default ?? null, byKind };
+}
+/** The model the Uncensored switch's Auto choice runs a task of this kind on. */
+export function uncensoredFor(u: { default: ModelOpt | null; options: ModelOpt[]; byKind: Record<string, string> }, cls: string): ModelOpt | null {
+  const k = u.byKind[cls];
+  return (k && u.options.find((o) => `${o.vendor}/${o.model}` === k)) || u.default;
 }
 export const isExtra = (cfg: any, vendor: unknown): vendor is string => typeof vendor === 'string' && Object.hasOwn(extras(cfg), vendor);
 export const keyEnv = (id: string) => `SB_EXTRA_${id.toUpperCase()}_KEY`;
@@ -78,7 +91,9 @@ export async function listModels(e: ExtraCfg, fetchFn: typeof fetch = fetch): Pr
   const ids: string[] = [], price: Record<string, Price> = {};
   for (const m of ((await r.json()) as any)?.data ?? []) {
     const id = typeof m?.id === 'string' ? m.id : '';
-    if (!id || m.available === false || /embed/i.test(id)) continue;
+    // OpenUncensored marks some models unavailable that answer fine (Kimi K3.1 Pro and Ergo, 2026-12-13), so a
+    // featured model is kept whatever the flag says; others marked unavailable are left out.
+    if (!id || (m.available === false && !(e.top ?? []).includes(id)) || /embed/i.test(id)) continue;
     ids.push(id);
     const p = { in: Number(m.pricing?.prompt), out: Number(m.pricing?.completion) };
     if (p.in >= 0 && p.out >= 0) price[id] = p;

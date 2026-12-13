@@ -236,11 +236,111 @@
   .aside form { margin: 4px 12px calc(12px + env(safe-area-inset-bottom)); display: flex; align-items: flex-end; gap: 8px; padding: 10px 10px 10px 12px; }
   .aside form textarea { padding: 4px 2px; }
   @media (max-width: 1080px) {
-    body[data-aside] .app { grid-template-columns: 288px minmax(0, 1fr); }
+    body[data-aside] .app, body[data-aside="diff"] .app { grid-template-columns: 288px minmax(0, 1fr); }
+    #daside { width: min(720px, 100vw); }
     .aside { position: fixed; inset: 0 0 0 auto; width: min(420px, 100vw); z-index: 10; box-shadow: -1px 0 0 var(--rule), -16px 0 40px rgb(0 0 0 / 0.14); border-left: 0; animation: slide 0.24s cubic-bezier(0.2, 0.8, 0.2, 1); }
     @keyframes slide { from { transform: translateX(24px); opacity: 0; } }
   }
   hr { border: 0; border-top: 1px solid var(--rule); margin: 16px 0; }
+
+  /* Search and the archive switch, above the task list. */
+  .find { display: flex; gap: 4px; align-items: center; padding: 0 12px 8px; }
+  .find input { flex: 1; min-width: 0; font: inherit; font-size: 14px; color: var(--text); background: color-mix(in srgb, var(--text) 5%, transparent); border: 1px solid transparent; border-radius: 8px; padding: 5px 10px; outline: 0; -webkit-appearance: none; appearance: none; }
+  .find input:focus { border-color: var(--faint); background: var(--surface); }
+  .find input::placeholder { color: var(--muted); }
+  .ghost[aria-pressed="true"] { background: color-mix(in srgb, var(--text) 10%, transparent); color: var(--text); }
+  .row .dots { height: 24px; width: 24px; padding: 0; justify-content: center; flex: none; align-self: center; opacity: 0; }
+  .row:hover .dots, .row .dots:focus-visible { opacity: 1; }
+  .row.gone b { color: var(--muted); }
+  .row .pinm { width: 11px; height: 11px; color: var(--faint); align-self: center; flex: none; }
+  @media (hover: none) { .row .dots { opacity: 0.7; } }
+  .moreb { margin: 6px 9px; }
+
+  /* The floating menu for a task's actions, and the list that opens for / and @ in a composer. */
+  .menu { position: fixed; z-index: 40; min-width: 210px; padding: 5px; border-radius: 12px; background: var(--surface); box-shadow: 0 0 0 1px var(--rule), 0 8px 30px rgb(0 0 0 / 0.16); }
+  .menu[hidden], .pop[hidden] { display: none; }
+  .menu button, .pop button { display: flex; align-items: center; gap: 9px; width: 100%; border: 0; border-radius: 8px; background: none; color: var(--text); padding: 7px 9px; font-size: 14px; text-align: left; }
+  .menu button:hover, .pop button.on { background: color-mix(in srgb, var(--text) 7%, transparent); }
+  .menu button.bad { color: var(--bad); }
+  .menu .ic { color: var(--muted); } .menu .bad .ic { color: inherit; }
+  .menu hr { margin: 5px 4px; }
+  .composer { position: relative; }
+  .pop { position: absolute; left: 8px; right: 8px; bottom: calc(100% + 6px); z-index: 20; max-height: 264px; overflow: auto; padding: 5px; border-radius: 12px; background: var(--surface); box-shadow: 0 0 0 1px var(--rule), 0 8px 30px rgb(0 0 0 / 0.16); }
+  #p-new .pop { bottom: auto; top: calc(100% + 6px); }
+  .pop button b { font-weight: 500; flex: none; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pop button span { flex: 1; min-width: 0; color: var(--muted); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pop button code { font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
+  .pop button i { font-style: normal; color: var(--muted); padding: 0 4px; border-radius: 5px; }
+  .pop button i:hover { color: var(--bad); }
+  .pop .none { padding: 7px 9px; color: var(--muted); font-size: 13px; }
+  .toast { position: fixed; left: 50%; bottom: 28px; translate: -50% 0; z-index: 60; background: var(--text); color: var(--bg); font-size: 13px; font-weight: 500; padding: 7px 14px; border-radius: 999px; opacity: 0; pointer-events: none; transition: opacity 0.18s; }
+  .toast.show { opacity: 1; }
+
+  /* Files on their way with a message, and files that went with one. */
+  .atts { display: flex; gap: 8px; flex-wrap: wrap; margin: 0 2px 8px; }
+  .atts:empty { display: none; }
+  .att { position: relative; display: flex; align-items: center; height: 52px; max-width: 220px; border: 1px solid var(--rule); border-radius: 10px; background: var(--inset); overflow: hidden; font-size: 12.5px; }
+  .att img { width: 52px; height: 52px; object-fit: cover; display: block; }
+  .att span { padding: 0 26px 0 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .att.busy { opacity: 0.55; }
+  .att.fail { border-color: var(--bad); color: var(--bad); }
+  .att .rm { position: absolute; top: 3px; right: 3px; width: 18px; height: 18px; padding: 0; border: 0; border-radius: 50%; background: color-mix(in srgb, var(--text) 78%, transparent); color: var(--bg); display: grid; place-items: center; }
+  .att .rm .ic { width: 10px; height: 10px; stroke-width: 2.2; }
+  .composer.drag { box-shadow: 0 0 0 2px var(--faint); }
+  .ghost.sq { width: 30px; padding: 0; justify-content: center; font: 500 15px var(--mono); }
+  .sent { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; margin: 0 0 6px auto; max-width: 82%; }
+  .sent img { max-width: 200px; max-height: 150px; min-width: 40px; min-height: 40px; border-radius: 10px; border: 1px solid var(--rule); background: var(--inset); cursor: zoom-in; display: block; }
+  .filec { display: inline-flex; align-items: center; gap: 7px; max-width: 240px; height: 34px; padding: 0 11px; border: 1px solid var(--rule); border-radius: 10px; background: var(--inset); font-size: 13px; color: var(--text); cursor: pointer; }
+  .filec span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .lightbox { position: fixed; inset: 0; z-index: 50; background: rgb(0 0 0 / 0.82); display: grid; place-items: center; cursor: zoom-out; }
+  .lightbox[hidden] { display: none; }
+  .lightbox img { max-width: 94vw; max-height: 94vh; border-radius: 8px; }
+
+  /* Copy buttons: under an agent's message and on a code block, shown on hover. */
+  .cp { border: 0; background: none; color: var(--muted); font-size: 12px; font-weight: 500; padding: 2px 6px; border-radius: 6px; display: inline-flex; align-items: center; gap: 5px; opacity: 0; transition: opacity 0.12s; }
+  .cp:hover { color: var(--text); background: color-mix(in srgb, var(--text) 7%, transparent); }
+  .log > div:hover > .cp, .thread > div:hover > .cp, .cp:focus-visible { opacity: 1; }
+  .log > .msg > .cp, .thread .cp { margin: 4px 0 -6px -6px; }
+  .msg pre { position: relative; }
+  .msg pre .cp { position: absolute; top: 5px; right: 5px; background: var(--surface); }
+  .msg pre:hover .cp { opacity: 1; }
+  @media (hover: none) { .cp { opacity: 0.75; } }
+
+  /* The agent's own checklist, above the reply box. */
+  .todo { margin: 0 12px; border: 1px solid var(--rule); border-bottom: 0; border-radius: 12px 12px 0 0; background: var(--surface); font-size: 13px; }
+  .todo + .pend:not(:empty) { border-radius: 0; }
+  .todo summary { list-style: none; display: flex; align-items: center; gap: 8px; padding: 7px 12px; cursor: pointer; color: var(--muted); }
+  .todo summary::-webkit-details-marker { display: none; }
+  .todo summary b { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; flex: none; }
+  .todo summary span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .todo .chev { width: 12px; height: 12px; opacity: 0.5; transform: rotate(-90deg); transition: transform 0.15s; }
+  .todo[open] .chev { transform: none; }
+  .todo ul { list-style: none; margin: 0; padding: 0 12px 9px 34px; max-height: 190px; overflow: auto; }
+  .todo li { position: relative; padding: 2px 0; color: var(--muted); }
+  .todo li::before { content: ""; position: absolute; left: -19px; top: 8px; width: 9px; height: 9px; border-radius: 50%; border: 1.5px solid var(--faint); }
+  .todo li.completed { text-decoration: line-through; opacity: 0.6; }
+  .todo li.completed::before { background: var(--ok); border-color: var(--ok); }
+  .todo li.in_progress { color: var(--text); font-weight: 500; }
+  .todo li.in_progress::before { border-color: var(--text); }
+
+  /* Changes: the diff a task made, beside the conversation. */
+  body[data-aside="diff"] .app { grid-template-columns: 288px minmax(0, 1fr) clamp(380px, 44vw, 760px); }
+  .dlog { flex: 1; overflow: auto; padding: 4px 14px 24px; }
+  .dsum { margin: 0 4px 10px; font-size: 12.5px; color: var(--muted); }
+  .pm { font: 500 12px var(--mono); white-space: nowrap; }
+  .pm .a, .ghost .a { color: var(--ok); } .pm .d, .ghost .d { color: var(--bad); }
+  .pm b { font-weight: 500; }
+  .dfile { border: 1px solid var(--rule); border-radius: 10px; background: var(--surface); margin-bottom: 8px; overflow: hidden; }
+  .dfile summary { list-style: none; display: flex; align-items: center; gap: 8px; padding: 7px 11px; cursor: pointer; font-size: 13px; }
+  .dfile summary::-webkit-details-marker { display: none; }
+  .dfile summary code { flex: 1; min-width: 0; font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
+  .dfile summary em { font-style: normal; font-size: 11.5px; color: var(--muted); }
+  .dfile[open] summary { border-bottom: 1px solid var(--rule); }
+  .diff { margin: 0; padding: 6px 0; overflow-x: auto; font: 12px/1.5 var(--mono); }
+  .diff span { display: block; padding: 0 11px; white-space: pre; min-width: max-content; }
+  .diff .a { background: color-mix(in srgb, var(--ok) 14%, transparent); }
+  .diff .d { background: color-mix(in srgb, var(--bad) 13%, transparent); }
+  .diff .h { color: var(--muted); background: var(--inset); margin: 3px 0; }
   select.hot { border-color: var(--warn); color: var(--warn); }
 
   .head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 20px; }
@@ -253,6 +353,8 @@
   .why { font-size: 11px; color: var(--muted); margin-top: 5px; }
   .reader { font-size: 11px; color: var(--muted); margin-top: 10px; }
   #p-quota .label { margin: 24px 0 8px; }
+  .unc-rows > div { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-block: 6px; }
+  .unc-rows select { min-width: 0; max-width: 60%; }
   .rows { background: var(--surface); border: 1px solid var(--rule); border-radius: 12px; }
   .rows > div { padding: 10px 14px; }
   .rows > div + div { border-top: 1px solid var(--rule); }
@@ -302,10 +404,24 @@
   <symbol id="i-out" viewBox="0 0 16 16"><path d="M6.5 3H3v10h10V9.5M9.5 3H13v3.5M13 3L7.5 8.5"/></symbol>
   <symbol id="i-retry" viewBox="0 0 16 16"><path d="M13 8a5 5 0 1 1-1.5-3.5M13 2.5v3h-3"/></symbol>
   <symbol id="i-warn" viewBox="0 0 16 16"><path d="M8 2.5l6 10.5H2zM8 7v2.5M8 11.4v.2"/></symbol>
+  <symbol id="i-clip" viewBox="0 0 16 16"><path d="M13 7.5l-5.2 5.2a3 3 0 0 1-4.3-4.3l5.6-5.6a2 2 0 0 1 2.9 2.9l-5.5 5.5a1 1 0 0 1-1.5-1.5l4.8-4.8"/></symbol>
+  <symbol id="i-more" viewBox="0 0 16 16"><path d="M3.5 8h.01M8 8h.01M12.5 8h.01" stroke-width="2.2"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 16 16"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 5.5V4A1.5 1.5 0 0 0 9 2.5H4A1.5 1.5 0 0 0 2.5 4v5A1.5 1.5 0 0 0 4 10.5h1.5"/></symbol>
+  <symbol id="i-pin" viewBox="0 0 16 16"><path d="M9.5 2.5l4 4-2 .7-2.3 2.3.3 3-1 1-3-3-3.5 3.5M5.5 10.5l-3-3 1-1 3 .3 2.3-2.3z"/></symbol>
+  <symbol id="i-box" viewBox="0 0 16 16"><path d="M2.5 3.5h11v3h-11zM3.5 6.5v6h9v-6M6.5 9h3"/></symbol>
+  <symbol id="i-diff" viewBox="0 0 16 16"><path d="M5 2.5v5M2.5 5h5M9 11.5h4.5M3 13.5l10-11"/></symbol>
+  <symbol id="i-check" viewBox="0 0 16 16"><path d="M3 8.5l3.2 3L13 4.5"/></symbol>
+  <symbol id="i-bell" viewBox="0 0 16 16"><path d="M4 11.5V7a4 4 0 0 1 8 0v4.5l1 1H3zM6.5 14h3"/></symbol>
+  <symbol id="i-file" viewBox="0 0 16 16"><path d="M4 2.5h5l3 3v8H4zM9 2.5v3h3"/></symbol>
 </svg>
 <div class="app">
   <aside class="side">
     <div class="brand"><svg class="mark"><use href="#mark"/></svg>Switchboard<time id="updated"></time></div>
+    <div class="find">
+      <input id="q" type="search" placeholder="Search tasks" aria-label="Search tasks" autocomplete="off" spellcheck="false">
+      <button type="button" class="ghost sq" id="bell" hidden aria-pressed="false" title="Tell me when a task finishes or needs me" aria-label="Notifications"><svg class="ic"><use href="#i-bell"/></svg></button>
+      <button type="button" class="ghost sq" id="arch" aria-pressed="false" title="Show archived tasks" aria-label="Show archived tasks"><svg class="ic"><use href="#i-box"/></svg></button>
+    </div>
     <nav class="list">
       <a class="row new" id="newrow" href="#new">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-6"/><path d="M18.5 2.5a2.1 2.1 0 0 1 3 3L12 15l-4 1 1-4z"/></svg>
@@ -321,8 +437,13 @@
     <section id="p-new">
       <h1 class="ask"><svg class="mark"><use href="#mark"/></svg>What should get done?</h1>
       <form class="composer" id="ask">
+        <div class="pop" id="pop-new" hidden></div>
+        <div class="atts" id="atts-new"></div>
         <textarea id="task" placeholder="Fix the nav overlap on the website's mobile menu…" autocomplete="off" aria-label="What should get done?"></textarea>
         <div class="chips">
+          <button type="button" class="ghost sq" id="clip-new" aria-label="Attach images or files" title="Attach images or files (or paste, or drop them here)"><svg class="ic"><use href="#i-clip"/></svg></button>
+          <input type="file" id="file-new" multiple hidden>
+          <button type="button" class="ghost sq" id="slash-new" aria-label="Saved prompts" title="Saved prompts (or type /)">/</button>
           <select id="repo" aria-label="Project"><option value="">Auto project</option><option value="none">No repo</option><option value="new">New project…</option><optgroup label="Projects" id="repos"></optgroup></select>
           <input id="newname" class="pill" hidden placeholder="topic/name" aria-label="New project folder, as topic/name" autocomplete="off" spellcheck="false">
           <select id="cls" aria-label="Kind of task"><option value="">Auto kind</option></select>
@@ -345,10 +466,16 @@
       <div class="log" id="t-log" aria-live="polite"></div>
       <div class="reply" id="reply" hidden>
         <button type="button" class="jump" id="jump" aria-label="Jump to the latest" onclick="toEnd(true)"><svg class="ic"><use href="#i-down"/></svg></button>
+        <div id="todos"></div>
         <div class="pend" id="pend"></div>
         <form class="composer" id="say">
+          <div class="pop" id="pop-say" hidden></div>
+          <div class="atts" id="atts-say"></div>
           <textarea id="msg" rows="1" placeholder="Follow up…" autocomplete="off" aria-label="Message this session"></textarea>
           <div class="chips">
+            <button type="button" class="ghost sq" id="clip-say" aria-label="Attach images or files" title="Attach images or files (or paste, or drop them here)"><svg class="ic"><use href="#i-clip"/></svg></button>
+            <input type="file" id="file-say" multiple hidden>
+            <button type="button" class="ghost sq" id="slash-say" aria-label="Saved prompts" title="Saved prompts (or type /)">/</button>
             <select id="tmode" aria-label="Permission mode" title="How much it may do without asking"><option value="ask">Ask first</option><option value="auto">Auto mode</option><option value="bypass">Bypass permissions</option><option value="plan">Plan only</option></select>
             <span class="grow"></span>
             <button type="submit" class="send" id="saysend" aria-label="Send message" disabled>
@@ -372,7 +499,14 @@
       </button>
     </form>
   </aside>
+  <aside class="aside" id="daside" hidden aria-label="Changes">
+    <header><b>Changes</b><button type="button" class="ghost" aria-label="Close changes" onclick="toggleDiff(false)"><svg class="ic"><use href="#i-x"/></svg></button></header>
+    <div class="dlog" id="d-log"></div>
+  </aside>
 </div>
+<div class="menu" id="menu" hidden role="menu"></div>
+<div class="lightbox" id="lightbox" hidden onclick="this.hidden = true"><img alt=""></div>
+<div class="toast" id="toast" role="status"></div>
 <script>
 const NAMES = { claude: 'Claude', codex: 'Codex', agy: 'Antigravity' };
 const $ = (id) => document.getElementById(id);
@@ -471,10 +605,11 @@ function fillUncensored(s) {
   const key = u.options.map((o) => o.vendor + '/' + o.model).join('\n');
   if (sel.dataset.k !== key) {
     sel.dataset.k = key;
-    const keep = sel.value || localStorage.sbUncPick;
-    sel.replaceChildren(...u.options.map((o) => new Option(`${o.model}${o.vendor === 'local' ? ' (this Mac)' : ''}`, o.vendor + '/' + o.model)));
+    const keep = sel.value || localStorage.sbUncPick || 'auto';
+    // Auto: the model set in Quota and routing for this kind of task, or the default there.
+    sel.replaceChildren(new Option('Auto by kind', 'auto'), ...u.options.map((o) => new Option(`${o.model}${o.vendor === 'local' ? ' (this Mac)' : ''}`, o.vendor + '/' + o.model)));
     const ids = u.options.map((o) => o.vendor + '/' + o.model);
-    sel.value = ids.includes(keep) ? keep : u.default ? u.default.vendor + '/' + u.default.model : ids[0];
+    sel.value = keep === 'auto' || ids.includes(keep) ? keep : 'auto';
   }
   setUnc(localStorage.sbUnc === '1', true);
 }
@@ -486,7 +621,16 @@ function setUnc(on, quiet) {
 }
 const uncOn = () => $('unc').getAttribute('aria-pressed') === 'true' && !$('unc').hidden;
 // What the task will run on: [vendor, model], or the dropdowns' choice.
+const uncAuto = () => uncOn() && $('uncm').value === 'auto';
+// The kind the router gave the prompt last, for the Auto choice's preview.
+let lastKind = '';
+function uncFor(cls) {
+  const u = (lastState || {}).uncensored || { options: [], byKind: {} };
+  const o = u.options.find((x) => `${x.vendor}/${x.model}` === (u.byKind || {})[cls]) || u.default;
+  return o ? [o.vendor, o.model] : ['', undefined];
+}
 function chosen() {
+  if (uncAuto()) return uncFor($('cls').value || lastKind);
   if (uncOn()) { const [v, ...m] = $('uncm').value.split('/'); return [v, m.join('/')]; }
   return [$('pin').value, $('mdl').hidden ? undefined : $('mdl').value];
 }
@@ -498,12 +642,24 @@ let previewTimer;
 function preview() {
   clearTimeout(previewTimer);
   const task = $('task').value.trim(), cls = $('cls').value, [pin, mdl] = chosen();
-  $('send').disabled = !task || !whereOk();
+  $('send').disabled = !task || !whereOk() || attBusy('new');
+  localStorage.sbDraftNew = $('task').value;
   $('mode').classList.toggle('hot', $('mode').value === 'bypass');
   guessWhere();
   const e = ((lastState || {}).extra || {})[pin];
+  if (uncAuto() && task && !cls) {
+    // Find the kind first, so the line shows the model Auto will use.
+    previewTimer = setTimeout(async () => {
+      try {
+        const d = await (await fetch(`/api/route?task=${encodeURIComponent(task)}`)).json();
+        if ($('task').value.trim() !== task || d.taskClass === lastKind) return;
+        lastKind = d.taskClass; preview();
+      } catch {}
+    }, 700);
+  }
   if (e) {
-    $('result').innerHTML = `<div class="patch">${jack({ vendor: pin, model: mdl })}</div><p class="dim">${uncOn() ? 'Uncensored model. ' : ''}${
+    const kind = $('cls').value || lastKind;
+    $('result').innerHTML = `<div class="patch">${jack({ vendor: pin, model: mdl })}</div><p class="dim">${uncAuto() ? `Uncensored model${task && kind ? ` for ${pretty(kind)} tasks` : ''}, picked in Quota and routing. ` : uncOn() ? 'Uncensored model. ' : ''}${
       e.cap != null ? `Paid per token: $${e.spent.toFixed(2)} of $${e.cap} used this month.` : 'Runs on your own Mac, one task at a time.'} Reviewed before it merges.</p>`;
     return;
   }
@@ -609,8 +765,9 @@ $('ask').onsubmit = async (e) => {
   $('send').disabled = true;
   try {
     const t = await api('/api/tasks', { method: 'POST', body: JSON.stringify({
-      repo, prompt: text, class: $('cls').value || undefined, vendor: chosen()[0] || undefined, model: chosen()[1],
-      mode: $('mode').value, tools: toolsValue() }) });
+      repo, prompt: text, class: $('cls').value || undefined, ...(uncAuto() ? { uncensored: true } : { vendor: chosen()[0] || undefined, model: chosen()[1] }),
+      mode: $('mode').value, tools: toolsValue(), attachments: attIds('new') }) });
+    clearAtts('new');
     $('task').value = ''; $('newname').value = ''; $('repo').value = ''; $('newname').hidden = true;
     preview();
     await loadTasks();
@@ -637,16 +794,28 @@ const approvalCard = (a) => `<div class="card approval">
   ${a.detail ? `<pre>${esc(a.detail)}</pre>` : ''}
   <div class="actions"><button class="ink" onclick="decide(${a.id},'allow')">Allow</button><button class="quiet bad" onclick="decide(${a.id},'deny')">Deny</button></div></div>`;
 
+const titleOf = (t) => t.title || t.prompt.split('\n')[0];
+let listQ = '', showArchived = false, listLimit = 60, listOrder = [];
 function drawList() {
   const d = lastTasks;
   if (!d) return;
-  const row = (t) => `<a class="row${t.id === open ? ' on' : ''}" href="#task/${t.id}">${taskLamp(t)}<span><b>${esc(t.prompt.split('\n')[0])}</b>
-    <small>${STATUS[t.status] || esc(t.status)} · ${t.repo ? esc(t.repo) : "no repo"} · ${ago(t.updatedAt, d.now)}</small></span></a>`;
-  const live = d.tasks.filter((t) => LIVE.includes(t.status)), rest = d.tasks.filter((t) => !LIVE.includes(t.status));
+  const row = (t) => `<a class="row${t.id === open ? ' on' : ''}${t.archived ? ' gone' : ''}" href="#task/${t.id}">${taskLamp(t)}<span><b>${esc(titleOf(t))}</b>
+    <small>${STATUS[t.status] || esc(t.status)} · ${t.repo ? esc(t.repo) : "no repo"} · ${ago(t.updatedAt, d.now)}${t.archived ? ' · archived' : ''}</small></span>${
+    t.pinned ? '<svg class="ic pinm" aria-label="Pinned"><use href="#i-pin"/></svg>' : ''}<button type="button" class="ghost dots" aria-label="Task actions" onclick="taskMenu(event, ${t.id})">${ICON('more')}</button></a>`;
+  const pinned = d.tasks.filter((t) => t.pinned), others = d.tasks.filter((t) => !t.pinned);
+  const live = others.filter((t) => LIVE.includes(t.status)), rest = others.filter((t) => !LIVE.includes(t.status));
+  listOrder = [...pinned, ...live, ...rest].map((t) => t.id);
   setHTML($('approvals'), d.approvals.length ? '<div class="label">Needs you</div>' + d.approvals.map(approvalCard).join('') : '');
-  setHTML($('tasks'), (live.length ? '<div class="label">Running</div>' + live.map(row).join('') : '')
-    + (rest.length ? '<div class="label">Earlier</div>' + rest.map(row).join('') : '') || '<p class="dim pad">No tasks yet.</p>');
+  setHTML($('tasks'), ((pinned.length ? '<div class="label">Pinned</div>' + pinned.map(row).join('') : '')
+    + (live.length ? '<div class="label">Running</div>' + live.map(row).join('') : '')
+    + (rest.length ? `<div class="label">${listQ ? 'Found' : 'Earlier'}</div>` + rest.map(row).join('') : '')
+    + (d.more ? '<button type="button" class="ghost moreb" onclick="moreTasks()">Show older tasks</button>' : ''))
+    || `<p class="dim pad">${listQ ? 'Nothing matches that.' : showArchived ? 'No tasks yet.' : 'No tasks yet.'}</p>`);
 }
+function moreTasks() { listLimit += 60; loadTasks(); }
+let qTimer;
+$('q').addEventListener('input', () => { clearTimeout(qTimer); qTimer = setTimeout(() => { listQ = $('q').value.trim(); listLimit = 60; loadTasks(); }, 220); });
+$('arch').onclick = () => { showArchived = !showArchived; $('arch').setAttribute('aria-pressed', showArchived); loadTasks(); };
 
 function drawStrip() {
   const s = lastState;
@@ -702,8 +871,28 @@ function drawQuota() {
       `${pretty(r.cls)} on ${name(r.vendor)}${r.role === 'review' ? ' (review)' : ''}: ${pretty(r.window)} +${r.pct}% (${r.n})`).join(' · ')
       : 'Typical quota use per task: learning from the first tasks.'}</p>
     ${extras ? `<div class="label">Extra models</div><div class="rows">${extras}</div>` : ''}
+    ${uncSettings(s.uncensored)}
     <div class="label">Macs</div><div class="rows">${macs || '<div class="dim">No workers have checked in yet.</div>'}</div>`);
 }
+// Which model the Uncensored switch's Auto choice runs on: one default, and a different one for some kinds.
+function uncSettings(u) {
+  if (!u || !u.options.length) return '';
+  const key = (o) => o.vendor + '/' + o.model;
+  const opts = (cur, first) => first + u.options.map((o) => `<option value="${esc(key(o))}"${key(o) === cur ? ' selected' : ''}>${esc(o.model)}${o.vendor === 'local' ? ' (this Mac)' : ''}</option>`).join('');
+  const def = u.chosen || (u.default ? key(u.default) : '');
+  const rows = [`<div><div><b>Default</b></div><select class="unc-set" data-kind="" aria-label="Default uncensored model">${opts(def, '')}</select></div>`,
+    ...(u.kinds || []).map((k) => `<div><div>${pretty(k)}</div><select class="unc-set" data-kind="${esc(k)}" aria-label="Uncensored model for ${esc(pretty(k))} tasks">${opts(u.byKind[k] || '', '<option value="">Same as default</option>')}</select></div>`)];
+  return `<div class="label">Uncensored models</div>
+    <p class="dim">What the Uncensored switch runs on when its model is set to Auto by kind. Pick a smarter model for the kinds of task that need one.</p>
+    <div class="rows unc-rows">${rows.join('')}</div>`;
+}
+document.addEventListener('change', async (e) => {
+  if (!e.target.classList || !e.target.classList.contains('unc-set')) return;
+  const byKind = {};
+  let def = null;
+  for (const sel of document.querySelectorAll('.unc-set')) { if (sel.dataset.kind) { if (sel.value) byKind[sel.dataset.kind] = sel.value; } else def = sel.value || null; }
+  try { await api('/api/settings/uncensored', { method: 'POST', body: JSON.stringify({ default: def, byKind }) }); await load(); } catch (err) { oops(err); }
+});
 async function readNow(btn) {
   btn.disabled = true;
   try { await api('/api/refresh', { method: 'POST' }); await load(); } catch (e) { oops(e); } finally { btn.disabled = false; }
@@ -755,7 +944,7 @@ function md(src) {
   return String(src).split('```').map((p, i) => {
     if (!(i % 2)) return prose(p);
     const nl = p.indexOf('\n');
-    return `<pre><code>${esc((nl >= 0 && !/\s/.test(p.slice(0, nl).trim()) ? p.slice(nl + 1) : p).replace(/\n$/, ''))}</code></pre>`;
+    return `<pre><button type="button" class="cp" data-cp="code">${ICON('copy')}Copy</button><code>${esc((nl >= 0 && !/\s/.test(p.slice(0, nl).trim()) ? p.slice(nl + 1) : p).replace(/\n$/, ''))}</code></pre>`;
   }).join('');
 }
 
@@ -795,12 +984,13 @@ function work(rows) {
   return { k, cls: '', html: `<details class="work" data-w="${k}"${openWork.has(k) ? ' open' : ''}><summary><span>${label}</span>${took >= 2 ? `<span class="wt">${dur(took)}</span>` : ''}${ICON('chev').replace('"ic"', '"ic chev"')}</summary><div class="steps">${steps.map((s) => s.html).join('')}</div></details>` };
 }
 const NOW_DOING = { queued: 'Waiting for a free Mac', running: 'Working', testing: 'Running the tests', reviewing: 'Getting a second opinion', merging: 'Merging', deploying: 'Deploying' };
-function bubble(k, text) {
+function bubble(k, text, atts) {
   const long = text.length > 900 || text.split('\n').length > 9, shut = long && !unclipped.has(k);
-  return { k, cls: 'turn', html: `<div class="you${shut ? ' clip' : ''}">${esc(text)}</div>${long ? `<button type="button" class="more" onclick="unclip('${k}')">${shut ? 'Show more' : 'Show less'}</button>` : ''}` };
+  raw.set(k, text);
+  return { k, cls: 'turn', html: `${sentFiles(atts)}<div class="you${shut ? ' clip' : ''}">${esc(text)}</div>${long ? `<button type="button" class="more" onclick="unclip('${k}')">${shut ? 'Show more' : 'Show less'}</button>` : ''}` };
 }
 function blocks(t, live, approvals) {
-  const out = [bubble('p', t.prompt)];
+  const out = [bubble('p', t.prompt, t.attachments)];
   let grp = null, last = 'you', said = '';
   const flush = () => { if (grp) { out.push(work(grp)); grp = null; } };
   const who = () => last === 'msg' || !openVendor ? '' : `<div class="who">${lamp(vcolor(openVendor))}<b>${name(openVendor)}</b></div>`;
@@ -814,15 +1004,15 @@ function blocks(t, live, approvals) {
     }
     if (e.kind === 'result' && e.text.trim() === said) continue; // the turn's answer, already shown as its last message
     flush();
-    if (e.kind === 'user') { out.push(bubble('e' + e.id, e.text)); last = 'you'; }
+    if (e.kind === 'user') { out.push(bubble('e' + e.id, e.text, e.attachments)); last = 'you'; }
     else if (e.kind === 'error' || e.kind === 'limit') { out.push({ k: 'e' + e.id, cls: 'err', html: `${ICON('warn')}<span>${esc(e.text)}</span>` }); last = 'err'; }
     else if (e.kind === 'review') { out.push({ k: 'e' + e.id, cls: '', html: `<div class="card"><div class="label">Second opinion</div><div class="msg">${md(e.text)}</div></div>` }); last = 'card'; }
-    else { out.push({ k: 'e' + e.id, cls: 'msg', html: who() + md(e.text) }); last = 'msg'; said = e.text.trim(); }
+    else { raw.set('e' + e.id, e.text); out.push({ k: 'e' + e.id, cls: 'msg', html: who() + md(e.text) + copyBtn('e' + e.id) }); last = 'msg'; said = e.text.trim(); }
   }
   flush();
   for (const a of approvals) out.push({ k: 'a' + a.id, cls: '', html: approvalCard(a) });
   const planned = t.mode === 'plan' && t.status === 'answered';
-  if (t.result && t.result.trim().slice(0, 4000) !== said.slice(0, 4000)) out.push({ k: 'result', cls: '', html: `<div class="card"><div class="label">${planned ? 'Plan' : 'Result'}</div><div class="msg">${md(t.result)}</div></div>` });
+  if (t.result && t.result.trim().slice(0, 4000) !== said.slice(0, 4000)) { raw.set('result', t.result); out.push({ k: 'result', cls: '', html: `<div class="card"><div class="label">${planned ? 'Plan' : 'Result'}</div><div class="msg">${md(t.result)}</div></div>${copyBtn('result')}` }); }
   if (planned) out.push({ k: 'next', cls: 'next', html: `<span>That's the plan. Nothing has been changed yet.</span><button type="button" class="ink" onclick="goAhead(${t.id})">Go ahead</button>` });
   if (live) {
     const since = openLog.findLast((e) => e.kind === 'status' || e.kind === 'user')?.at ?? t.createdAt;
@@ -845,18 +1035,27 @@ function drawLog(list) {
   }
   for (const n of have.values()) n.remove();
 }
+const kTok = (n) => n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : String(n);
+function usageBits(u) {
+  if (!u) return [];
+  const tok = (u.tokensIn || 0) + (u.tokensOut || 0);
+  return [u.secs >= 1 && dur(u.secs), tok > 0 && `${kTok(tok)} tokens`, u.usd >= 0.005 && `$${u.usd.toFixed(2)}`].filter(Boolean);
+}
 function drawHead(t, messages) {
-  const title = t.prompt.split('\n')[0], side = messages.filter((m) => m.kind === 'side');
+  const title = titleOf(t), side = messages.filter((m) => m.kind === 'side'), ds = t.diffStat;
   const bits = [t.repo ? esc(t.repo) : (t.repoMode === 'none' ? 'no repo' : ''), t.host && esc(t.host), t.branch && esc(t.branch), t.mode !== 'ask' && MODE_NAME[t.mode],
-    (t.tools || []).length && `uses ${esc(t.tools.map((c) => c.replace(/^Google /, '')).join(', '))}`, `#${t.id}`].filter(Boolean);
+    (t.tools || []).length && `uses ${esc(t.tools.map((c) => c.replace(/^Google /, '')).join(', '))}`, ...usageBits(t.usage), `#${t.id}`].filter(Boolean);
   setHTML($('thead'), `<a class="ghost backb" href="#" aria-label="Back to tasks">${ICON('back')}</a><div class="tt"><h1 title="${esc(title)}">${esc(title)}</h1>
     <div class="tsub">${taskLamp(t)}<b>${STATUS[t.status] || esc(t.status)}</b>${t.vendor ? `<span class="sep">·</span><span>${name(t.vendor)} <code>${esc(t.model || '')}</code></span>` : ''}${bits.map((b) => `<span class="sep">·</span><span>${b}</span>`).join('')}</div></div>
     <div class="tacts">${t.url && /^https?:/.test(t.url) ? `<a class="ghost" href="${esc(t.url)}" target="_blank" rel="noopener">${ICON('out')}<span>Open</span></a>` : ''}
     ${['held', 'failed', 'cancelled', 'no_changes'].includes(t.status) ? `<button type="button" class="ghost" onclick="act(${t.id},'retry')">${ICON('retry')}<span>Retry</span></button>` : ''}
-    <button type="button" class="ghost${sideOpen ? ' on' : ''}" aria-pressed="${sideOpen}" onclick="toggleSide()" title="Ask about this task without interrupting it">${ICON('chat')}<span>Side chat</span>${side.length ? `<i>${side.length}</i>` : ''}</button></div>`);
+    ${ds ? `<button type="button" class="ghost${diffOpen ? ' on' : ''}" aria-pressed="${diffOpen}" onclick="toggleDiff()" title="What it changed: ${plural(ds.files, 'file')}">${ICON('diff')}<span>Changes</span><span class="pm"><b class="a">+${ds.adds}</b> <b class="d">−${ds.dels}</b></span></button>` : ''}
+    <button type="button" class="ghost${sideOpen ? ' on' : ''}" aria-pressed="${sideOpen}" onclick="toggleSide()" title="Ask about this task without interrupting it">${ICON('chat')}<span>Side chat</span>${side.length ? `<i>${side.length}</i>` : ''}</button>
+    <button type="button" class="ghost sq" aria-label="More actions" onclick="taskMenu(event, ${t.id})">${ICON('more')}</button></div>`);
 }
 
-let openWork = new Set(), unclipped = new Set(), logReady = false, openLive = false, lastMessages = [], detailBusy = false, sideOpen = false;
+let openWork = new Set(), unclipped = new Set(), logReady = false, openLive = false, lastMessages = [], detailBusy = false, sideOpen = false, lastTask = null;
+const raw = new Map(); // block key → the text behind it, for Copy
 async function loadDetail() {
   if (!open || detailBusy) return;
   const id = open;
@@ -871,12 +1070,15 @@ async function drawDetail(id) {
   const fresh = d.events.filter((e) => e.id > openAfter);
   if (fresh.length) { openLog.push(...fresh); openAfter = fresh.at(-1).id; }
   const t = d.task, live = LIVE.includes(t.status), pane = $('pane');
-  openVendor = t.vendor || ''; openLive = live; lastMessages = d.messages || [];
+  openVendor = t.vendor || ''; openLive = live; lastMessages = d.messages || []; lastTask = t;
   const stick = !logReady || pane.scrollTop + pane.clientHeight >= pane.scrollHeight - 80;
   drawHead(t, lastMessages);
   drawLog(blocks(t, live, ((lastTasks || {}).approvals || []).filter((a) => a.task_id === t.id)));
   drawReply(t, lastMessages, live);
+  drawTodos(d.todos, live);
   drawSide(lastMessages);
+  hydrate($('t-log'));
+  loadDiff();
   tick();
   if (stick) pane.scrollTop = pane.scrollHeight;
   logReady = true;
@@ -904,11 +1106,11 @@ function onEnter(el, send) {
 }
 function drawReply(t, messages, live) {
   $('reply').hidden = false;
-  if (replyFor !== t.id) { replyFor = t.id; $('msg').value = ''; grow($('msg')); }
+  if (replyFor !== t.id) { replyFor = t.id; $('msg').value = localStorage['sbDraft' + t.id] || ''; clearAtts('say'); grow($('msg')); }
   if (document.activeElement !== $('tmode')) $('tmode').value = t.mode;
   $('tmode').classList.toggle('hot', $('tmode').value === 'bypass');
   const waiting = messages.filter((m) => m.kind !== 'side' && m.state === 'pending');
-  setHTML($('pend'), waiting.map((m) => `<div class="qrow"><small>${m.kind === 'now' ? 'Next' : 'Queued'}</small><span title="${esc(m.text)}">${esc(m.text)}</span>
+  setHTML($('pend'), waiting.map((m) => `<div class="qrow"><small>${m.kind === 'now' ? 'Next' : 'Queued'}</small><span title="${esc(m.text)}">${(m.attachments || []).length ? `${plural(m.attachments.length, 'file')} · ` : ''}${esc(m.text)}</span>
     ${live && m.kind !== 'now' ? `<button type="button" class="ghost" onclick="sendNow(${t.id},${m.id})">Send now</button>` : ''}
     <button type="button" class="ghost" aria-label="Remove this message" onclick="unqueue(${t.id},${m.id})">${ICON('x')}</button></div>`).join(''));
   $('msg').placeholder = live ? 'Message it while it works…' : t.mode === 'plan' && t.status === 'answered' ? 'Ask for changes to the plan…' : 'Follow up…';
@@ -917,21 +1119,22 @@ function drawReply(t, messages, live) {
 }
 // While it works and the box is empty, the button stops the task; a message later picks the session back up.
 function sayReady() {
-  const empty = !$('msg').value.trim(), b = $('saysend'), stop = openLive && empty;
+  const empty = !$('msg').value.trim() && !picked.say.length, b = $('saysend'), stop = openLive && empty;
   b.classList.toggle('stop', stop);
-  b.disabled = empty && !stop;
+  b.disabled = (empty && !stop) || attBusy('say');
+  if (open) { if ($('msg').value) localStorage['sbDraft' + open] = $('msg').value; else delete localStorage['sbDraft' + open]; }
   b.setAttribute('aria-label', stop ? 'Stop the task' : 'Send message');
   grow($('msg'));
 }
 $('msg').addEventListener('input', sayReady);
 async function say(now) {
-  const text = $('msg').value.trim();
-  if (!open) return;
-  if (!text) { if (openLive) { try { await api(`/api/tasks/${open}/cancel`, { method: 'POST' }); } catch (e) { oops(e); } loadTasks(); } return; }
+  const text = $('msg').value.trim(), files = attIds('say');
+  if (!open || attBusy('say')) return;
+  if (!text && !files.length) { if (openLive) { try { await api(`/api/tasks/${open}/cancel`, { method: 'POST' }); } catch (e) { oops(e); } loadTasks(); } return; }
   $('saysend').disabled = true;
   try {
-    await api(`/api/tasks/${open}/message`, { method: 'POST', body: JSON.stringify({ text, how: now && openLive ? 'now' : 'queue' }) });
-    $('msg').value = '';
+    await api(`/api/tasks/${open}/message`, { method: 'POST', body: JSON.stringify({ text, how: now && openLive ? 'now' : 'queue', attachments: files }) });
+    $('msg').value = ''; clearAtts('say');
     await loadTasks();
     toEnd();
   } catch (err) { oops(err); }
@@ -956,7 +1159,7 @@ async function sendNow(id, message) {
   if (!m) return;
   try {
     await api(`/api/tasks/${id}/unqueue`, { method: 'POST', body: JSON.stringify({ message }) });
-    await api(`/api/tasks/${id}/message`, { method: 'POST', body: JSON.stringify({ text: m.text, how: 'now' }) });
+    await api(`/api/tasks/${id}/message`, { method: 'POST', body: JSON.stringify({ text: m.text, how: 'now', attachments: (m.attachments || []).map((a) => a.id) }) });
   } catch (e) { oops(e); }
   loadTasks();
 }
@@ -967,10 +1170,12 @@ async function goAhead(id) {
 }
 
 // ---- side chat: a thread of its own beside the task ----
+function setAside() { const v = sideOpen ? 'side' : diffOpen ? 'diff' : ''; if (v) document.body.dataset.aside = v; else delete document.body.dataset.aside; }
 function toggleSide(on = !sideOpen) {
   sideOpen = on && !!open;
+  if (sideOpen && diffOpen) { diffOpen = false; $('daside').hidden = true; }
   $('aside').hidden = !sideOpen;
-  if (sideOpen) document.body.dataset.aside = '1'; else delete document.body.dataset.aside;
+  setAside();
   if (sideOpen) { drawSide(lastMessages); if (FINE.matches) $('smsg').focus(); }
   loadDetail();
 }
@@ -980,7 +1185,7 @@ function drawSide(messages) {
   setHTML(log, side.length ? side.map((m) => `<div><div class="you">${esc(m.text)}</div></div><div>${m.answer == null
     ? (m.state === 'dropped' ? `<div class="working">No answer came back. Ask again.</div>`
       : `<div class="working"><span class="shim">Thinking</span><span class="wt" data-since="${m.at}"></span></div>`)
-    : `<div class="msg">${md(m.answer)}</div>`}</div>`).join('')
+    : `<div class="msg">${md(m.answer)}</div>${(raw.set('s' + m.id, m.answer), copyBtn('s' + m.id))}`}</div>`).join('')
     : `<div class="empty"><b>Ask without interrupting</b>What it's doing, why it chose something, what a file is for. A copy of the session answers, with everything the task knows so far, and the task carries on.</div>`);
   if (stick) log.scrollTop = log.scrollHeight;
 }
@@ -998,7 +1203,7 @@ async function ask() {
 }
 onEnter($('smsg'), ask);
 $('sform').onsubmit = (e) => { e.preventDefault(); ask(); };
-$('aside').addEventListener('keydown', (e) => { if (e.key === 'Escape') toggleSide(false); });
+$('aside').addEventListener('keydown', (e) => { if (e.key === 'Escape' && $('pop-say').hidden) toggleSide(false); });
 async function decide(id, decision) {
   try { await api(`/api/approvals/${id}/decide`, { method: 'POST', body: JSON.stringify({ decision }) }); } catch (e) { oops(e); }
   loadTasks();
@@ -1008,6 +1213,379 @@ async function act(id, action) {
   try { await api(`/api/tasks/${id}/${action}`, { method: 'POST' }); } catch (e) { oops(e); }
   loadTasks();
 }
+
+// ---- small things shared by the features below ----
+let toastTimer;
+function toast(text) {
+  const t = $('toast');
+  t.textContent = text; t.classList.add('show');
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('show'), 1600);
+}
+// The dashboard is usually opened over plain http on the tailnet, where the clipboard API is off: fall back to
+// the old copy command, which works anywhere.
+function copyText(text) {
+  if (navigator.clipboard && isSecureContext) return navigator.clipboard.writeText(text).then(() => true, () => oldCopy(text));
+  return Promise.resolve(oldCopy(text));
+}
+function oldCopy(text) {
+  const ta = document.createElement('textarea');
+  ta.value = text; ta.style.cssText = 'position:fixed;top:0;left:0;opacity:0';
+  document.body.append(ta); ta.select();
+  let ok = false;
+  try { ok = document.execCommand('copy'); } catch {}
+  ta.remove();
+  return ok;
+}
+async function copySay(text, what = 'Copied') { toast((await copyText(text)) ? what : 'Couldn\'t copy'); }
+const copyBtn = (k) => `<button type="button" class="cp" data-cp="${k}">${ICON('copy')}Copy</button>`;
+for (const id of ['t-log', 's-log']) $(id).addEventListener('click', (e) => {
+  const b = e.target.closest('.cp');
+  if (b) { e.preventDefault(); copySay(b.dataset.cp === 'code' ? b.parentNode.querySelector('code').textContent : raw.get(b.dataset.cp) || ''); return; }
+  const img = e.target.closest('.sent img');
+  if (img && img.src) { $('lightbox').firstChild.src = img.src; $('lightbox').hidden = false; return; }
+  const f = e.target.closest('.filec');
+  if (f) saveFile(Number(f.dataset.file), f.dataset.name);
+});
+async function tokenFetch(path) {
+  const r = await fetch(path, { headers: { 'x-sb-token': localStorage.sbToken || '' } });
+  if (!r.ok) throw new Error(r.status === 401 ? 'token' : `couldn't load (${r.status})`);
+  return r;
+}
+
+// ---- attachments: images and files sent with a prompt or a message ----
+// Uploads need the token, so pictures are fetched and shown from memory rather than straight from a URL.
+const blobs = new Map();
+function blobUrl(id) {
+  if (!blobs.has(id)) blobs.set(id, tokenFetch(`/api/uploads/${id}`).then((r) => r.blob()).then((b) => URL.createObjectURL(b)).catch(() => { blobs.delete(id); return ''; }));
+  return blobs.get(id);
+}
+function hydrate(root) {
+  for (const img of root.querySelectorAll('img[data-att]:not([src])')) {
+    // A picture this browser can't draw (HEIC, a damaged file) becomes a plain file chip.
+    img.onerror = () => {
+      const s = document.createElement('span');
+      s.className = 'filec'; s.role = 'button'; s.tabIndex = 0;
+      s.dataset.file = img.dataset.att; s.dataset.name = img.alt;
+      setHTML(s, `${ICON('file')}<span>${esc(img.alt)}</span>`);
+      img.replaceWith(s);
+    };
+    blobUrl(Number(img.dataset.att)).then((u) => { if (u) img.src = u; else img.onerror(); });
+  }
+}
+async function saveFile(id, name) {
+  const u = await blobUrl(id);
+  if (!u) return toast('Couldn\'t load that file');
+  const a = document.createElement('a');
+  a.href = u; a.download = name || 'file'; document.body.append(a); a.click(); a.remove();
+}
+function sentFiles(atts) {
+  if (!atts || !atts.length) return '';
+  return `<div class="sent">${atts.map((a) => /^image\//.test(a.mime)
+    ? `<img data-att="${a.id}" alt="${esc(a.name)}" title="${esc(a.name)}">`
+    : `<span class="filec" role="button" tabindex="0" data-file="${a.id}" data-name="${esc(a.name)}">${ICON('file')}<span>${esc(a.name)}</span></span>`).join('')}</div>`;
+}
+
+// What's attached to each composer and how far its upload got.
+const picked = { new: [], say: [] };
+const attIds = (w) => picked[w].filter((a) => a.id).map((a) => a.id);
+const attBusy = (w) => picked[w].some((a) => a.state === 'busy');
+function attChanged(w) { drawAtts(w); if (w === 'new') preview(); else sayReady(); }
+function clearAtts(w) { for (const a of picked[w]) if (a.url) URL.revokeObjectURL(a.url); picked[w] = []; drawAtts(w); }
+function drawAtts(w) {
+  setHTML($('atts-' + w), picked[w].map((a) => `<div class="att ${a.state}" title="${esc(a.state === 'fail' ? `${a.name}: ${a.why || 'upload failed'}` : a.name)}">${
+    a.url ? `<img src="${a.url}" alt="">` : `<span>${esc(a.name)}</span>`}<button type="button" class="rm" aria-label="Remove ${esc(a.name)}" onclick="dropAtt('${w}', ${a.key})">${ICON('x')}</button></div>`).join(''));
+}
+function dropAtt(w, key) {
+  const a = picked[w].find((x) => x.key === key);
+  if (a && a.url) URL.revokeObjectURL(a.url);
+  picked[w] = picked[w].filter((x) => x.key !== key);
+  attChanged(w);
+}
+// Phone photos are far bigger than a model needs: anything large becomes a JPEG at most 2000 px on its long side.
+async function shrink(file) {
+  if (!/^image\/(png|jpeg|webp|heic|heif)$/.test(file.type)) return file;
+  if (file.type === 'image/png' && file.size < 1.5e6) return file;
+  try {
+    const bmp = await createImageBitmap(file);
+    const k = Math.min(1, 2000 / Math.max(bmp.width, bmp.height));
+    if (k === 1 && file.type === 'image/jpeg' && file.size < 3e6) return file;
+    const c = document.createElement('canvas');
+    c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
+    c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+    const blob = await new Promise((r) => c.toBlob(r, 'image/jpeg', 0.85));
+    return blob ? new File([blob], file.name.replace(/\.\w+$/, '') + '.jpg', { type: 'image/jpeg' }) : file;
+  } catch { return file; } // a format this browser can't draw (HEIC outside Safari): the Mac that runs the task converts it
+}
+let attKey = 0;
+async function addFiles(w, files) {
+  for (const f0 of [...files]) {
+    if (picked[w].length >= 10) { toast('Ten files at most'); break; }
+    const a = { key: ++attKey, name: f0.name || 'file', state: 'busy', id: null, url: /^image\//.test(f0.type) ? URL.createObjectURL(f0) : '' };
+    picked[w].push(a);
+    attChanged(w);
+    (async () => {
+      try {
+        const f = await shrink(f0);
+        if (f.size > 25 * 1024 * 1024) throw new Error('over 25 MB');
+        const r = await fetch(`/api/uploads?name=${encodeURIComponent(f.name || a.name)}`, { method: 'POST', body: f,
+          headers: { 'content-type': f.type || 'application/octet-stream', 'x-sb-token': localStorage.sbToken || '' } });
+        const body = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(body.error || `upload failed (${r.status})`);
+        a.id = body.id; a.state = 'ok';
+      } catch (e) { a.state = 'fail'; a.why = e.message; }
+      if (picked[w].includes(a)) attChanged(w);
+    })();
+  }
+}
+function wireAttach(w, form, ta) {
+  $('clip-' + w).onclick = () => $('file-' + w).click();
+  $('file-' + w).onchange = (e) => { addFiles(w, e.target.files); e.target.value = ''; };
+  ta.addEventListener('paste', (e) => {
+    const files = [...(e.clipboardData?.files || [])];
+    if (!files.length) return;
+    e.preventDefault();
+    addFiles(w, files.map((f) => f.name && f.name !== 'image.png' ? f : new File([f], `pasted-${Date.now()}.${(f.type.split('/')[1] || 'png').replace('jpeg', 'jpg')}`, { type: f.type })));
+  });
+  let depth = 0;
+  form.addEventListener('dragenter', (e) => { if ([...e.dataTransfer.types].includes('Files')) { depth++; form.classList.add('drag'); } });
+  form.addEventListener('dragleave', () => { if (--depth <= 0) { depth = 0; form.classList.remove('drag'); } });
+  form.addEventListener('dragover', (e) => { if ([...e.dataTransfer.types].includes('Files')) e.preventDefault(); });
+  form.addEventListener('drop', (e) => { depth = 0; form.classList.remove('drag'); if (e.dataTransfer.files.length) { e.preventDefault(); addFiles(w, e.dataTransfer.files); } });
+}
+wireAttach('new', $('ask'), $('task'));
+wireAttach('say', $('say'), $('msg'));
+addEventListener('dragover', (e) => e.preventDefault()); // a file dropped beside the box must not replace the page
+addEventListener('drop', (e) => e.preventDefault());
+
+// ---- the list that opens in a composer: saved prompts for "/", the project's files for "@" ----
+let prompts = [];
+async function loadPrompts() { try { prompts = (await api('/api/prompts')).prompts; } catch {} }
+const pops = {};
+function wirePop(w, ta, repoOf) {
+  const box = $('pop-' + w), st = pops[w] = { items: [], at: 0, kind: '', seq: 0 };
+  const shut = () => { box.hidden = true; st.items = []; st.kind = ''; };
+  const draw = () => {
+    box.hidden = false;
+    box.innerHTML = st.items.length ? st.items.map((it, i) => `<button type="button" data-i="${i}" class="${i === st.at ? 'on' : ''}">${it.html}</button>`).join('')
+      : `<div class="none">${st.kind === 'file' ? 'No file matches.' : 'No saved prompts yet. Type one out, then choose "Save what\'s typed" here.'}</div>`;
+    box.querySelector('.on')?.scrollIntoView({ block: 'nearest' });
+  };
+  const fire = () => ta.dispatchEvent(new Event('input', { bubbles: true }));
+  const slash = (filter, all) => {
+    const typed = ta.value.trim(), f = filter.toLowerCase();
+    st.kind = 'prompt'; st.at = 0;
+    st.items = prompts.filter((p) => p.name.toLowerCase().includes(f)).map((p) => ({
+      html: `<b>/${esc(p.name)}</b><span>${esc(p.text.split('\n')[0])}</span><i role="button" aria-label="Delete this saved prompt" data-del="${p.id}">×</i>`,
+      run: () => { ta.value = p.text; shut(); fire(); ta.focus(); } }));
+    if (all && typed && !typed.startsWith('/')) st.items.push({ html: `<b>Save what's typed</b><span>as a prompt you can reuse with /</span>`, run: async () => {
+      shut();
+      const nm = (window.prompt('Name this prompt (you\'ll type / and this name)') || '').trim().replace(/^\//, '');
+      if (!nm) return;
+      try { await api('/api/prompts', { method: 'POST', body: JSON.stringify({ name: nm, text: typed }) }); await loadPrompts(); toast(`Saved as /${nm}`); } catch (e) { oops(e); }
+    } });
+    draw();
+  };
+  const files = async (q, start) => {
+    const repo = repoOf(), mine = ++st.seq;
+    if (!repo) return shut();
+    let list = [];
+    try { list = (await api(`/api/files?repo=${encodeURIComponent(repo)}&q=${encodeURIComponent(q)}`)).files; } catch {}
+    if (mine !== st.seq) return;
+    st.kind = 'file'; st.at = 0;
+    st.items = list.slice(0, 12).map((f) => ({ html: `${ICON('file')}<code>${esc(f)}</code>`, run: () => {
+      const end = ta.selectionStart;
+      ta.value = ta.value.slice(0, start) + '@' + f + ' ' + ta.value.slice(end);
+      const pos = start + f.length + 2;
+      shut(); fire(); ta.focus(); ta.setSelectionRange(pos, pos);
+    } }));
+    draw();
+  };
+  ta.addEventListener('input', () => {
+    const v = ta.value, upto = v.slice(0, ta.selectionStart);
+    let m;
+    if ((m = v.match(/^\/([\w -]{0,40})$/))) return slash(m[1], false);
+    if ((m = upto.match(/(^|\s)@([\w./-]{0,80})$/)) && repoOf()) return files(m[2], upto.length - m[2].length - 1);
+    st.seq++;
+    if (!box.hidden) shut();
+  });
+  // Before the box's own Return-to-send: while the list is open the arrow keys, Return and Tab belong to it.
+  ta.addEventListener('keydown', (e) => {
+    if (box.hidden) return;
+    if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); shut(); return; }
+    if (!st.items.length) return;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); e.stopImmediatePropagation(); st.at = (st.at + (e.key === 'ArrowDown' ? 1 : st.items.length - 1)) % st.items.length; draw(); }
+    else if ((e.key === 'Enter' && !e.shiftKey && !e.isComposing) || e.key === 'Tab') { e.preventDefault(); e.stopImmediatePropagation(); st.items[st.at].run(); }
+  }, true);
+  box.addEventListener('mousedown', (e) => e.preventDefault()); // keep the caret in the box
+  box.addEventListener('click', async (e) => {
+    const del = e.target.closest('[data-del]'), b = e.target.closest('button');
+    if (del) {
+      e.stopPropagation();
+      try { await api(`/api/prompts/${del.dataset.del}/delete`, { method: 'POST', body: '{}' }); await loadPrompts(); } catch (err) { oops(err); }
+      return slash('', true);
+    }
+    if (b) st.items[Number(b.dataset.i)]?.run();
+  });
+  ta.addEventListener('blur', () => setTimeout(() => { if (document.activeElement !== ta) shut(); }, 150));
+  $('slash-' + w).onclick = async () => { if (!box.hidden && st.kind === 'prompt') return shut(); ta.focus(); await loadPrompts(); slash('', true); };
+}
+// The project an @ looks in: the one picked, or the one Auto would pick.
+wirePop('new', $('task'), () => {
+  const v = $('repo').value;
+  if (v && v !== 'none' && v !== 'new') return v;
+  return !v && lastGuess && guessFor === $('task').value.trim() && lastGuess.mode !== 'new' && lastGuess.mode !== 'none' ? lastGuess.repo : (!v && lastGuess && lastGuess.repo && lastGuess.mode !== 'new' && lastGuess.mode !== 'none' ? lastGuess.repo : '');
+});
+wirePop('say', $('msg'), () => (lastTask && lastTask.repo && lastTask.repoMode !== 'none' ? lastTask.repo : ''));
+loadPrompts();
+
+// ---- a task's actions: pin, rename, run again, archive, delete, copy or download the conversation ----
+function showMenu(anchor, items) {
+  const m = $('menu');
+  m.innerHTML = items.map((it, i) => it ? `<button type="button" role="menuitem" class="${it.bad ? 'bad' : ''}" data-i="${i}">${ICON(it.icon)}<span>${esc(it.label)}</span></button>` : '<hr>').join('');
+  m._items = items; m._for = anchor; m.hidden = false;
+  const r = anchor.getBoundingClientRect(), w = m.offsetWidth, h = m.offsetHeight;
+  m.style.left = Math.max(8, Math.min(innerWidth - w - 8, r.right - w)) + 'px';
+  m.style.top = (r.bottom + h + 8 > innerHeight ? Math.max(8, r.top - h - 4) : r.bottom + 4) + 'px';
+}
+function hideMenu() { $('menu').hidden = true; }
+$('menu').onclick = (e) => { const b = e.target.closest('button'); if (!b) return; const it = $('menu')._items[b.dataset.i]; hideMenu(); it.run(); };
+addEventListener('pointerdown', (e) => { if (!$('menu').hidden && !e.target.closest('#menu') && !$('menu')._for.contains(e.target)) hideMenu(); }, true);
+let menuExport = null;
+function taskMenu(e, id) {
+  e.preventDefault(); e.stopPropagation();
+  const anchor = e.currentTarget;
+  if (!$('menu').hidden && $('menu')._for === anchor) return hideMenu();
+  const t = (lastTask && lastTask.id === id ? lastTask : null) || ((lastTasks || {}).tasks || []).find((x) => x.id === id);
+  if (!t) return;
+  // Fetched as the menu opens, so Copy can run inside the click itself (browsers only allow copying there).
+  menuExport = null;
+  const text = tokenFetch(`/api/tasks/${id}/export`).then((r) => r.text()).then((x) => (menuExport = x));
+  showMenu(anchor, [
+    { label: t.pinned ? 'Unpin' : 'Pin to the top', icon: 'pin', run: () => tact(id, 'pin', { on: !t.pinned }) },
+    { label: 'Rename…', icon: 'edit', run: () => { const v = window.prompt('Name this task (leave empty to go back to its first line)', titleOf(t)); if (v !== null) tact(id, 'rename', { title: v.trim() }); } },
+    { label: 'Run again as a new task', icon: 'retry', run: async () => { try { const n = await api(`/api/tasks/${id}/fork`, { method: 'POST', body: '{}' }); await loadTasks(); location.hash = `#task/${n.id}`; } catch (err) { oops(err); } } },
+    { label: 'Edit as a new task', icon: 'note', run: () => editAsNew(t) },
+    null,
+    { label: 'Copy the conversation', icon: 'copy', run: async () => { try { copySay(menuExport ?? await text, 'Conversation copied'); } catch (err) { oops(err); } } },
+    { label: 'Download as Markdown', icon: 'down', run: async () => {
+      try {
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(new Blob([menuExport ?? await text], { type: 'text/markdown' }));
+        a.download = `switchboard-${id}.md`; document.body.append(a); a.click(); a.remove();
+      } catch (err) { oops(err); } } },
+    null,
+    { label: t.archived ? 'Unarchive' : 'Archive', icon: 'box', run: () => tact(id, 'archive', { on: !t.archived }) },
+    { label: 'Delete…', icon: 'x', bad: true, run: async () => {
+      if (!confirm(`Delete task #${id} and its conversation? This can't be undone. (Anything it already merged stays merged.)`)) return;
+      try { await api(`/api/tasks/${id}/delete`, { method: 'POST', body: '{}' }); if (open === id) location.hash = ''; } catch (err) { oops(err); }
+      loadTasks();
+    } },
+  ]);
+}
+async function tact(id, action, body) {
+  try { await api(`/api/tasks/${id}/${action}`, { method: 'POST', body: JSON.stringify(body) }); } catch (e) { oops(e); }
+  loadTasks();
+}
+// The same request back in the composer, to change before running it again.
+function editAsNew(t) {
+  $('task').value = t.prompt;
+  const want = t.repoMode === 'none' ? 'none' : t.repoMode === 'guess' ? '' : t.repo;
+  $('repo').value = [...$('repo').options].some((o) => o.value === want) ? want : '';
+  $('newname').hidden = true;
+  $('mode').value = t.mode;
+  location.hash = '#new';
+  preview();
+  $('task').focus();
+}
+
+// ---- the agent's checklist ----
+let todoOpen = false;
+function drawTodos(todos, live) {
+  const list = live && todos && todos.length ? todos : null;
+  if (!list) return setHTML($('todos'), '');
+  const done = list.filter((x) => x.status === 'completed').length;
+  const cur = list.find((x) => x.status === 'in_progress') || list.find((x) => x.status !== 'completed');
+  setHTML($('todos'), `<details class="todo"${todoOpen ? ' open' : ''}><summary>${ICON('check')}<b>${done} of ${list.length}</b><span>${esc(cur ? cur.text : 'All done')}</span>${ICON('chev').replace('"ic"', '"ic chev"')}</summary>
+    <ul>${list.map((x) => `<li class="${esc(x.status)}">${esc(x.text)}</li>`).join('')}</ul></details>`);
+}
+$('todos').addEventListener('toggle', (e) => { todoOpen = e.target.open; }, true);
+
+// ---- Changes: what the task did to the project, file by file ----
+let diffOpen = false, diffKey = '';
+const diffSet = new Map(); // file → opened or shut by hand
+function toggleDiff(on = !diffOpen) {
+  diffOpen = on && !!open;
+  if (diffOpen && sideOpen) { sideOpen = false; $('aside').hidden = true; }
+  $('daside').hidden = !diffOpen;
+  setAside();
+  if (diffOpen) { diffKey = ''; setHTML($('d-log'), '<p class="dsum">Loading…</p>'); }
+  loadDetail();
+}
+async function loadDiff() {
+  if (!diffOpen || !open || !lastTask) return;
+  const id = open, key = id + ':' + JSON.stringify(lastTask.diffStat) + ':' + lastTask.status;
+  if (key === diffKey) return;
+  diffKey = key;
+  let d;
+  try { d = await api(`/api/tasks/${id}/diff`); } catch (e) { setHTML($('d-log'), `<p class="dsum bad">${esc(e.message)}</p>`); return; }
+  if (id !== open) return;
+  setHTML($('d-log'), drawDiff(d));
+}
+function drawDiff(d) {
+  if (!d.text) return `<div class="thread"><div class="empty"><b>No changes yet</b>Once the agent has edited something, the diff shows here.</div></div>`;
+  const parts = d.text.split(/^(?=diff --git )/m).filter((p) => p.startsWith('diff --git'));
+  return `<p class="dsum">${plural(d.stat.files, 'file')} · <span class="pm"><b class="a">+${d.stat.adds}</b> <b class="d">−${d.stat.dels}</b></span> · as of ${clock(d.at)}</p>` + parts.map((p, i) => {
+    const f = d.files[i] || { path: '?', adds: 0, dels: 0, status: 'modified' };
+    const lines = p.replace(/\n$/, '').split('\n'), at = lines.findIndex((l) => l.startsWith('@@'));
+    const body = at < 0 ? [] : lines.slice(at), shown = body.slice(0, 1500);
+    const isOpen = diffSet.has(f.path) ? diffSet.get(f.path) : body.length <= 400;
+    return `<details class="dfile" data-f="${esc(f.path)}"${isOpen ? ' open' : ''}><summary><code title="${esc(f.path)}">${esc(f.path)}</code>${f.status !== 'modified' ? `<em>${f.status}</em>` : ''}<span class="pm"><b class="a">+${f.adds}</b> <b class="d">−${f.dels}</b></span></summary>${
+      shown.length ? `<pre class="diff">${shown.map((l) => `<span class="${l[0] === '+' ? 'a' : l[0] === '-' ? 'd' : l.startsWith('@@') ? 'h' : ''}">${esc(l) || ' '}</span>`).join('')}</pre>${body.length > shown.length ? `<p class="dsum" style="padding:6px 11px">${body.length - shown.length} more lines not shown.</p>` : ''}`
+        : '<p class="dsum" style="padding:8px 11px 0">No text changes to show (a binary file, or only its mode changed).</p>'}</details>`;
+  }).join('') + (d.truncated ? '<p class="dsum">The diff was too long to keep whole; the rest is cut off.</p>' : '');
+}
+$('d-log').addEventListener('toggle', (e) => { const f = e.target.dataset?.f; if (f) diffSet.set(f, e.target.open); }, true);
+$('daside').addEventListener('keydown', (e) => { if (e.key === 'Escape') toggleDiff(false); });
+
+// ---- notifications: a task finished, or one needs an answer, while this tab is in the background ----
+// Browsers only offer these on https or localhost, so over plain http the bell stays hidden.
+const canNotify = isSecureContext && 'Notification' in window;
+function bellState() { const on = canNotify && localStorage.sbNotify === '1' && Notification.permission === 'granted'; $('bell').hidden = !canNotify; $('bell').setAttribute('aria-pressed', on); return on; }
+$('bell').onclick = async () => {
+  if (bellState()) { localStorage.sbNotify = ''; bellState(); return; }
+  if ((await Notification.requestPermission()) === 'granted') { localStorage.sbNotify = '1'; toast('You\'ll hear when a task finishes or needs you'); }
+  else toast('Notifications are blocked for this site in the browser');
+  bellState();
+};
+bellState();
+function announce(before, after) {
+  if (!before || !document.hidden || !bellState()) return;
+  const was = new Map(before.tasks.map((t) => [t.id, t.status]));
+  for (const t of after.tasks) if (LIVE.includes(was.get(t.id)) && !LIVE.includes(t.status)) new Notification(`${STATUS[t.status] || t.status}: ${titleOf(t)}`, { body: (t.result || '').slice(0, 140), tag: `sb-task-${t.id}` }).onclick = () => { focus(); location.hash = `#task/${t.id}`; };
+  const asked = new Set(before.approvals.map((a) => a.id));
+  for (const a of after.approvals) if (!asked.has(a.id)) new Notification(`${NAMES[a.vendor] || a.vendor} asks, on #${a.task_id}`, { body: a.summary, tag: `sb-ask-${a.id}` }).onclick = () => { focus(); location.hash = `#task/${a.task_id}`; };
+}
+
+// ---- keys: ⌘K or / searches, c starts a task, j and k walk the list, Esc closes whatever is open ----
+addEventListener('keydown', (e) => {
+  const el = document.activeElement, typing = el && /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName);
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); if (matchMedia('(max-width: 760px)').matches) location.hash = ''; $('q').focus(); $('q').select(); return; }
+  if (e.key === 'Escape') {
+    if (!$('menu').hidden) return hideMenu();
+    if (!$('lightbox').hidden) { $('lightbox').hidden = true; return; }
+    if (el === $('q')) { $('q').value = ''; $('q').dispatchEvent(new Event('input')); $('q').blur(); return; }
+    if (!typing && diffOpen) return toggleDiff(false);
+    if (!typing && sideOpen) return toggleSide(false);
+    return;
+  }
+  if (typing || e.metaKey || e.ctrlKey || e.altKey || e.isComposing) return;
+  if (e.key === 'c') { e.preventDefault(); location.hash = '#new'; $('task').focus(); }
+  else if (e.key === '/') { e.preventDefault(); $('q').focus(); }
+  else if ((e.key === 'j' || e.key === 'k') && listOrder.length) {
+    const i = listOrder.indexOf(open), n = i < 0 ? 0 : Math.min(listOrder.length - 1, Math.max(0, i + (e.key === 'j' ? 1 : -1)));
+    location.hash = `#task/${listOrder[n]}`;
+  }
+});
 
 // ---- loading and navigation ----
 async function load() {
@@ -1020,10 +1598,12 @@ async function load() {
   drawQuota();
 }
 async function loadTasks() {
-  try { lastTasks = await api('/api/tasks'); } catch (e) { if (e.needToken) askToken(!!localStorage.sbToken); else setHTML($('tasks'), `<p class="dim pad">${esc(e.message)}</p>`); return; }
+  const before = lastTasks;
+  try { lastTasks = await api(`/api/tasks?limit=${listLimit}${listQ ? `&q=${encodeURIComponent(listQ)}` : ''}${showArchived ? '&archived=1' : ''}`); } catch (e) { if (e.needToken) askToken(!!localStorage.sbToken); else setHTML($('tasks'), `<p class="dim pad">${esc(e.message)}</p>`); return; }
   const group = $('repos'), have = new Set([...group.children].map((o) => o.value));
   for (const r of lastTasks.repos) if (!have.has(r)) group.append(new Option(r, r));
   fillTools(lastTasks.connectors || []);
+  announce(before, lastTasks);
   drawList();
   drawQuota();
   await loadDetail();
@@ -1034,9 +1614,10 @@ function route() {
   const pane = m ? 'task' : h === 'quota' ? 'quota' : h === 'new' ? 'new' : '';
   const id = m ? Number(m[1]) : null;
   if (id !== open) {
-    open = id; openAfter = 0; openLog = []; openLive = false; logReady = false; lastMessages = []; openWork = new Set(); unclipped = new Set();
-    $('t-log').replaceChildren(); setHTML($('thead'), ''); $('reply').hidden = true;
+    open = id; openAfter = 0; openLog = []; openLive = false; logReady = false; lastMessages = []; openWork = new Set(); unclipped = new Set(); lastTask = null; raw.clear();
+    $('t-log').replaceChildren(); setHTML($('thead'), ''); $('reply').hidden = true; setHTML($('todos'), '');
     if (sideOpen) toggleSide(false);
+    if (diffOpen) toggleDiff(false);
   }
   document.body.dataset.pane = pane;
   for (const p of ['new', 'task', 'quota']) $('p-' + p).hidden = p !== (pane || 'new');
@@ -1048,6 +1629,8 @@ function route() {
 }
 addEventListener('hashchange', route);
 $('result').innerHTML = HINT;
+$('task').value = localStorage.sbDraftNew || '';
+preview();
 route();
 load();
 loadTasks();

@@ -1,6 +1,6 @@
 // switchboard daemon: collects quota from all three vendors, scores it, and answers "who should do this task?".
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { readFileSync, existsSync } from 'node:fs';
+import { readFileSync, existsSync, writeFileSync, mkdirSync, rmSync, copyFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { homedir } from 'node:os';
 import { execFile, execFileSync } from 'node:child_process';
@@ -11,20 +11,23 @@ import { route } from './router.ts';
 import { parseStatusline } from './readers/claude.ts';
 import { CodexClient } from './readers/codex.ts';
 import { readAgyUsage } from './readers/agy.ts';
-import { Tasks, ACTIVE, FINAL, type Task, type RepoMode } from './tasks.ts';
+import { Tasks, ACTIVE, FINAL, diffFiles, attOf, type Task, type RepoMode } from './tasks.ts';
 import { classify } from './router.ts';
-import { repoRule } from './repos.ts';
+import { repoRule, matchFiles } from './repos.ts';
 import { modelWarnings } from './models.ts';
 import { Costs } from './costs.ts';
-import { extras, isExtra, planExtra, uncensored, readKey } from './extra.ts';
+import { extras, isExtra, planExtra, uncensored, uncensoredFor, readKey, type UncSettings } from './extra.ts';
 import { Guesser } from './guess.ts';
-import { asMode, asKind, pickTools, MODES } from './session.ts';
+import { asMode, asKind, pickTools, splitAtts, MODES, type Att } from './session.ts';
 import { Brain } from './brain/db.ts';
 import { related } from './brain/embed.ts';
 import type { Snapshot } from './pace.ts';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const DATA = process.env.SB_DATA ?? join(homedir(), '.switchboard');
+const UPLOADS = join(DATA, 'uploads');
+const PROJECTS = process.env.SB_PROJECTS ?? join(homedir(), 'projects');
+const MAX_UPLOAD = 25 << 20;
 const PORT = Number(process.env.SB_PORT ?? 7788);
 const HOSTS = (process.env.SB_HOSTS ?? '127.0.0.1').split(',').map((h) => h.trim()).filter(Boolean);
 const TOKEN = process.env.SB_TOKEN ?? '';
@@ -124,7 +127,7 @@ function hostedSpent(cfg: any) {
 // The extra model sources for the dashboard: which models the workers can run now, and this month's spend.
 function withUncensored(cfg: any) {
   const extra = extraState(cfg);
-  return { extra, uncensored: uncensored(cfg, extra) };
+  return { extra, uncensored: { ...uncensored(cfg, extra, store.setting<UncSettings>('uncensored') ?? {}), kinds: Object.keys(cfg.routes) } };
 }
 
 function extraState(cfg: any) {
@@ -232,14 +235,15 @@ function heartbeat(b: any) {
     const cfg = loadCfg();
     if (!tasks.claim(q.id, host, { vendor: d.pick.vendor, model: d.pick.model, billing: d.pick.billing, result: null }, t)) continue;
     // What the user sent since it last ran becomes this turn's prompt. Its session lives on the Mac that ran it.
-    const followup = tasks.takeMessages(q.id).map((x) => x.text);
+    const sent = tasks.takeMessages(q.id);
+    const followup = sent.map((x) => x.text), followupFiles = sent.flatMap((x) => x.attachments);
     const sameSession = (!q.host || q.host === host) && (!q.vendor || q.vendor === d.pick.vendor);
     costs.start(q.id, d.taskClass, store.latest(), t);
     tasks.addEvent(q.id, 'route', `${host}: ${d.pick.vendor}/${d.pick.model} (${d.pick.billing}); reviewer ${d.reviewer ? `${d.reviewer.vendor}/${d.reviewer.model}` : 'none'}\n${d.reasons.join('\n')}`, t);
     return {
       ...extra,
       task: tasks.get(q.id),
-      plan: { ...d.pick, reviewer: d.reviewer, budgetUsd: d.budgetUsd ?? Math.min(5, overflowLeft(cfg)), followup, sameSession },
+      plan: { ...d.pick, reviewer: d.reviewer, budgetUsd: d.budgetUsd ?? Math.min(5, overflowLeft(cfg)), followup, followupFiles, sameSession },
     };
   }
   return extra;
@@ -302,6 +306,63 @@ function cleanSnaps(raw: any[]): Snapshot[] {
   }));
 }
 
+// --- uploads -----------------------------------------------------------------
+// Types a browser may show as they are; anything else is served as a plain download.
+const INLINE = /^(image\/(png|jpeg|gif|webp|heic|heif)|application\/pdf|text\/plain)$/;
+function saveUpload(name: string, mime: string, bytes: Buffer, t: number) {
+  mkdirSync(UPLOADS, { recursive: true });
+  const clean = (name.replace(/[\/\\\u0000-\u001f]/g, '_').replace(/^\.+/, '').trim() || 'file').slice(-120);
+  const u = tasks.addUpload({ name: clean, mime: /^[\w.+-]+\/[\w.+-]+$/.test(mime) ? mime.toLowerCase() : 'application/octet-stream', size: bytes.length, path: (id) => join(UPLOADS, String(id)) }, t);
+  writeFileSync(u.path, bytes);
+  return u;
+}
+function dropFiles(ups: { path: string }[]) { for (const u of ups) try { rmSync(u.path, { force: true }); } catch {} }
+/** Copies of a task's files for a task forked from it, so each task owns its own. */
+function copyUploads(atts: Att[], t: number): Att[] {
+  const out: Att[] = [];
+  for (const a of atts) {
+    const u = tasks.upload(a.id);
+    if (!u || !existsSync(u.path)) continue;
+    const c = tasks.addUpload({ name: u.name, mime: u.mime, size: u.size, path: (id) => join(UPLOADS, String(id)) }, t);
+    copyFileSync(u.path, c.path);
+    out.push(attOf(c));
+  }
+  return out;
+}
+
+// --- @file mentions: the tracked files of a repo on this Mac, matched loosely against what was typed ---
+const fileLists = new Map<string, { at: number; files: string[] }>();
+function repoFiles(repo: string): Promise<string[]> {
+  const hit = fileLists.get(repo);
+  if (hit && now() - hit.at < 60) return Promise.resolve(hit.files);
+  return new Promise((resolve) => execFile('git', ['-C', join(PROJECTS, repo), 'ls-files'], { maxBuffer: 16 << 20, timeout: 10000 }, (e, out) => {
+    const files = e ? [] : String(out).split('\n').filter(Boolean);
+    fileLists.set(repo, { at: now(), files });
+    resolve(files);
+  }));
+}
+/** A task's conversation as Markdown: what was asked, what the agent said and did, and how it ended. */
+function exportMarkdown(task: Task): string {
+  const out = [`# ${task.title ?? task.prompt.split('\n')[0]}`, '',
+    `Task #${task.id} · ${task.repo || 'no repo'} · ${task.status}${task.vendor ? ` · ${task.vendor}/${task.model ?? ''}` : ''} · ${new Date(task.createdAt * 1000).toISOString().slice(0, 16).replace('T', ' ')} UTC`, '',
+    '## You', '', task.prompt, ...task.attachments.map((a) => `\n_Attached: ${a.name}_`), ''];
+  let steps: string[] = [];
+  const flush = () => { if (steps.length) { out.push(...steps.map((x) => `- \`${x.replace(/`/g, "'").split('\n')[0].slice(0, 200)}\``), ''); steps = []; } };
+  for (const e of tasks.events(task.id, 0, 5000) as any[]) {
+    if (e.kind === 'tool' || e.kind === 'step') { steps.push(e.text); continue; }
+    if (['route', 'status', 'info', 'approval'].includes(e.kind)) continue;
+    flush();
+    const x = splitAtts(e.text);
+    if (e.kind === 'user') out.push('## You', '', x.text, ...x.attachments.map((a) => `\n_Attached: ${a.name}_`), '');
+    else if (e.kind === 'review') out.push('### Second opinion', '', x.text, '');
+    else if (e.kind === 'error' || e.kind === 'limit') out.push(`> ${x.text.split('\n').join('\n> ')}`, '');
+    else if (e.kind !== 'result') out.push('## Agent', '', x.text, '');
+  }
+  flush();
+  if (task.result) out.push('## Result', '', task.result, '');
+  return out.join('\n');
+}
+
 const WORKER_PATCH = ['status', 'vendor', 'model', 'billing', 'branch', 'sessionId', 'attempts', 'result', 'review', 'url'];
 const STATUSES = new Set(['running', 'testing', 'reviewing', 'merging', 'deploying', 'deployed', 'deploy_failed', 'merged', 'pr_open', 'done_local', 'answered', 'no_changes', 'held', 'failed']);
 
@@ -311,7 +372,41 @@ async function handleTasks(req: IncomingMessage, res: ServerResponse, p: string,
   const m = p.match(/^\/api\/tasks\/(\d+)(?:\/(\w+))?$/);
   if (req.method === 'POST' && p === '/api/worker/heartbeat') { send(res, 200, heartbeat(await json())); return true; }
   if (req.method === 'GET' && p === '/api/tasks') {
-    send(res, 200, { tasks: tasks.list(60), workers: tasks.workers(), approvals: tasks.pendingApprovals(), repos: knownRepos(), connectors: connectors(), now: t });
+    const found = tasks.search({ q: url.searchParams.get('q') ?? '', archived: url.searchParams.get('archived') === '1',
+      before: Number(url.searchParams.get('before')) || undefined, limit: Number(url.searchParams.get('limit')) || 60 });
+    send(res, 200, { ...found, workers: tasks.workers(), approvals: tasks.pendingApprovals(), repos: knownRepos(), connectors: connectors(), now: t });
+    return true;
+  }
+  // A file sent along with a prompt: the raw bytes are the body, the name is in the query.
+  if (req.method === 'POST' && p === '/api/uploads') {
+    const bytes = await readBytes(req, MAX_UPLOAD);
+    if (!bytes.length) { send(res, 400, { error: 'empty file' }); return true; }
+    send(res, 200, attOf(saveUpload(url.searchParams.get('name') ?? 'file', String(req.headers['content-type'] ?? '').split(';')[0].trim(), bytes, t)));
+    return true;
+  }
+  const um = p.match(/^\/api\/uploads\/(\d+)$/);
+  if (req.method === 'GET' && um) {
+    const u = tasks.upload(Number(um[1]));
+    if (!u || !existsSync(u.path)) { send(res, 404, { error: 'no such file' }); return true; }
+    res.writeHead(200, { 'content-type': INLINE.test(u.mime) ? u.mime : 'application/octet-stream', 'content-length': u.size, 'cache-control': 'private, max-age=86400',
+      'x-content-type-options': 'nosniff', 'content-disposition': `${INLINE.test(u.mime) ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(u.name)}` });
+    res.end(readFileSync(u.path));
+    return true;
+  }
+  if (p === '/api/prompts') {
+    if (req.method === 'GET') { send(res, 200, { prompts: tasks.prompts() }); return true; }
+    const b = await json();
+    const name = String(b.name ?? '').trim().replace(/^\//, ''), text = String(b.text ?? '').trim();
+    if (!name || !text) { send(res, 400, { error: 'a saved prompt needs a name and some text' }); return true; }
+    send(res, 200, tasks.savePrompt(name, text, t));
+    return true;
+  }
+  const pm = p.match(/^\/api\/prompts\/(\d+)\/delete$/);
+  if (req.method === 'POST' && pm) { send(res, 200, { ok: tasks.dropPrompt(Number(pm[1])) }); return true; }
+  if (req.method === 'GET' && p === '/api/files') {
+    const repo = url.searchParams.get('repo') ?? '';
+    const ok = /^[\w.-]+(\/[\w.-]+)?$/.test(repo) && !repo.includes('..') && !repoRule(loadRepos(), repo).deny;
+    send(res, 200, { files: ok ? matchFiles(await repoFiles(repo), (url.searchParams.get('q') ?? '').slice(0, 80)) : [] });
     return true;
   }
   // The composer's preview of where a task left on Auto would go (the same answer Run then uses).
@@ -342,6 +437,13 @@ async function handleTasks(req: IncomingMessage, res: ServerResponse, p: string,
     if (repoRule(loadRepos(), repo).deny) { send(res, 400, { error: `${repo} is closed to switchboard tasks (config/repos.json)` }); return true; }
     const cfg = loadCfg();
     const cls = b.class && cfg.routes[b.class] ? String(b.class) : classify(prompt, cfg).cls;
+    // The Uncensored switch on Auto: the model picked in Settings for this kind of task, or the default.
+    let uncNote = '';
+    if (b.uncensored === true && !b.model) {
+      const pick = uncensoredFor(withUncensored(cfg).uncensored, cls);
+      if (!pick) { send(res, 400, { error: 'no uncensored model is available right now' }); return true; }
+      b.vendor = pick.vendor; b.model = pick.model; uncNote = `uncensored model for ${cls}: ${pick.model}`;
+    }
     const pin = VENDORS.includes(b.vendor) || isExtra(cfg, b.vendor) ? b.vendor : null;
     const modelPin = isExtra(cfg, pin) ? String(b.model ?? '') : null;
     if (modelPin !== null && !/^[\w.:\/-]{1,80}$/.test(modelPin)) { send(res, 400, { error: `pick a model for ${extras(cfg)[pin].name}` }); return true; }
@@ -349,10 +451,12 @@ async function handleTasks(req: IncomingMessage, res: ServerResponse, p: string,
     // Connectors only exist in Claude Code, so a task pinned elsewhere gets them only if they were picked by hand.
     const tools = pin && pin !== 'claude' && !Array.isArray(b.tools) ? [] : pickTools(b.tools, prompt, connectors());
     if (tools.length && pin && pin !== 'claude') { send(res, 400, { error: `${tools.join(', ')} only work${tools.length > 1 ? '' : 's'} with Claude: set "Who runs it" to Auto or Claude` }); return true; }
-    const task = tasks.create({ repo, repoMode, prompt: prompt.slice(0, 20000), taskClass: cls, vendorPin: pin, modelPin, mode, tools }, t);
+    const attachments = tasks.freeUploads(b.attachments);
+    const task = tasks.create({ repo, repoMode, prompt: prompt.slice(0, 20000), taskClass: cls, vendorPin: pin, modelPin, mode, tools, attachments }, t);
     const where = repoMode === 'none' ? 'no repo' : repoMode === 'new' ? `new project ${repo}` : repo;
+    if (uncNote) tasks.addEvent(task.id, 'info', uncNote, t);
     if (repoWhy) tasks.addEvent(task.id, 'info', `${repoMode === 'new' ? 'no existing project fits' : repoMode === 'none' ? 'no repo needed' : `picked ${repo}`}: ${repoWhy}`, t);
-    tasks.addEvent(task.id, 'info', `submitted: ${where}, class ${cls}${pin ? `, pinned to ${pin}${modelPin ? ` · ${modelPin}` : ''}` : ''}${mode !== 'ask' ? `, ${mode} mode` : ''}${tools.length ? `, with ${tools.join(', ')}` : ''}`, t);
+    tasks.addEvent(task.id, 'info', `submitted: ${where}, class ${cls}${pin ? `, pinned to ${pin}${modelPin ? ` · ${modelPin}` : ''}` : ''}${mode !== 'ask' ? `, ${mode} mode` : ''}${tools.length ? `, with ${tools.join(', ')}` : ''}${attachments.length ? `, ${attachments.length} file${attachments.length > 1 ? 's' : ''} attached` : ''}`, t);
     send(res, 200, task);
     return true;
   }
@@ -364,10 +468,50 @@ async function handleTasks(req: IncomingMessage, res: ServerResponse, p: string,
     if (req.method === 'GET' && !action) {
       const after = Number(url.searchParams.get('after') ?? 0);
       const approvals = store.db.prepare('SELECT * FROM approvals WHERE task_id=? ORDER BY id').all(id);
-      send(res, 200, { task, events: tasks.events(id, after), approvals, messages: tasks.messages(id) });
+      const events = (tasks.events(id, after) as any[]).map((e) => { if (e.kind !== 'user') return e; const x = splitAtts(e.text); return x.attachments.length ? { ...e, ...x } : e; });
+      send(res, 200, { task, events, approvals, messages: tasks.messages(id), todos: tasks.todos(id) });
       return true;
     }
+    if (req.method === 'GET' && action === 'diff') {
+      const d = tasks.diff(id);
+      const cap = 400_000;
+      send(res, 200, d ? { stat: task.diffStat, files: diffFiles(d.text), text: d.text.slice(0, cap), truncated: d.text.length > cap || d.text.endsWith('[diff truncated]'), at: d.at }
+        : { stat: null, files: [], text: '', truncated: false, at: 0 });
+      return true;
+    }
+    if (req.method === 'GET' && action === 'export') { send(res, 200, exportMarkdown(task), 'text/markdown; charset=utf-8'); return true; }
     if (req.method !== 'POST') return false;
+    if (action === 'rename') {
+      const title = String((await json()).title ?? '').trim().slice(0, 200);
+      tasks.update(id, { title: title || null }, task.updatedAt);
+      send(res, 200, tasks.get(id));
+      return true;
+    }
+    if (action === 'pin' || action === 'archive') {
+      const on = (await json()).on !== false;
+      tasks.update(id, action === 'pin' ? { pinned: on } : { archived: on }, task.updatedAt);
+      send(res, 200, tasks.get(id));
+      return true;
+    }
+    if (action === 'delete') {
+      if (ACTIVE.includes(task.status)) { send(res, 409, { error: `task is ${task.status}: stop it first` }); return true; }
+      dropFiles(tasks.remove(id));
+      send(res, 200, { ok: true });
+      return true;
+    }
+    // The same request again, as a new task (optionally with the prompt changed).
+    if (action === 'fork') {
+      const b = await json();
+      const prompt = String(b.prompt ?? task.prompt).trim().slice(0, 20000) || task.prompt;
+      const copy = tasks.create({ repo: task.repo, repoMode: task.repoMode, prompt, taskClass: task.taskClass, vendorPin: task.vendorPin, modelPin: task.modelPin,
+        mode: task.mode, tools: task.tools, attachments: copyUploads(task.attachments, t) }, t);
+      tasks.addEvent(copy.id, 'info', `submitted: a new run of #${id}`, t);
+      send(res, 200, copy);
+      return true;
+    }
+    // From the worker: the change so far, and what an agent's run used.
+    if (action === 'diff') { send(res, 200, { stat: tasks.setDiff(id, String((await json()).text ?? '').slice(0, 2_000_000), t) }); return true; }
+    if (action === 'usage') { tasks.addUsage(id, await json()); send(res, 200, { ok: true }); return true; }
     if (action === 'retry') {
       if (ACTIVE.includes(task.status) || task.status === 'queued') { send(res, 409, { error: `task is ${task.status}` }); return true; }
       tasks.update(id, { status: 'queued', result: null, url: null }, t);
@@ -380,13 +524,14 @@ async function handleTasks(req: IncomingMessage, res: ServerResponse, p: string,
     // answered apart from the task.
     if (action === 'message') {
       const b = await json();
-      const text = String(b.text ?? '').trim();
-      if (!text) { send(res, 400, { error: 'empty message' }); return true; }
       const kind = asKind(b.how);
+      const attachments = kind === 'side' ? [] : tasks.freeUploads(b.attachments, id);
+      const text = String(b.text ?? '').trim() || (attachments.length ? 'See the attached.' : '');
+      if (!text) { send(res, 400, { error: 'empty message' }); return true; }
       const mode = b.mode && MODES.includes(b.mode) ? asMode(b.mode) : null;
       if (kind === 'side') { send(res, 200, { message: tasks.addMessage(id, 'side', text, t), task }); return true; }
       if (mode && mode !== task.mode) { tasks.update(id, { mode }, t); tasks.addEvent(id, 'info', `mode: ${task.mode} → ${mode}`, t); }
-      const message = tasks.addMessage(id, kind, text, t);
+      const message = tasks.addMessage(id, kind, text, t, attachments);
       if (!ACTIVE.includes(task.status) && task.status !== 'queued') {
         tasks.update(id, { status: 'queued', result: null }, t);
         tasks.addEvent(id, 'status', 'queued', t);
@@ -424,7 +569,7 @@ async function handleTasks(req: IncomingMessage, res: ServerResponse, p: string,
       for (const e of (b.events ?? []).slice(0, 500)) tasks.addEvent(id, String(e.kind ?? 'info').slice(0, 16), String(e.text ?? ''), Number(e.at) || t);
       if (b.heartbeat && ACTIVE.includes(task.status)) tasks.update(id, { heartbeat: t }, t);
       // While the agent is in a turn its worker takes the user's messages here; otherwise they wait for the next run.
-      const messages = b.accepting && ACTIVE.includes(task.status) ? tasks.takeMessages(id).map((x) => ({ id: x.id, kind: x.kind, text: x.text })) : [];
+      const messages = b.accepting && ACTIVE.includes(task.status) ? tasks.takeMessages(id).map((x) => ({ id: x.id, kind: x.kind, text: x.text, files: x.attachments })) : [];
       send(res, 200, { cancelled: task.status === 'cancelled', mode: task.mode, messages });
       return true;
     }
@@ -436,7 +581,10 @@ async function handleTasks(req: IncomingMessage, res: ServerResponse, p: string,
       if (patch.status && !STATUSES.has(patch.status)) delete patch.status;
       tasks.update(id, { ...patch, heartbeat: t }, t);
       if (patch.status && patch.status !== task.status) tasks.addEvent(id, 'status', patch.status, t);
-      if (FINAL.includes(patch.status) && !FINAL.includes(task.status)) costs.finish(id, vendorsUsed(id, patch.vendor ?? task.vendor), t);
+      if (FINAL.includes(patch.status) && !FINAL.includes(task.status)) {
+        costs.finish(id, vendorsUsed(id, patch.vendor ?? task.vendor), t);
+        if (tasks.waiting(id) === 0) notify(`switchboard #${id}: ${String(patch.status).replace(/_/g, ' ')}`, (task.title ?? task.prompt.split('\n')[0]).slice(0, 200));
+      }
       // Messages that arrived too late for this run are a follow-up: it goes straight back in the queue.
       if (FINAL.includes(patch.status) && tasks.waiting(id) > 0) {
         tasks.update(id, { status: 'queued' }, t);
@@ -515,16 +663,18 @@ function send(res: ServerResponse, code: number, body: any, type = 'application/
   res.end(type === 'application/json' ? JSON.stringify(body) : body);
 }
 
-function readBody(req: IncomingMessage, limit = 1 << 20): Promise<string> {
+const readBody = (req: IncomingMessage, limit = 4 << 20): Promise<string> => readBytes(req, limit).then((b) => b.toString('utf8'));
+
+function readBytes(req: IncomingMessage, limit: number): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     let size = 0;
     const chunks: Buffer[] = [];
     req.on('data', (c: Buffer) => {
       size += c.length;
-      if (size > limit) { reject(new Error('body too large')); req.destroy(); return; }
+      if (size > limit) { chunks.length = 0; reject(new Error('body too large')); req.resume(); return; }
       chunks.push(c);
     });
-    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    req.on('end', () => resolve(Buffer.concat(chunks)));
     req.on('error', reject);
   });
 }
@@ -533,9 +683,9 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   const url = new URL(req.url ?? '/', 'http://x');
   const p = url.pathname;
   // Every write needs the token, and so does reading tasks and approvals (prompts, diffs, logs).
-  const guarded = req.method === 'POST' || /^\/api\/(tasks|approvals|worker)/.test(p);
+  const guarded = req.method === 'POST' || /^\/api\/(tasks|approvals|worker|uploads|prompts|files)/.test(p);
   if (guarded && TOKEN && req.headers['x-sb-token'] !== TOKEN) return send(res, 401, { error: 'bad token' });
-  if (p.startsWith('/api/tasks') || p.startsWith('/api/approvals') || p.startsWith('/api/worker') || p === '/api/spend' || p.startsWith('/api/quota/s') || p === '/api/quota/mark-limited') {
+  if (p.startsWith('/api/tasks') || p.startsWith('/api/approvals') || p.startsWith('/api/worker') || p.startsWith('/api/uploads') || p.startsWith('/api/prompts') || p === '/api/files' || p === '/api/spend' || p.startsWith('/api/quota/s') || p === '/api/quota/mark-limited') {
     if (await handleTasks(req, res, p, url)) return;
   }
 
@@ -546,6 +696,23 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     return send(res, 200, readFileSync(join(ROOT, 'web', 'manifest.webmanifest'), 'utf8'), 'application/manifest+json');
   }
   if (req.method === 'GET' && p === '/api/state') return send(res, 200, state());
+  // Which uncensored model the switch's Auto choice uses: { default: "source/model" | null, byKind: { kind: "source/model" } }.
+  if (req.method === 'POST' && p === '/api/settings/uncensored') {
+    let b: any;
+    try { b = JSON.parse((await readBody(req)) || "{}"); } catch { return send(res, 400, { error: 'bad json' }); }
+    const cfg = loadCfg();
+    const ok = (k: unknown): k is string => typeof k === 'string' && /^[a-z]\w*\/[\w.:\/-]{1,80}$/.test(k) && !!extras(cfg)[k.split('/')[0]]?.uncensored;
+    if (b.default != null && !ok(b.default)) return send(res, 400, { error: 'default must be an uncensored source/model' });
+    const byKind: Record<string, string> = {};
+    for (const [kind, k] of Object.entries(b.byKind ?? {})) {
+      if (!cfg.routes[kind]) return send(res, 400, { error: `no task kind ${kind}` });
+      if (k == null || k === '') continue;
+      if (!ok(k)) return send(res, 400, { error: `${kind}: pick an uncensored source/model` });
+      byKind[kind] = k;
+    }
+    store.setSetting('uncensored', { default: b.default ?? null, byKind });
+    return send(res, 200, withUncensored(cfg).uncensored);
+  }
   if (req.method === 'GET' && p === '/api/route') {
     const cfg = loadCfg();
     const left = Math.max(0, (cfg.overflow?.monthly_cap_usd ?? 0) - store.spentThisMonth(now(), undefined, Object.keys(extras(cfg))));
@@ -583,7 +750,7 @@ function gitHead(): string {
 function main() {
   const head = gitHead();
   for (const h of HOSTS) {
-    createServer((req, res) => handle(req, res).catch((e) => send(res, 500, { error: String(e?.message ?? e) })))
+    createServer((req, res) => handle(req, res).catch((e) => send(res, e?.message === 'body too large' ? 413 : 500, { error: e?.message === 'body too large' ? 'that file is too large (25 MB at most)' : String(e?.message ?? e) })))
       .listen(PORT, h, () => console.log(`switchboard ${head.slice(0, 7)} on http://${h}:${PORT}`))
       .on('error', (e) => console.error(`listen ${h}:${PORT}: ${e.message}`));
   }
@@ -603,6 +770,7 @@ function main() {
   setInterval(() => {
     for (const id of tasks.requeueStale(now())) console.log(`task ${id}: worker went quiet; held`);
     try { costs.settle(store.latest(), now()); } catch (e) { console.error('costs:', e); }
+    for (const u of tasks.staleUploads(now())) { dropFiles([u]); tasks.dropUpload(u.id); }
   }, 60000);
   if (head) setInterval(() => { const h = gitHead(); if (h && h !== head) { console.log(`HEAD moved to ${h.slice(0, 7)}; restarting`); codex.stop(); process.exit(0); } }, 60000);
   for (const sig of ['SIGINT', 'SIGTERM'] as const) process.on(sig, () => { codex.stop(); process.exit(0); });

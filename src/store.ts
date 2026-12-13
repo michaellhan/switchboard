@@ -19,7 +19,17 @@ export class Store {
         id INTEGER PRIMARY KEY, at INTEGER NOT NULL, vendor TEXT NOT NULL, usd REAL NOT NULL, note TEXT);
       CREATE TABLE IF NOT EXISTS raw (
         source TEXT PRIMARY KEY, at INTEGER NOT NULL, body TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     `);
+  }
+
+  /** A setting made in the apps or the dashboard, as JSON; null when it was never set. */
+  setting<T>(key: string): T | null {
+    const r = this.db.prepare('SELECT value FROM settings WHERE key=?').get(key) as any;
+    try { return r ? JSON.parse(r.value) : null; } catch { return null; }
+  }
+  setSetting(key: string, value: unknown) {
+    this.db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(key, JSON.stringify(value));
   }
 
   addSnapshot(s: Snapshot) {

@@ -12,6 +12,25 @@ export const asMode = (x: unknown): Mode => (MODES.includes(x as Mode) ? (x as M
 export type MessageKind = 'queue' | 'now' | 'side';
 export const asKind = (x: unknown): MessageKind => (x === 'now' || x === 'side' ? x : 'queue');
 
+// --- attachments -------------------------------------------------------------
+/** A file the user sent with a prompt or a message. The bytes live with the daemon (GET /api/uploads/:id). */
+export interface Att { id: number; name: string; mime: string; size: number }
+
+// A "user" line in a task's log carries its attachments as a last line, so the log stays plain text.
+const ATT_RE = /\n?<attachments>(\[.*\])<\/attachments>\s*$/;
+export const withAtts = (text: string, atts: Att[]) => (atts.length ? `${text}\n<attachments>${JSON.stringify(atts.map(({ id, name, mime, size }) => ({ id, name, mime, size })))}</attachments>` : text);
+export function splitAtts(text: string): { text: string; attachments: Att[] } {
+  const m = ATT_RE.exec(text);
+  if (!m) return { text, attachments: [] };
+  try { const j = JSON.parse(m[1]); return { text: text.slice(0, m.index), attachments: Array.isArray(j) ? j : [] }; } catch { return { text, attachments: [] }; }
+}
+
+/** What the agent is told about files sent with a message: where they are on this Mac. */
+export function attachNote(files: { path: string; mime: string }[]): string {
+  if (!files.length) return '';
+  return `The user attached ${files.length === 1 ? 'a file' : `${files.length} files`}, saved on this Mac outside the project (read ${files.length === 1 ? 'it' : 'them'} with your file tools if you need to; copy one into the project only if the task calls for it):\n${files.map((f) => `- ${f.path} (${f.mime})`).join('\n')}`;
+}
+
 // --- connectors --------------------------------------------------------------
 // Claude Code carries the user's claude.ai connectors (Gmail, Google Calendar, Google Drive, …) as MCP servers
 // named "claude.ai <Name>". A task uses only the ones turned on for it; the rest are hidden from the agent.

@@ -1,6 +1,6 @@
 // Task queue, per-task event log and pending approvals, in the daemon's SQLite file.
 import type { DatabaseSync } from 'node:sqlite';
-import type { Mode, MessageKind } from './session.ts';
+import type { Mode, MessageKind, Att } from './session.ts';
 
 export type TaskStatus =
   | 'queued' | 'running' | 'testing' | 'reviewing' | 'merging' | 'deploying'
@@ -34,6 +34,35 @@ export interface Task {
   mode: Mode;            // permission mode; can change while it runs
   tools: string[];       // connectors turned on for it (Gmail, Google Calendar, …); these run on Claude
   sideSession: string | null; // the side chat's own session, forked from the task's
+  title: string | null;  // the user's own name for it; otherwise clients show the prompt's first line
+  pinned: boolean;
+  archived: boolean;
+  attachments: Att[];    // files sent with the first prompt
+  usage: Usage | null;   // what the agents' runs added up to
+  diffStat: DiffStat | null; // size of the change it made (the diff itself is in the diffs table)
+}
+
+export interface Usage { secs: number; tokensIn: number; tokensOut: number; usd: number }
+export interface DiffStat { files: number; adds: number; dels: number }
+export interface DiffFile { path: string; adds: number; dels: number; status: 'modified' | 'added' | 'deleted' | 'renamed' }
+export interface Upload extends Att { at: number; taskId: number | null; path: string }
+export interface Prompt { id: number; name: string; text: string }
+
+/** Per-file counts from a unified git diff. */
+export function diffFiles(text: string): DiffFile[] {
+  const out: DiffFile[] = [];
+  let f: DiffFile | null = null;
+  for (const line of text.split('\n')) {
+    const m = /^diff --git a\/(.*) b\/(.*)$/.exec(line);
+    if (m) { f = { path: m[2], adds: 0, dels: 0, status: 'modified' }; out.push(f); continue; }
+    if (!f) continue;
+    if (line.startsWith('new file mode')) f.status = 'added';
+    else if (line.startsWith('deleted file mode')) f.status = 'deleted';
+    else if (line.startsWith('rename from ')) f.status = 'renamed';
+    else if (line.startsWith('+') && !line.startsWith('+++')) f.adds++;
+    else if (line.startsWith('-') && !line.startsWith('---')) f.dels++;
+  }
+  return out;
 }
 
 /** Something the user sent to a task after it started. */
@@ -46,6 +75,7 @@ export interface Message {
   state: 'pending' | 'sent' | 'done' | 'dropped'; // sent: handed to the worker; done: a side question with its answer
   answer: string | null;
   answeredAt: number | null;
+  attachments: Att[];
 }
 
 /** pick: the user chose the repo; guess: switchboard chose it; new: create it first; none: no repo, a scratch folder. */
@@ -57,14 +87,22 @@ const row = (r: any): Task => ({
   model: r.model, billing: r.billing, branch: r.branch, sessionId: r.session_id, attempts: r.attempts,
   result: r.result, review: r.review, url: r.url, heartbeat: r.heartbeat,
   mode: r.mode ?? 'ask', tools: safeList(r.tools), sideSession: r.side_session ?? null,
+  title: r.title ?? null, pinned: !!r.pinned, archived: !!r.archived, attachments: safeAtts(r.attachments),
+  usage: r.secs || r.tokens_in || r.tokens_out || r.usd ? { secs: r.secs ?? 0, tokensIn: r.tokens_in ?? 0, tokensOut: r.tokens_out ?? 0, usd: r.usd ?? 0 } : null,
+  diffStat: safeObj(r.diff_stat),
 });
+const safeObj = (s: any) => { try { return s ? JSON.parse(s) : null; } catch { return null; } };
+const safeAtts = (s: any): Att[] => { try { const j = JSON.parse(s ?? '[]'); return Array.isArray(j) ? j.filter((a) => a && Number.isInteger(a.id)) : []; } catch { return []; } };
+const upload = (r: any): Upload => ({ id: r.id, at: r.at, name: r.name, mime: r.mime, size: r.size, taskId: r.task_id ?? null, path: r.path });
+export const attOf = (u: Upload): Att => ({ id: u.id, name: u.name, mime: u.mime, size: u.size });
 const safeList = (s: any): string[] => { try { const j = JSON.parse(s ?? '[]'); return Array.isArray(j) ? j.map(String) : []; } catch { return []; } };
-const msg = (r: any): Message => ({ id: r.id, taskId: r.task_id, at: r.at, kind: r.kind, text: r.text, state: r.state, answer: r.answer ?? null, answeredAt: r.answered_at ?? null });
+const msg = (r: any): Message => ({ id: r.id, taskId: r.task_id, at: r.at, kind: r.kind, text: r.text, state: r.state, answer: r.answer ?? null, answeredAt: r.answered_at ?? null, attachments: safeAtts(r.attachments) });
 
 const COLS: Record<string, string> = {
   status: 'status', host: 'host', vendor: 'vendor', model: 'model', billing: 'billing', branch: 'branch',
   sessionId: 'session_id', attempts: 'attempts', result: 'result', review: 'review', url: 'url',
   heartbeat: 'heartbeat', taskClass: 'task_class', mode: 'mode', sideSession: 'side_session',
+  title: 'title', pinned: 'pinned', archived: 'archived',
 };
 
 export class Tasks {
@@ -97,14 +135,130 @@ export class Tasks {
         id INTEGER PRIMARY KEY, task_id INTEGER NOT NULL, at INTEGER NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL,
         state TEXT NOT NULL DEFAULT 'pending', answer TEXT, answered_at INTEGER);
       CREATE INDEX IF NOT EXISTS messages_task ON messages(task_id, id);
+      CREATE TABLE IF NOT EXISTS uploads (
+        id INTEGER PRIMARY KEY, at INTEGER NOT NULL, name TEXT NOT NULL, mime TEXT NOT NULL, size INTEGER NOT NULL,
+        path TEXT NOT NULL, task_id INTEGER);
+      CREATE TABLE IF NOT EXISTS diffs (task_id INTEGER PRIMARY KEY, at INTEGER NOT NULL, text TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS prompts (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, text TEXT NOT NULL, at INTEGER NOT NULL);
     `);
+    for (const col of ['title TEXT', 'pinned INTEGER NOT NULL DEFAULT 0', 'archived INTEGER NOT NULL DEFAULT 0', "attachments TEXT NOT NULL DEFAULT '[]'",
+      'secs REAL NOT NULL DEFAULT 0', 'tokens_in INTEGER NOT NULL DEFAULT 0', 'tokens_out INTEGER NOT NULL DEFAULT 0', 'usd REAL NOT NULL DEFAULT 0', 'diff_stat TEXT']) {
+      try { this.db.exec(`ALTER TABLE tasks ADD COLUMN ${col}`); } catch {} // already there
+    }
+    try { this.db.exec("ALTER TABLE messages ADD COLUMN attachments TEXT NOT NULL DEFAULT '[]'"); } catch {}
   }
 
-  create(t: { repo: string; repoMode?: RepoMode; prompt: string; taskClass: string; vendorPin?: string | null; modelPin?: string | null; mode?: Mode; tools?: string[] }, now: number): Task {
+  create(t: { repo: string; repoMode?: RepoMode; prompt: string; taskClass: string; vendorPin?: string | null; modelPin?: string | null; mode?: Mode; tools?: string[]; attachments?: Att[] }, now: number): Task {
     const r = this.db.prepare(
-      'INSERT INTO tasks (created_at, updated_at, repo, repo_mode, prompt, task_class, vendor_pin, model_pin, status, mode, tools) VALUES (?,?,?,?,?,?,?,?,?,?,?) RETURNING *',
-    ).get(now, now, t.repo, t.repoMode ?? 'pick', t.prompt, t.taskClass, t.vendorPin ?? null, t.modelPin ?? null, 'queued', t.mode ?? 'ask', JSON.stringify(t.tools ?? []));
-    return row(r);
+      'INSERT INTO tasks (created_at, updated_at, repo, repo_mode, prompt, task_class, vendor_pin, model_pin, status, mode, tools, attachments) VALUES (?,?,?,?,?,?,?,?,?,?,?,?) RETURNING *',
+    ).get(now, now, t.repo, t.repoMode ?? 'pick', t.prompt, t.taskClass, t.vendorPin ?? null, t.modelPin ?? null, 'queued', t.mode ?? 'ask', JSON.stringify(t.tools ?? []), JSON.stringify(t.attachments ?? []));
+    const task = row(r);
+    this.claimUploads(task.attachments, task.id);
+    return task;
+  }
+
+  /** The sidebar's list: newest first, pinned ones always on the first page, archived ones only when asked for. */
+  search(o: { q?: string; archived?: boolean; before?: number; limit?: number }): { tasks: Task[]; more: boolean } {
+    const limit = Math.min(200, Math.max(1, o.limit ?? 60));
+    const where: string[] = [], vals: any[] = [];
+    if (!o.archived) where.push('archived=0');
+    if (o.before) { where.push('id<?'); vals.push(o.before); }
+    const q = (o.q ?? '').trim();
+    if (q) {
+      const like = `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+      where.push("(prompt LIKE ? ESCAPE '\\' OR title LIKE ? ESCAPE '\\' OR repo LIKE ? ESCAPE '\\' OR result LIKE ? ESCAPE '\\' OR CAST(id AS TEXT)=?)");
+      vals.push(like, like, like, like, q.replace(/^#/, ''));
+    }
+    const sql = `SELECT * FROM tasks${where.length ? ` WHERE ${where.join(' AND ')}` : ''} ORDER BY id DESC LIMIT ?`;
+    const rows = (this.db.prepare(sql).all(...vals, limit + 1) as any[]).map(row);
+    const more = rows.length > limit;
+    const tasks = rows.slice(0, limit);
+    if (!o.before && !q) {
+      const have = new Set(tasks.map((t) => t.id));
+      for (const p of (this.db.prepare(`SELECT * FROM tasks WHERE pinned=1${o.archived ? '' : ' AND archived=0'} ORDER BY id DESC LIMIT 50`).all() as any[]).map(row)) if (!have.has(p.id)) tasks.push(p);
+    }
+    return { tasks, more };
+  }
+
+  /** What an agent's run cost, added to the task's running totals. */
+  addUsage(id: number, u: Partial<Usage>) {
+    const n = (x: any, max: number) => (Number.isFinite(Number(x)) ? Math.min(max, Math.max(0, Number(x))) : 0);
+    this.db.prepare('UPDATE tasks SET secs=secs+?, tokens_in=tokens_in+?, tokens_out=tokens_out+?, usd=usd+? WHERE id=?')
+      .run(n(u.secs, 86400), Math.round(n(u.tokensIn, 1e9)), Math.round(n(u.tokensOut, 1e9)), n(u.usd, 100), id);
+  }
+
+  // --- the change a task made ---
+  setDiff(id: number, text: string, now: number): DiffStat {
+    const files = diffFiles(text);
+    const stat = { files: files.length, adds: files.reduce((a, f) => a + f.adds, 0), dels: files.reduce((a, f) => a + f.dels, 0) };
+    this.db.prepare('INSERT INTO diffs (task_id, at, text) VALUES (?,?,?) ON CONFLICT(task_id) DO UPDATE SET at=excluded.at, text=excluded.text').run(id, now, text);
+    this.db.prepare('UPDATE tasks SET diff_stat=? WHERE id=?').run(files.length ? JSON.stringify(stat) : null, id);
+    return stat;
+  }
+
+  diff(id: number): { at: number; text: string } | null {
+    return (this.db.prepare('SELECT at, text FROM diffs WHERE task_id=?').get(id) as any) ?? null;
+  }
+
+  /** The agent's latest checklist, if it keeps one. */
+  todos(id: number): { text: string; status: string }[] | null {
+    const r = this.db.prepare("SELECT text FROM events WHERE task_id=? AND kind='todo' ORDER BY id DESC LIMIT 1").get(id) as any;
+    try { const j = r ? JSON.parse(r.text) : null; return Array.isArray(j) ? j.filter((x) => x && typeof x.text === 'string').map((x) => ({ text: x.text, status: String(x.status ?? 'pending') })) : null; } catch { return null; }
+  }
+
+  // --- uploads: files sent along with a prompt or a message ---
+  addUpload(u: { name: string; mime: string; size: number; path: (id: number) => string }, now: number): Upload {
+    const r = this.db.prepare("INSERT INTO uploads (at, name, mime, size, path) VALUES (?,?,?,?,'') RETURNING id").get(now, u.name, u.mime, u.size) as any;
+    this.db.prepare('UPDATE uploads SET path=? WHERE id=?').run(u.path(r.id), r.id);
+    return this.upload(r.id)!;
+  }
+
+  upload(id: number): Upload | null {
+    const r = this.db.prepare('SELECT * FROM uploads WHERE id=?').get(id);
+    return r ? upload(r) : null;
+  }
+
+  /** Uploads by id that no other task has, for attaching to one. */
+  freeUploads(ids: unknown, taskId: number | null = null, max = 10): Att[] {
+    const out: Att[] = [];
+    for (const x of Array.isArray(ids) ? ids.slice(0, max) : []) {
+      const u = this.upload(Number(x));
+      if (u && (u.taskId == null || u.taskId === taskId) && !out.some((a) => a.id === u.id)) out.push(attOf(u));
+    }
+    return out;
+  }
+
+  claimUploads(atts: Att[], taskId: number) {
+    for (const a of atts) this.db.prepare('UPDATE uploads SET task_id=? WHERE id=? AND task_id IS NULL').run(taskId, a.id);
+  }
+
+  /** Uploads never attached to anything, older than a day. The caller deletes their files. */
+  staleUploads(now: number): Upload[] {
+    return (this.db.prepare('SELECT * FROM uploads WHERE task_id IS NULL AND at<?').all(now - 86400) as any[]).map(upload);
+  }
+
+  dropUpload(id: number) { this.db.prepare('DELETE FROM uploads WHERE id=?').run(id); }
+
+  /** Remove a task and everything kept for it. Returns its uploads, whose files the caller deletes. */
+  remove(id: number): Upload[] {
+    const ups = (this.db.prepare('SELECT * FROM uploads WHERE task_id=?').all(id) as any[]).map(upload);
+    for (const t of ['events', 'messages', 'approvals', 'uploads', 'diffs']) this.db.prepare(`DELETE FROM ${t} WHERE task_id=?`).run(id);
+    this.db.prepare('DELETE FROM tasks WHERE id=?').run(id);
+    return ups;
+  }
+
+  // --- saved prompts ---
+  prompts(): Prompt[] {
+    return this.db.prepare('SELECT id, name, text FROM prompts ORDER BY name COLLATE NOCASE').all() as any[];
+  }
+
+  savePrompt(name: string, text: string, now: number): Prompt {
+    return this.db.prepare('INSERT INTO prompts (name, text, at) VALUES (?,?,?) ON CONFLICT(name) DO UPDATE SET text=excluded.text, at=excluded.at RETURNING id, name, text')
+      .get(name.slice(0, 60), text.slice(0, 20000), now) as any;
+  }
+
+  dropPrompt(id: number): boolean {
+    return Number(this.db.prepare('DELETE FROM prompts WHERE id=?').run(id).changes) === 1;
   }
 
   get(id: number): Task | null {
@@ -132,7 +286,7 @@ export class Tasks {
       const c = COLS[k];
       if (!c) continue;
       sets.push(`${c}=?`);
-      vals.push(v ?? null);
+      vals.push(typeof v === 'boolean' ? Number(v) : v ?? null);
     }
     this.db.prepare(`UPDATE tasks SET ${sets.join(',')} WHERE id=?`).run(...vals, id);
   }
@@ -151,12 +305,13 @@ export class Tasks {
   }
 
   events(taskId: number, after = 0, limit = 500) {
-    return this.db.prepare('SELECT id, at, kind, text FROM events WHERE task_id=? AND id>? ORDER BY id LIMIT ?').all(taskId, after, limit);
+    return this.db.prepare("SELECT id, at, kind, text FROM events WHERE task_id=? AND id>? AND kind!='todo' ORDER BY id LIMIT ?").all(taskId, after, limit);
   }
 
   // --- messages to a task after it started ---
-  addMessage(taskId: number, kind: MessageKind, text: string, now: number): Message {
-    return msg(this.db.prepare('INSERT INTO messages (task_id, at, kind, text) VALUES (?,?,?,?) RETURNING *').get(taskId, now, kind, text.slice(0, 20000)));
+  addMessage(taskId: number, kind: MessageKind, text: string, now: number, attachments: Att[] = []): Message {
+    this.claimUploads(attachments, taskId);
+    return msg(this.db.prepare('INSERT INTO messages (task_id, at, kind, text, attachments) VALUES (?,?,?,?,?) RETURNING *').get(taskId, now, kind, text.slice(0, 20000), JSON.stringify(attachments)));
   }
 
   messages(taskId: number): Message[] {

@@ -12,6 +12,7 @@ export interface RunOpts {
   fork?: boolean;              // resume sessionId as a copy, leaving the original untouched (side chats)
   tools?: { allow: string[]; deny: string[] }; // Claude tool rules: connector reads to allow, connectors to hide
   addDirs?: string[];          // more folders the agent may read (Claude)
+  files?: SentFile[];          // files the user attached to this prompt; images are shown to the model, the rest are named in the prompt
   onControl?: (c: Control) => void; // called when the turn can take a message while it runs
   schema?: object;             // structured final answer
   budgetUsd?: number;          // API billing only
@@ -23,7 +24,12 @@ export interface RunOpts {
 }
 
 /** Ways to reach a turn while it runs. steer resolves false if the message could not be delivered. */
-export interface Control { steer(text: string): Promise<boolean> }
+export interface Control { steer(text: string, files?: SentFile[]): Promise<boolean> }
+
+/** A user's attachment, saved on this Mac. */
+export interface SentFile { path: string; name: string; mime: string }
+/** Image types every vendor's model takes as they are. */
+export const SHOWN = /^image\/(png|jpeg|gif|webp)$/;
 
 export interface RunResult {
   ok: boolean;
@@ -32,6 +38,8 @@ export interface RunResult {
   structured?: any;
   sessionId: string | null;
   costUsd: number;
+  paidUsd?: number;            // an extra model's cost, already written to the spend ledger
+  tokens?: { in: number; out: number }; // fresh input (not cache reads) and output
   error?: string;
 }
 

@@ -2,8 +2,8 @@
 // request, which arrive as server requests and are answered from the phone. auto: the same sandbox, with
 // Codex's own reviewer answering instead of the phone. bypass: no sandbox, never asks. plan: read-only.
 // A turn can be steered while it runs (turn/steer), and a thread can be forked for a side chat.
-import type { Driver, RunOpts, RunResult } from './types.ts';
-import { RATE_LIMIT_RE, tryJson } from './types.ts';
+import type { Driver, RunOpts, RunResult, SentFile } from './types.ts';
+import { RATE_LIMIT_RE, SHOWN, tryJson } from './types.ts';
 import type { CodexClient } from '../readers/codex.ts';
 import { costUsd, type Price } from '../extra.ts';
 import type { Mode } from '../session.ts';
@@ -19,6 +19,13 @@ export function codexPolicy(mode: Mode, provider = false) {
       : { sandbox: 'workspace-write', approvalPolicy: 'on-request', sandboxPolicy: { type: 'workspaceWrite' }, approvalsReviewer: 'auto_review' };
     default: return { sandbox: 'workspace-write', approvalPolicy: 'on-request', sandboxPolicy: { type: 'workspaceWrite' }, approvalsReviewer: 'user' };
   }
+}
+
+/** A turn's input: the text, then the attached images by path. An extra provider's model may not take images,
+ *  so there they stay as paths named in the text. */
+export function codexInput(text: string, files: SentFile[] | undefined, provider = false): any[] {
+  const images = provider ? [] : (files ?? []).filter((f) => SHOWN.test(f.mime));
+  return [{ type: 'text', text, text_elements: [] }, ...images.map((f) => ({ type: 'localImage', path: f.path }))];
 }
 
 // provider: run on one of the extra model providers (src/extra.ts) instead of the ChatGPT subscription.
@@ -55,7 +62,7 @@ export const codexDriver = (client: CodexClient, x: CodexOpts = {}): Driver => (
     return new Promise<RunResult>((resolve) => {
       let lastMessage = '';
       let done = false;
-      let inTok = 0, outTok = 0;
+      let inTok = 0, outTok = 0, cachedTok = 0;
       const cost = () => costUsd(x.price?.(o.model), inTok, outTok);
       const tid = threadId!;
       const finish = (r: RunResult) => {
@@ -64,7 +71,7 @@ export const codexDriver = (client: CodexClient, x: CodexOpts = {}): Driver => (
         clearTimeout(timer);
         client.listeners.delete(listener);
         client.requestHandlers.delete(tid);
-        resolve({ ...r, costUsd: cost() });
+        resolve({ ...r, costUsd: cost(), tokens: { in: Math.max(0, inTok - cachedTok), out: outTok } });
       };
       let turnId: string | null = null;
       const timer = setTimeout(() => {
@@ -89,7 +96,7 @@ export const codexDriver = (client: CodexClient, x: CodexOpts = {}): Driver => (
         if (method === 'thread/tokenUsage/updated') {
           if (!turnId || params.turnId !== turnId) return; // a resumed thread replays its previous turn's usage
           const u = params.tokenUsage?.last ?? {};
-          inTok += u.inputTokens ?? 0; outTok += u.outputTokens ?? 0;
+          inTok += u.inputTokens ?? 0; outTok += u.outputTokens ?? 0; cachedTok += u.cachedInputTokens ?? 0;
           if (x.provider && o.budgetUsd && cost() > o.budgetUsd) {
             if (turnId) client.request('turn/interrupt', { threadId: tid, turnId }).catch(() => {});
             finish({ ok: false, rateLimited: false, text: lastMessage, sessionId: tid, costUsd: 0, error: `stopped: this task reached its $${o.budgetUsd.toFixed(2)} budget` });
@@ -101,6 +108,9 @@ export const codexDriver = (client: CodexClient, x: CodexOpts = {}): Driver => (
           if (it.type === 'agentMessage' && it.text) { lastMessage = it.text; o.onEvent('text', it.text); }
           else if (it.type === 'commandExecution') o.onEvent('tool', `$ ${it.command} → exit ${it.exitCode ?? '?'}`);
           else if (it.type === 'fileChange') o.onEvent('tool', `edit ${(it.changes ?? []).map((c: any) => c.path).join(', ')}`.slice(0, 400));
+        } else if (method === 'turn/plan/updated') {
+          const plan = (params.plan ?? []).filter((x: any) => x && typeof x.step === 'string').map((x: any) => ({ text: x.step, status: x.status === 'completed' ? 'completed' : x.status === 'inProgress' ? 'in_progress' : 'pending' }));
+          if (plan.length) o.onEvent('todo', JSON.stringify(plan));
         } else if (method === 'error') {
           o.onEvent('error', JSON.stringify(params).slice(0, 500));
         } else if (method === 'turn/completed') {
@@ -136,14 +146,14 @@ export const codexDriver = (client: CodexClient, x: CodexOpts = {}): Driver => (
       });
 
       // The mode is set per turn too, so a thread started in one mode can carry on in another.
-      const turn: any = { threadId: tid, input: [{ type: 'text', text: o.prompt }], model: o.model, approvalPolicy: pol.approvalPolicy, sandboxPolicy: pol.sandboxPolicy };
+      const turn: any = { threadId: tid, input: codexInput(o.prompt, o.files, !!x.provider), model: o.model, approvalPolicy: pol.approvalPolicy, sandboxPolicy: pol.sandboxPolicy };
       if (pol.approvalsReviewer) turn.approvalsReviewer = pol.approvalsReviewer;
       if (o.schema) turn.outputSchema = o.schema;
       client.request('turn/start', turn).then(
         (r) => {
           turnId = r?.turn?.id ?? null;
           if (turnId) o.onControl?.({
-            steer: (text) => done ? Promise.resolve(false) : client.request('turn/steer', { threadId: tid, expectedTurnId: turnId, input: [{ type: 'text', text }] }).then(() => true, () => false),
+            steer: (text, files) => done ? Promise.resolve(false) : client.request('turn/steer', { threadId: tid, expectedTurnId: turnId, input: codexInput(text, files, !!x.provider) }).then(() => true, () => false),
           });
         },
         (e) => finish({ ok: false, rateLimited: RATE_LIMIT_RE.test(String(e)), text: '', sessionId: tid, costUsd: 0, error: String(e?.message ?? e) }),

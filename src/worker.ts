@@ -1,6 +1,6 @@
 // switchboard worker: runs on each Mac, claims tasks from the daemon when this machine has room,
 // runs them in a git worktree on the chosen vendor, tests, gets a second-vendor review, then merges or opens a PR.
-import { readFileSync, existsSync, readdirSync, statSync, mkdirSync, symlinkSync, writeFileSync, rmdirSync } from 'node:fs';
+import { readFileSync, existsSync, readdirSync, statSync, mkdirSync, symlinkSync, writeFileSync, rmdirSync, rmSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { homedir, hostname, loadavg, cpus } from 'node:os';
 import { execFile, execFileSync } from 'node:child_process';
@@ -8,12 +8,12 @@ import { fileURLToPath } from 'node:url';
 import { claudeDriver } from './drivers/claude.ts';
 import { codexDriver } from './drivers/codex.ts';
 import { agyDriver } from './drivers/agy.ts';
-import type { Driver, RunResult } from './drivers/types.ts';
+import { SHOWN, type Driver, type RunOpts, type RunResult, type SentFile } from './drivers/types.ts';
 import { CodexClient } from './readers/codex.ts';
 import * as G from './git.ts';
 import { REVIEW_SCHEMA, reviewPrompt, cleanReview, fixPrompt, type Review } from './review.ts';
 import type { Task } from './tasks.ts';
-import { toolRules, parseConnectors, asMode, opening, MODE_RULES, type Mode } from './session.ts';
+import { toolRules, parseConnectors, asMode, opening, attachNote, withAtts, MODE_RULES, type Mode, type Att } from './session.ts';
 import { repoRule } from './repos.ts';
 import { resolveModel } from './models.ts';
 import { extras, codexArgs, codexEnv, codexHome, readKey, listModels, allowed, type Price } from './extra.ts';
@@ -22,6 +22,7 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const HOME = homedir();
 const PROJECTS = process.env.SB_PROJECTS ?? join(HOME, 'projects');
 const WT = process.env.SB_WT ?? join(HOME, '.switchboard', 'wt');
+const ATTACH = join(HOME, '.switchboard', 'attach'); // files users sent with their prompts, one folder per task
 const client = loadClient();
 const HOST = process.env.SB_WORKER_HOST ?? client.host ?? hostname().split('.')[0];
 const URL_ = (process.env.SB_URL ?? client.url ?? 'http://127.0.0.1:7788').replace(/\/$/, '');
@@ -109,7 +110,43 @@ async function refreshCaps() {
     if (r.code === 0) connectors = parseConnectors(r.out);
   } else connectors = [];
   caps = { vendors, repos: listRepos(), xcode: existsSync('/Applications/Xcode.app'), at: now(), models, connectors };
+  sweepAttachments();
 }
+
+// --- attachments -------------------------------------------------------------
+/** Bring one of the user's files to this Mac. An image no model takes as it is (HEIC from an iPhone, a huge
+ *  screenshot) is saved again as a JPEG no wider than 2000 px. */
+async function fetchUpload(a: Att, dir: string): Promise<SentFile> {
+  const path = join(dir, `${a.id}-${a.name.replace(/[^\w.-]+/g, '_').slice(-80) || 'file'}`);
+  if (!existsSync(path)) {
+    const r = await fetch(`${URL_}/api/uploads/${a.id}`, { headers: { 'x-sb-token': TOKEN }, signal: AbortSignal.timeout(120000) });
+    if (!r.ok) throw new Error(`the daemon answered ${r.status}`);
+    writeFileSync(path, Buffer.from(await r.arrayBuffer()));
+  }
+  if (a.mime.startsWith('image/') && (!SHOWN.test(a.mime) || statSync(path).size > 3_500_000)) {
+    const jpg = `${path}.jpg`;
+    if (!existsSync(jpg)) await run('/usr/bin/sips', ['-s', 'format', 'jpeg', '-s', 'formatOptions', '80', '-Z', '2000', path, '--out', jpg], 60000);
+    if (existsSync(jpg)) return { path: jpg, name: a.name, mime: 'image/jpeg' };
+  }
+  return { path, name: a.name, mime: a.mime };
+}
+
+/** Attachment folders untouched for two weeks go; a later follow-up fetches its files again. */
+function sweepAttachments() {
+  try {
+    for (const d of readdirSync(ATTACH)) {
+      const p = join(ATTACH, d);
+      if (!running.has(Number(d)) && Date.now() - statSync(p).mtimeMs > 14 * 86400_000) rmSync(p, { recursive: true, force: true });
+    }
+  } catch {}
+}
+
+/** Something the user said to the agent: the words, the files that came with them (on this Mac, and as the daemon knows them). */
+type Say = { text: string; files: SentFile[]; atts: Att[] };
+const say = (text: string, files: SentFile[] = [], atts: Att[] = []): Say => ({ text, files, atts });
+const both = (a: Say | null, b: Say): Say => (a ? { text: `${a.text}\n\n${b.text}`, files: [...a.files, ...b.files], atts: [...a.atts, ...b.atts] } : b);
+/** What the agent reads for it: the words, then where the files are. */
+const told = (x: Say) => [x.text, attachNote(x.files)].filter(Boolean).join('\n\n');
 
 // Extra model sources this Mac can run now: the hosted API when its key file is present, local Ollama when it
 // has a chat model. Their model ids and prices come from the provider's own list.
@@ -171,9 +208,23 @@ const withSpend = (vendor: string, d: Driver): Driver => ({
   async run(o) {
     const r = await d.run(o);
     if (r.costUsd > 0) await api('POST', '/api/spend', { vendor, usd: Number(r.costUsd.toFixed(6)), note: o.model.slice(0, 80) }).catch(() => {});
-    return { ...r, costUsd: 0 };
+    return { ...r, costUsd: 0, paidUsd: r.costUsd };
   },
 });
+
+/** One agent run for a task, with its time, tokens and money added to the task's totals. */
+async function meter(r: Run, vendor: string, o: RunOpts): Promise<RunResult> {
+  const t0 = Date.now();
+  const res = await DRIVERS[vendor].run(o);
+  api('POST', `/api/tasks/${r.t.id}/usage`, { secs: (Date.now() - t0) / 1000, tokensIn: res.tokens?.in ?? 0, tokensOut: res.tokens?.out ?? 0, usd: res.paidUsd ?? res.costUsd ?? 0 }).catch(() => {});
+  return res;
+}
+
+/** The change so far, kept by the daemon for the Changes view. */
+async function postDiff(r: Run, wt: string, base: string) {
+  const d = await G.diffText(wt, base, 600000);
+  await api('POST', `/api/tasks/${r.t.id}/diff`, { text: d.text }).catch(() => {});
+}
 for (const id of Object.keys(extras(routingCfg()))) DRIVERS[id] = withSpend(id, codexDriver(extraClient, { vendor: id, provider: id, price: (m) => PRICES[id]?.[m] }));
 
 // --- task execution --------------------------------------------------------
@@ -190,11 +241,11 @@ class Run {
   timer: NodeJS.Timeout;
   mode: Mode;
   /** Messages the user sent that wait for the agent's turn to end. */
-  queue: string[] = [];
+  queue: Say[] = [];
   /** The agent's turn in progress: how to stop it, and (Codex) how to hand it a message as it runs. */
   turn: { abort: () => void; steer?: (text: string) => Promise<boolean> } | null = null;
   /** Set when the user cut the turn short: what the agent is told next. */
-  redirect: string | null = null;
+  redirect: Say | null = null;
   /** True while the agent is in a turn that can take messages. */
   accepting = false;
   constructor(t: Task) {
@@ -205,20 +256,35 @@ class Run {
   ev(kind: string, text: string) { this.log.push({ kind, text, at: now() }); }
   /** Mode and connector rules for a driver run. */
   opts(vendor: string) {
-    return { mode: this.mode, tools: vendor === 'claude' ? toolRules(this.t.tools ?? [], caps.connectors, this.mode) : undefined };
+    const dir = join(ATTACH, String(this.t.id));
+    return { mode: this.mode, tools: vendor === 'claude' ? toolRules(this.t.tools ?? [], caps.connectors, this.mode) : undefined,
+      addDirs: vendor === 'claude' && existsSync(dir) ? [dir] : undefined };
+  }
+  /** The user's attached files, brought to this Mac. One that can't be fetched is said so and left out. */
+  async fetch(atts: Att[]): Promise<SentFile[]> {
+    const out: SentFile[] = [];
+    if (!atts.length) return out;
+    const dir = join(ATTACH, String(this.t.id));
+    mkdirSync(dir, { recursive: true });
+    for (const a of atts) {
+      try { out.push(await fetchUpload(a, dir)); } catch (e: any) { this.ev('error', `couldn't fetch the attached ${a.name}: ${e.message}`); }
+    }
+    return out;
   }
   /** Stop the turn in progress and give the agent this instead. */
-  interrupt(text: string) {
-    this.redirect = this.redirect ? `${this.redirect}\n\n${text}` : text;
+  interrupt(x: Say) {
+    this.redirect = both(this.redirect, x);
     this.turn?.abort();
   }
   /** A message from the user: "now" steers the running turn (or interrupts it), anything else waits its turn. */
-  take(m: { kind: string; text: string }) {
-    if (m.kind !== 'now' || !this.turn) { this.queue.push(m.text); return; }
-    if (!this.turn.steer) { this.ev('user', m.text); this.interrupt(m.text); return; }
-    this.turn.steer(m.text).then((ok) => {
-      this.ev('user', m.text);
-      if (!ok) { if (this.turn) this.interrupt(m.text); else this.queue.push(m.text); }
+  async take(m: { kind: string; text: string; files?: Att[] }) {
+    const atts = m.files ?? [];
+    const x = say(m.text, await this.fetch(atts), atts);
+    if (m.kind !== 'now' || !this.turn) { this.queue.push(x); return; }
+    if (!this.turn.steer) { this.ev('user', withAtts(m.text, atts)); this.interrupt(x); return; }
+    this.turn.steer(told(x), x.files).then((ok) => {
+      this.ev('user', withAtts(m.text, atts));
+      if (!ok) { if (this.turn) this.interrupt(x); else this.queue.push(x); }
     });
   }
   async flush() {
@@ -228,11 +294,11 @@ class Run {
     try {
       const r = await api('POST', `/api/tasks/${this.t.id}/events`, { events: batch, heartbeat: true, accepting: this.accepting });
       if (r?.cancelled && !this.ac.signal.aborted) { this.ac.abort(); console.log(`task ${this.t.id}: cancelled`); }
-      for (const m of r?.messages ?? []) this.take(m);
+      for (const m of r?.messages ?? []) await this.take(m);
       // A mode change takes hold at once: the turn stops and carries on under the new mode.
       if (r?.mode && asMode(r.mode) !== this.mode) {
         this.mode = asMode(r.mode);
-        if (this.turn) this.interrupt(`(The user changed the permission mode to ${this.mode}. Carry on from where you were.)`);
+        if (this.turn) this.interrupt(say(`(The user changed the permission mode to ${this.mode}. Carry on from where you were.)`));
       }
     }
     catch { this.log.unshift(...batch); }
@@ -262,7 +328,7 @@ class Run {
     this.accepting = false;
     await this.flush();
     // Messages taken too late for a turn go back to the daemon, which runs them as a follow-up.
-    for (const text of this.queue.splice(0)) await api('POST', `/api/tasks/${this.t.id}/message`, { text }).catch(() => {});
+    for (const x of this.queue.splice(0)) await api('POST', `/api/tasks/${this.t.id}/message`, { text: x.text, attachments: x.atts.map((a) => a.id) }).catch(() => {});
     await this.set(patch);
   }
 }
@@ -272,6 +338,7 @@ const TASK_RULES = [
   'Run the checks that matter for it (tests, type checks, a build) and fix what you break. Run them directly, not through calm or heavy:',
   'switchboard already runs the full test suite under calm after you finish, and anything outside this worktree needs a human approval.',
   'Do not commit, push, or switch branches: switchboard commits, reviews and merges your work.',
+  'A word like @src/app.ts in the request names a file in this project.',
   'Finish with a short summary of what you changed and anything left undone.',
 ].join('\n');
 
@@ -280,12 +347,23 @@ const SCRATCH_RULES = [
   'Answer or do what is asked, then finish with the answer itself (or a short summary and the file names), written for the user.',
 ].join('\n');
 
-type Plan = { vendor: string; model: string; billing: string; reviewer?: any; budgetUsd: number; followup?: string[]; sameSession?: boolean };
+type Plan = { vendor: string; model: string; billing: string; reviewer?: any; budgetUsd: number; followup?: string[]; followupFiles?: Att[]; sameSession?: boolean };
+
+/** The files that go with a run's first prompt: the task's own on a fresh session, plus whatever came with the follow-ups. */
+function firstFiles(r: Run, t: Task, plan: Plan, session: string | null): Promise<SentFile[]> {
+  return r.fetch([...(t.attempts > 0 && session ? [] : t.attachments ?? []), ...(plan.followupFiles ?? [])]);
+}
+/** The follow-ups this run starts with, as lines in the log; their files show on the last one. */
+function logFollowups(r: Run, plan: Plan) {
+  const f = plan.followup ?? [];
+  f.forEach((text, i) => r.ev('user', i === f.length - 1 ? withAtts(text, plan.followupFiles ?? []) : text));
+}
 
 /** The agent's turns for one run: the first prompt, then whatever the user sends while it works. A message
  *  sent "now" steers or interrupts the turn; queued ones run as the next turn in the same session. */
-async function converse(r: Run, o: { vendor: string; model: string; billing: string; cwd: string; prompt: string; rules: string; session: string | null; budgetUsd: number; timeoutMs: number }): Promise<RunResult> {
-  let prompt = o.prompt, session = o.session;
+async function converse(r: Run, o: { vendor: string; model: string; billing: string; cwd: string; prompt: string; files?: SentFile[]; rules: string; session: string | null; budgetUsd: number; timeoutMs: number }): Promise<RunResult> {
+  const first = [o.prompt, attachNote(o.files ?? [])].filter(Boolean).join('\n\n');
+  let prompt = first, files = o.files ?? [], session = o.session;
   r.accepting = true;
   try {
     for (;;) {
@@ -296,8 +374,8 @@ async function converse(r: Run, o: { vendor: string; model: string; billing: str
       r.redirect = null;
       r.turn = { abort: stop };
       const rules = [r.mode === 'plan' ? '' : o.rules, MODE_RULES[r.mode]].filter(Boolean).join('\n\n');
-      const res = await DRIVERS[o.vendor].run({
-        cwd: o.cwd, prompt: `${prompt}\n\n${rules}`, model: o.model, billing: o.billing as any, sessionId: session, timeoutMs: o.timeoutMs,
+      const res = await meter(r, o.vendor, {
+        cwd: o.cwd, prompt: `${prompt}\n\n${rules}`, files, model: o.model, billing: o.billing as any, sessionId: session, timeoutMs: o.timeoutMs,
         budgetUsd: o.budgetUsd, signal: ac.signal, ...r.opts(o.vendor),
         onEvent: (k, x) => r.ev(k, x),
         approve: (s, d) => r.approve(o.vendor, s, d),
@@ -310,11 +388,18 @@ async function converse(r: Run, o: { vendor: string; model: string; billing: str
       session = res.sessionId ?? session;
       const out = { ...res, sessionId: session };
       if (r.ac.signal.aborted) return out;
-      if (r.redirect) { prompt = session ? `${CUT_OFF}\n\n${r.redirect}` : `${o.prompt}\n\n${r.redirect}`; continue; }
+      if (r.redirect) {
+        const d: Say = r.redirect;
+        prompt = session ? `${CUT_OFF}\n\n${told(d)}` : `${first}\n\n${told(d)}`;
+        files = session ? d.files : [...(o.files ?? []), ...d.files];
+        continue;
+      }
       if (!res.ok || !r.queue.length) return out;
       r.ev('result', res.text.slice(0, 4000));
-      prompt = r.queue.splice(0).join('\n\n');
-      r.ev('user', prompt);
+      const next = r.queue.splice(0);
+      for (const x of next) r.ev('user', withAtts(x.text, x.atts));
+      prompt = next.map(told).join('\n\n');
+      files = next.flatMap((x) => x.files);
     }
   } finally { r.accepting = false; r.turn = null; }
 }
@@ -325,9 +410,9 @@ async function runScratch(r: Run, t: Task, plan: Plan) {
   mkdirSync(dir, { recursive: true });
   const open = opening(t, plan);
   r.ev('info', `no repo: working in ${dir} on ${HOST} with ${plan.vendor}/${plan.model}${r.mode !== 'ask' ? ` (${r.mode} mode)` : ''}`);
-  for (const text of plan.followup ?? []) r.ev('user', text);
+  logFollowups(r, plan);
   const res = await converse(r, {
-    vendor: plan.vendor, model: plan.model, billing: plan.billing, cwd: dir, prompt: open.prompt, rules: SCRATCH_RULES, session: open.session,
+    vendor: plan.vendor, model: plan.model, billing: plan.billing, cwd: dir, prompt: open.prompt, files: await firstFiles(r, t, plan, open.session), rules: SCRATCH_RULES, session: open.session,
     budgetUsd: plan.budgetUsd, timeoutMs: (reposCfg().task?.timeout_min ?? 90) * 60000,
   });
   await r.set({ sessionId: res.sessionId, attempts: (t.attempts ?? 0) + 1 });
@@ -386,11 +471,12 @@ async function runTask(t: Task, plan: Plan) {
     let vendor = plan.vendor, model = plan.model, billing = plan.billing;
     let session: string | null = open.session;
     let prompt = open.prompt;
-    for (const text of plan.followup ?? []) r.ev('user', text);
+    logFollowups(r, plan);
+    let files = await firstFiles(r, t, plan, session);
     let res: RunResult | null = null;
     const tried: string[] = [];
     for (let attempt = 0; attempt < 3; attempt++) {
-      res = await converse(r, { vendor, model, billing, cwd: wt, prompt, rules: TASK_RULES, session, budgetUsd: plan.budgetUsd, timeoutMs });
+      res = await converse(r, { vendor, model, billing, cwd: wt, prompt, files, rules: TASK_RULES, session, budgetUsd: plan.budgetUsd, timeoutMs });
       if (r.ac.signal.aborted) break;
       await r.set({ sessionId: res.sessionId, attempts: (t.attempts ?? 0) + 1 });
       if (!res.rateLimited) break;
@@ -402,6 +488,7 @@ async function runTask(t: Task, plan: Plan) {
       const d = await G.diffText(wt, startRef, 20000);
       prompt = `${open.prompt.includes(t.prompt) ? open.prompt : `${t.prompt}\n\n${open.prompt}`}\n\nAnother agent (${vendor}) started this task and stopped at its usage limit. Its work so far is already in this worktree:\n\n${d.text || '(no changes yet)'}\n\nContinue from here.`;
       vendor = next.pick.vendor; model = next.pick.model; billing = next.pick.billing; session = null;
+      files = await r.fetch([...(t.attachments ?? []), ...(plan.followupFiles ?? [])]); // the next agent starts fresh, so it gets them all
       await r.set({ vendor, model, billing });
     }
     if (r.ac.signal.aborted) { await r.done({}); return; }
@@ -423,6 +510,8 @@ async function runTask(t: Task, plan: Plan) {
       return;
     }
 
+    await postDiff(r, wt, startRef);
+
     // 3. Test, review, optionally one fix round.
     const testCmd = G.detectTest(wt, rule.test ?? null);
     const runTests = async () => {
@@ -443,7 +532,7 @@ async function runTask(t: Task, plan: Plan) {
       if (d.lines < (reposCfg().task?.review_min_diff_lines ?? 1)) return null;
       await r.set({ status: 'reviewing' });
       r.ev('info', `review by ${rv.vendor}/${rv.model}`);
-      const out = await DRIVERS[rv.vendor].run({
+      const out = await meter(r, rv.vendor, {
         cwd: wt, tools: rv.vendor === 'claude' ? toolRules([], caps.connectors, 'plan') : undefined, prompt: reviewPrompt(open.ask === t.prompt ? t.prompt : `${t.prompt}\n\nFollow-up (this change):\n${open.ask}`, d.text, tests.ran ? `${tests.ok ? 'PASSED' : 'FAILED'}\n${tests.out}` : ''),
         model: rv.model, billing: 'subscription', readOnly: true, schema: REVIEW_SCHEMA, timeoutMs: 20 * 60000, signal: r.ac.signal,
         onEvent: () => {}, approve: async () => false,
@@ -460,12 +549,13 @@ async function runTask(t: Task, plan: Plan) {
       await r.set({ status: 'running' });
       const why = [review?.verdict === 'request_changes' ? fixPrompt(review) : '', tests.ran && !tests.ok ? `The test command \`${testCmd}\` fails:\n${tests.out.slice(-3000)}` : ''].filter(Boolean).join('\n\n');
       r.ev('info', 'fix round');
-      const fix = await DRIVERS[vendor].run({
+      const fix = await meter(r, vendor, {
         cwd: wt, prompt: `${why}\n\n${TASK_RULES}`, model, billing: billing as any, sessionId: res.sessionId, timeoutMs,
         budgetUsd: plan.budgetUsd, signal: r.ac.signal, ...r.opts(vendor), onEvent: (k, x) => r.ev(k, x), approve: (s, d) => r.approve(vendor, s, d),
       });
       if (fix.costUsd > 0) await api('POST', '/api/spend', { vendor, usd: fix.costUsd, note: `task ${t.id} fix` }).catch(() => {});
       if (!fix.ok) { r.ev('error', `fix round failed: ${fix.error}`); break; }
+      await postDiff(r, wt, startRef);
       tests = await runTests();
       review = await reviewOnce();
     }
@@ -509,7 +599,7 @@ async function runTask(t: Task, plan: Plan) {
         if (dep.status === 'failed') {
           // One try at fixing it: the agent can't reach the network, but it can fix a build or config error.
           r.ev('info', `asking ${vendor} to look at the deploy failure`);
-          const fix = await DRIVERS[vendor].run({
+          const fix = await meter(r, vendor, {
             cwd: wt, model, billing: billing as any, sessionId: res.sessionId, timeoutMs, budgetUsd: plan.budgetUsd, signal: r.ac.signal,
             prompt: `The change was merged, but the deploy command \`${detectDeploy(wt, rule.deploy)}\` failed:\n${dep.log.slice(-4000)}\n\nIf the failure comes from the code or its build config, fix it. If it is credentials, network or the hosting service, change nothing and say so.\n\n${TASK_RULES}`,
             ...r.opts(vendor), onEvent: (k, x) => r.ev(k, x), approve: (s2, d) => r.approve(vendor, s2, d),
@@ -561,7 +651,7 @@ async function mergeAndPush(r: Run, wt: string, base: string, vendor: string, mo
         if (m.code !== 0) {
           const files = (await G.git(wt, 'diff', '--name-only', '--diff-filter=U')).out.trim();
           r.ev('info', `merge conflict with ${base} in:\n${files}\nasking ${vendor} to resolve it`);
-          const fix = await DRIVERS[vendor].run({
+          const fix = await meter(r, vendor, {
             cwd: wt, model, billing: billing as any, sessionId, timeoutMs, budgetUsd, signal: r.ac.signal,
             prompt: `Merging the latest ${base} into this branch left conflicts in:\n${files}\n\nResolve every conflict, keeping both sides' intent. Remove all conflict markers. Do not commit; switchboard will.\n\n${TASK_RULES}`,
             ...r.opts(vendor), onEvent: (k, x) => r.ev(k, x), approve: (s, d) => r.approve(vendor, s, d),
