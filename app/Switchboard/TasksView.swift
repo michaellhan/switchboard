@@ -359,6 +359,8 @@ struct TaskDetailView: View {
     @StateObject private var actions = TaskActions()
     /// The answer as it is being written (Follow.swift).
     @StateObject private var feed = LiveFeed()
+    /// Whether this conversation has a public page, and the Share and Memory sheets (Insight.swift).
+    @StateObject private var insight = InsightPanel()
     @State private var task: TaskItem?
     @State private var events: [TaskEvent] = []
     @State private var messages: [SessionMessage] = []
@@ -446,6 +448,7 @@ struct TaskDetailView: View {
                 .presentationDragIndicator(.visible)
         }
         .taskDialogs(actions, store: store, showing: .task(id), go: go)
+        .insightSheets(insight, task: id, repo: task?.repo)
         // ⌘⇧C copies the whole conversation.
         .background {
             Button("Copy transcript") { copyTranscript() }
@@ -518,6 +521,7 @@ struct TaskDetailView: View {
         ShareLink(item: TranscriptFile(task: id, title: t.title, text: { try await transcript() }), preview: SharePreview(t.title)) {
             Label("Share…", systemImage: "square.and.arrow.up")
         }
+        InsightMenuItems(panel: insight, task: t)
         Divider()
         TaskMenuItems(task: t) { actions.run($0, t, store: store, go: go) }
     }
@@ -609,6 +613,7 @@ struct TaskDetailView: View {
                     Lamp(color: Tint.task(t), live: t.isLive && t.status != "queued")
                     Text(sub(t)).lineLimit(1).truncationMode(.tail)
                     AutomationMark(task: t.id)
+                    InsightSharedMark(panel: insight)
                 }
                 .font(.system(size: 12.5))
                 .foregroundStyle(Theme.muted)
@@ -695,7 +700,7 @@ struct TaskDetailView: View {
         if t.mode != "ask" { bits.append(Modes.name[t.mode] ?? t.mode) }
         if !t.tools.isEmpty { bits.append("uses " + t.tools.map(Connectors.short).joined(separator: ", ")) }
         bits.append("#\(t.id)")
-        for bit in bits { out += dot + AttributedString(bit) }
+        for bit in bits { out += dot + InsightPanel.piece(bit, repo: t.repo) }
         return out
     }
 

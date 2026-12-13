@@ -1,0 +1,17 @@
+// The share worker: serves switchboard's shared pages under /s/ on the site from an R2 bucket.
+// Nothing here is deployed by switchboard. Once, by hand:
+//   1. wrangler r2 bucket create switchboard-shares
+//   2. make a long random token; put its SHA-256 (hex) in SHARE_TOKEN_SHA256 below
+//        openssl rand -hex 32 > ~/.switchboard/share-token && chmod 600 ~/.switchboard/share-token
+//        shasum -a 256 < <(tr -d '\n' < ~/.switchboard/share-token)
+//   3. wrangler deploy            (from this folder)
+//   4. in config/share.json set "mode": "worker"
+// The token file must be on the Mac that runs the daemon.
+{
+  "name": "switchboard-share",
+  "main": "worker.js",
+  "compatibility_date": "2026-01-01",
+  "routes": [{ "pattern": "www.michael-han.com/s/*", "zone_name": "michael-han.com" }],
+  "r2_buckets": [{ "binding": "SHARES", "bucket_name": "switchboard-shares" }],
+  "vars": { "SHARE_TOKEN_SHA256": "" }
+}

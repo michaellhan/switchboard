@@ -124,6 +124,16 @@ The dashboard and the apps share one set of features:
 - When the agent needs a decision it asks: a card under "Needs you" and above the reply box, with a few options to
   tap, "Something else" to type an answer, and Send when there is more than one thing to pick. The agent carries on
   with your answer; the question and the answer stay in the conversation.
+- Usage (from Quota) shows the last 7, 30 or 90 days: tasks or agent time a day by agent, totals, each agent and
+  project, and which agent does best at which kind of task. A comparison is written out only when there are enough
+  tasks to say it.
+- "Share a public link…" in a task's ⋯ menu ("Share…" on the dashboard) makes a read-only page of that one
+  conversation and its changes. You see exactly what will be public first; keys, tokens, local addresses and folders
+  on your Mac are hidden. Unshare takes it down. Until `mode` in `config/share.json` is changed from `dry`, the page is
+  only written to a folder on the daemon's Mac and nothing goes on the web (docs/SPEC.md, Share links).
+- Memory: agents start a task knowing what earlier tasks learned about the project and how you like things done.
+  When a task finishes, its agent may leave up to three short notes. Read, edit, pin, turn off, delete or add notes
+  from the project's name in a task's header, or from Memory (the sidebar on the dashboard, Settings in the apps).
 - Dashboard keys: ⌘K or `/` search, `c` new task, `j`/`k` next and previous task, Esc closes.
 - Push to the iPhone: with notifications on in the app's Settings, the phone hears that a task finished, failed, opened a
   PR or was put on hold, and when an agent needs an OK, even with Switchboard closed. Allow or Deny right on the

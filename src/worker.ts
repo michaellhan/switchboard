@@ -245,6 +245,14 @@ const withSpend = (vendor: string, d: Driver): Driver => ({
   },
 });
 
+/** What one agent run used: added to the task's totals, and kept on its own, by agent, for the usage history
+ *  (src/insight/usage.ts). */
+function record(task: number, vendor: string, o: RunOpts, res: RunResult, t0: number, role = o.readOnly ? 'review' : 'work') {
+  const used = { secs: (Date.now() - t0) / 1000, tokensIn: res.tokens?.in ?? 0, tokensOut: res.tokens?.out ?? 0, usd: res.paidUsd ?? res.costUsd ?? 0 };
+  api('POST', `/api/tasks/${task}/usage`, used).catch(() => {});
+  api('POST', '/api/insight/run', { task, vendor, model: o.model, role, ok: res.ok, limited: res.rateLimited, ...used }).catch(() => {});
+}
+
 /** One agent run for a task, with its time, tokens and money added to the task's totals. */
 async function meter(r: Run, vendor: string, o: RunOpts): Promise<RunResult> {
   const t0 = Date.now(), w0 = r.waitedMs;
@@ -253,7 +261,7 @@ async function meter(r: Run, vendor: string, o: RunOpts): Promise<RunResult> {
   r.follow.stop();
   await r.show(true); // the pictures this turn left in the outbox
   // Time spent waiting for the user to answer a question isn't the agent's.
-  api('POST', `/api/tasks/${r.t.id}/usage`, { secs: Math.max(0, Date.now() - t0 - (r.waitedMs - w0)) / 1000, tokensIn: res.tokens?.in ?? 0, tokensOut: res.tokens?.out ?? 0, usd: res.paidUsd ?? res.costUsd ?? 0 }).catch(() => {});
+  record(r.t.id, vendor, o, res, t0 + (r.waitedMs - w0));
   return res;
 }
 
@@ -298,6 +306,8 @@ class Run {
   pin: { vendor: string; model: string } | null = null;
   /** How long this run has waited for the user to answer questions. */
   waitedMs = 0;
+  /** Notes earlier tasks in this project left (project memory); goes with the rules of every turn. */
+  memory = '';
   constructor(t: Task) {
     this.t = t;
     this.mode = asMode(t.mode);
@@ -499,7 +509,7 @@ async function converse(r: Run, o: { vendor: string; model: string; billing: str
       if (r.ac.signal.aborted) ac.abort();
       r.redirect = null;
       r.turn = { abort: stop };
-      const rules = [r.mode === 'plan' ? '' : o.rules, r.mode === 'plan' ? '' : showRules(r.box.dir, ROOT), questionRules(askTool(o.vendor, r.mode)), MODE_RULES[r.mode]].filter(Boolean).join('\n\n');
+      const rules = [r.mode === 'plan' ? '' : o.rules, r.mode === 'plan' ? '' : showRules(r.box.dir, ROOT), questionRules(askTool(o.vendor, r.mode)), MODE_RULES[r.mode], r.memory].filter(Boolean).join('\n\n');
       // The model for this turn: the one the user picked since the run began, else the plan's.
       const model = r.pin?.vendor === o.vendor ? r.pin.model : o.model;
       if (model !== r.t.model && o.vendor === r.t.vendor) await r.set({ model });
@@ -553,6 +563,43 @@ async function converse(r: Run, o: { vendor: string; model: string; billing: str
   } finally { r.accepting = false; r.turn = null; }
 }
 
+/** Project memory: the notes earlier tasks left for this project, and which ones, on one line of the log. */
+async function recall(r: Run) {
+  const m = await api('GET', `/api/memory/for?task=${r.t.id}`).catch(() => null);
+  if (m?.text) { r.memory = String(m.text); r.ev('info', String(m.log ?? 'given notes from earlier tasks')); }
+}
+
+/** Project memory, the other way: once a task is finished and recorded, the agent that did it is asked what a
+ *  later task here should know. It answers on a copy of its session, read-only and for 90 seconds at most, so
+ *  this can change no file and holds up nothing: the merge is done and the Mac is free for the next task. */
+let learnLine: Promise<void> = Promise.resolve();
+async function learn(t: Task) {
+  const q = await api('POST', '/api/memory/ask', { task: t.id }).catch(() => null);
+  if (!q?.prompt || !q.session || !DRIVERS[q.vendor] || !caps.vendors.includes(q.vendor)) return;
+  const wt = join(WT, String(t.id)), scratch = join(HOME, '.switchboard', 'scratch', `task-${t.id}`);
+  // Claude finds a session by the folder it ran in; Codex only needs somewhere to stand.
+  const cwd = q.vendor === 'claude' ? (t.repoMode === 'none' ? scratch : wt) : [wt, t.repo ? join(PROJECTS, t.repo) : '', scratch].find((d) => d && existsSync(d)) ?? HOME;
+  let made = false;
+  if (!existsSync(cwd)) { mkdirSync(cwd, { recursive: true }); made = true; }
+  const ms = Math.min(120000, Number(q.timeoutMs) || 90000);
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), ms);
+  try {
+    // Not through meter(): that belongs to a task that is running, and this one is over.
+    const o: RunOpts = {
+      cwd, prompt: q.prompt, model: q.model ?? '', billing: 'subscription', sessionId: q.session, fork: true, readOnly: true, schema: q.schema, timeoutMs: ms, signal: ac.signal,
+      tools: q.vendor === 'claude' ? toolRules([], caps.connectors, 'plan') : undefined, onEvent: () => {}, approve: async () => false,
+    };
+    const t0 = Date.now();
+    const res = await DRIVERS[q.vendor].run(o);
+    record(t.id, q.vendor, o, res, t0, 'learn');
+    if (res.ok) await api('POST', '/api/memory/learn', { task: t.id, answer: res.structured ?? res.text });
+  } finally {
+    clearTimeout(timer);
+    if (made) try { rmdirSync(cwd); } catch {}
+  }
+}
+
 /** A task with no repo: the agent works in a scratch folder and its last message is the answer. */
 async function runScratch(r: Run, t: Task, plan: Plan) {
   const dir = join(HOME, '.switchboard', 'scratch', `task-${t.id}`);
@@ -594,6 +641,7 @@ async function createProject(r: Run, t: Task): Promise<void> {
 
 async function runTask(t: Task, plan: Plan) {
   const r = new Run(t);
+  await recall(r);
   const open = opening(t, plan);
   if (t.repoMode === 'none') {
     try { await runScratch(r, t, plan); } catch (e: any) { await r.done({ status: 'failed', result: `worker error: ${e.message}` }); }
@@ -932,7 +980,10 @@ async function tick() {
   for (const q of res?.side ?? []) { sideBusy++; sideLine = sideLine.then(() => sideChat(q)).catch((e) => console.error(`side chat: ${e.message}`)).finally(() => { sideBusy--; }); }
   if (res?.task && res?.plan) {
     const t: Task = res.task;
-    const p = runTask(t, res.plan).finally(() => running.delete(t.id));
+    const p = runTask(t, res.plan).finally(() => {
+      running.delete(t.id);
+      learnLine = learnLine.then(() => learn(t)).catch((e) => console.error(`lessons: ${e.message}`));
+    });
     running.set(t.id, p);
     checks.task(t.repo, p);
   }

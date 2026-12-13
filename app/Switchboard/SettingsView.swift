@@ -106,6 +106,8 @@ struct SettingsView: View {
                     UncensoredSettings(u: u)
                 }
 
+                if store.configured { InsightSettings() }
+
                 if store.configured {
                     VStack(alignment: .leading, spacing: 10) {
                         SectionLabel("Set up another device")
