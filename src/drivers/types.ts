@@ -1,10 +1,12 @@
 import type { Snapshot } from '../pace.ts';
 import type { Mode } from '../session.ts';
+import type { Question, Answer } from '../control.ts';
 
 export interface RunOpts {
   cwd: string;
   prompt: string;
   model: string;
+  effort?: string | null;      // reasoning effort (low, medium, high, max); nothing = the vendor's default
   billing: 'subscription' | 'api';
   sessionId?: string | null;   // resume this session/thread
   readOnly?: boolean;          // reviewers: no edits, no commands with side effects
@@ -20,8 +22,15 @@ export interface RunOpts {
   signal?: AbortSignal;        // cancel from the phone
   onEvent: (kind: string, text: string) => void;
   approve: (summary: string, detail: string) => Promise<boolean>;
+  /** The agent asks the user something. Resolves with the answers, or with a note for the agent when nobody
+   *  answered. Left out for runs that have no user to ask (reviews, side chats). */
+  ask?: (questions: Question[]) => Promise<Asked>;
   onQuota?: (snaps: Snapshot[]) => void;
 }
+
+export type Asked = { answers: Answer[] } | { note: string };
+/** What an agent is told when it asks where nobody can answer. */
+export const NO_ONE = 'Nobody can answer a question here. Use your best judgement and say what you assumed.';
 
 /** Ways to reach a turn while it runs. steer resolves false if the message could not be delivered. */
 export interface Control { steer(text: string, files?: SentFile[]): Promise<boolean> }

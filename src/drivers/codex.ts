@@ -7,6 +7,8 @@ import { RATE_LIMIT_RE, SHOWN, tryJson } from './types.ts';
 import type { CodexClient } from '../readers/codex.ts';
 import { costUsd, type Price } from '../extra.ts';
 import type { Mode } from '../session.ts';
+import { NO_ONE } from './types.ts';
+import { fromCodex, codexAnswers } from '../control.ts';
 
 /** How each mode maps to Codex's sandbox and approval settings. An extra provider has no reviewer of its own,
  *  so auto there stays in the sandbox and never asks. */
@@ -74,10 +76,13 @@ export const codexDriver = (client: CodexClient, x: CodexOpts = {}): Driver => (
         resolve({ ...r, costUsd: cost(), tokens: { in: Math.max(0, inTok - cachedTok), out: outTok } });
       };
       let turnId: string | null = null;
-      const timer = setTimeout(() => {
+      const arm = () => setTimeout(() => {
         if (turnId) client.request('turn/interrupt', { threadId: tid, turnId }).catch(() => {});
         finish({ ok: false, rateLimited: false, text: lastMessage, sessionId: tid, costUsd: 0, error: 'timed out' });
       }, o.timeoutMs);
+      let timer = arm();
+      // The run's clock stops while the user is thinking about a question.
+      const waitFor = async <T>(fn: () => Promise<T>): Promise<T> => { clearTimeout(timer); try { return await fn(); } finally { clearTimeout(timer); if (!done) timer = arm(); } };
       // Stopped from outside (cancel, or the user redirecting the turn): wait for Codex to report the turn
       // over, so its last event can't be mistaken for the end of the next turn on this thread.
       o.signal?.addEventListener('abort', () => {
@@ -138,6 +143,13 @@ export const codexDriver = (client: CodexClient, x: CodexOpts = {}): Driver => (
           const ok = await o.approve(`Edit files${params.grantRoot ? ` under ${params.grantRoot}` : ''}`, params.reason ?? '');
           return { decision: ok ? 'accept' : 'decline' };
         }
+        // The model's request_user_input tool: a question for the user, answered by tapping a card.
+        if (method === 'item/tool/requestUserInput') {
+          const qs = fromCodex(params);
+          if (!o.ask || !qs) return codexAnswers(params, null, null, NO_ONE);
+          const got = await waitFor(() => o.ask!(qs)).catch(() => ({ note: NO_ONE }));
+          return 'answers' in got ? codexAnswers(params, qs, got.answers) : codexAnswers(params, qs, null, got.note);
+        }
         if (method === 'item/permissions/requestApproval') {
           const ok = await o.approve('Grant extra permissions', JSON.stringify(params).slice(0, 2000));
           return { decision: ok ? 'accept' : 'decline' };
@@ -149,6 +161,8 @@ export const codexDriver = (client: CodexClient, x: CodexOpts = {}): Driver => (
       const turn: any = { threadId: tid, input: codexInput(o.prompt, o.files, !!x.provider), model: o.model, approvalPolicy: pol.approvalPolicy, sandboxPolicy: pol.sandboxPolicy };
       if (pol.approvalsReviewer) turn.approvalsReviewer = pol.approvalsReviewer;
       if (o.schema) turn.outputSchema = o.schema;
+      // The subscription's models take an effort for this turn and the ones after it; an extra provider's may not.
+      if (o.effort && !x.provider) turn.effort = o.effort;
       client.request('turn/start', turn).then(
         (r) => {
           turnId = r?.turn?.id ?? null;

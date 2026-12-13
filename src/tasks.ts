@@ -18,7 +18,8 @@ export interface Task {
   prompt: string;
   taskClass: string;
   vendorPin: string | null; // user forced a vendor
-  modelPin: string | null;  // and, for an extra vendor, the exact model
+  modelPin: string | null;  // and the exact model on that vendor (always set for an extra vendor)
+  effort: string | null;    // reasoning effort the user picked (low, medium, high, max); null = the vendor's default
   status: TaskStatus;
   host: string | null;
   vendor: string | null;
@@ -83,7 +84,7 @@ export type RepoMode = 'pick' | 'guess' | 'new' | 'none';
 
 const row = (r: any): Task => ({
   id: r.id, createdAt: r.created_at, updatedAt: r.updated_at, repo: r.repo, repoMode: r.repo_mode ?? 'pick', prompt: r.prompt,
-  taskClass: r.task_class, vendorPin: r.vendor_pin, modelPin: r.model_pin ?? null, status: r.status, host: r.host, vendor: r.vendor,
+  taskClass: r.task_class, vendorPin: r.vendor_pin, modelPin: r.model_pin ?? null, effort: r.effort ?? null, status: r.status, host: r.host, vendor: r.vendor,
   model: r.model, billing: r.billing, branch: r.branch, sessionId: r.session_id, attempts: r.attempts,
   result: r.result, review: r.review, url: r.url, heartbeat: r.heartbeat,
   mode: r.mode ?? 'ask', tools: safeList(r.tools), sideSession: r.side_session ?? null,
@@ -102,7 +103,7 @@ const COLS: Record<string, string> = {
   status: 'status', host: 'host', vendor: 'vendor', model: 'model', billing: 'billing', branch: 'branch',
   sessionId: 'session_id', attempts: 'attempts', result: 'result', review: 'review', url: 'url',
   heartbeat: 'heartbeat', taskClass: 'task_class', mode: 'mode', sideSession: 'side_session',
-  title: 'title', pinned: 'pinned', archived: 'archived',
+  title: 'title', pinned: 'pinned', archived: 'archived', vendorPin: 'vendor_pin', modelPin: 'model_pin', effort: 'effort',
 };
 
 export class Tasks {
@@ -142,16 +143,16 @@ export class Tasks {
       CREATE TABLE IF NOT EXISTS prompts (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, text TEXT NOT NULL, at INTEGER NOT NULL);
     `);
     for (const col of ['title TEXT', 'pinned INTEGER NOT NULL DEFAULT 0', 'archived INTEGER NOT NULL DEFAULT 0', "attachments TEXT NOT NULL DEFAULT '[]'",
-      'secs REAL NOT NULL DEFAULT 0', 'tokens_in INTEGER NOT NULL DEFAULT 0', 'tokens_out INTEGER NOT NULL DEFAULT 0', 'usd REAL NOT NULL DEFAULT 0', 'diff_stat TEXT']) {
+      'secs REAL NOT NULL DEFAULT 0', 'tokens_in INTEGER NOT NULL DEFAULT 0', 'tokens_out INTEGER NOT NULL DEFAULT 0', 'usd REAL NOT NULL DEFAULT 0', 'diff_stat TEXT', 'effort TEXT']) {
       try { this.db.exec(`ALTER TABLE tasks ADD COLUMN ${col}`); } catch {} // already there
     }
     try { this.db.exec("ALTER TABLE messages ADD COLUMN attachments TEXT NOT NULL DEFAULT '[]'"); } catch {}
   }
 
-  create(t: { repo: string; repoMode?: RepoMode; prompt: string; taskClass: string; vendorPin?: string | null; modelPin?: string | null; mode?: Mode; tools?: string[]; attachments?: Att[] }, now: number): Task {
+  create(t: { repo: string; repoMode?: RepoMode; prompt: string; taskClass: string; vendorPin?: string | null; modelPin?: string | null; effort?: string | null; mode?: Mode; tools?: string[]; attachments?: Att[] }, now: number): Task {
     const r = this.db.prepare(
-      'INSERT INTO tasks (created_at, updated_at, repo, repo_mode, prompt, task_class, vendor_pin, model_pin, status, mode, tools, attachments) VALUES (?,?,?,?,?,?,?,?,?,?,?,?) RETURNING *',
-    ).get(now, now, t.repo, t.repoMode ?? 'pick', t.prompt, t.taskClass, t.vendorPin ?? null, t.modelPin ?? null, 'queued', t.mode ?? 'ask', JSON.stringify(t.tools ?? []), JSON.stringify(t.attachments ?? []));
+      'INSERT INTO tasks (created_at, updated_at, repo, repo_mode, prompt, task_class, vendor_pin, model_pin, effort, status, mode, tools, attachments) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING *',
+    ).get(now, now, t.repo, t.repoMode ?? 'pick', t.prompt, t.taskClass, t.vendorPin ?? null, t.modelPin ?? null, t.effort ?? null, 'queued', t.mode ?? 'ask', JSON.stringify(t.tools ?? []), JSON.stringify(t.attachments ?? []));
     const task = row(r);
     this.claimUploads(task.attachments, task.id);
     return task;

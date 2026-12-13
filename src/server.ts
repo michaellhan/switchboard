@@ -23,6 +23,8 @@ import { Brain } from './brain/db.ts';
 import { related } from './brain/embed.ts';
 import type { Snapshot } from './pace.ts';
 import { FEATURES, each, type Ctx } from './features/index.ts';
+import { asEffort, catalog, pinModel } from './control.ts';
+import { questions } from './features/control.ts';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const DATA = process.env.SB_DATA ?? join(homedir(), '.switchboard');
@@ -170,6 +172,8 @@ function planFor(t: Task, w: any, exclude: string[] = []): any {
   const d = route({ cls: t.taskClass, text: t.prompt }, v, cfg, overflowLeft(cfg), pin ? undefined : (c, vn) => costs.estimate(c, vn));
   if (d.pick?.billing === 'api' && !w.apiKey) d.pick = null;
   if (t.tools.length) d.reasons.unshift(`uses ${t.tools.join(', ')}: runs on Claude`);
+  // A model the user picked runs on its own vendor; after a hand-off the router's choice for the new vendor stands.
+  if (t.modelPin && d.pick && d.pick.vendor === t.vendorPin) { d.pick = { ...d.pick, model: t.modelPin }; d.reasons.push(`you picked ${t.modelPin}`); }
   return d;
 }
 
@@ -366,6 +370,7 @@ function exportMarkdown(task: Task): string {
     const x = splitAtts(e.text);
     if (e.kind === 'user') out.push('## You', '', x.text, ...x.attachments.map((a) => `\n_Attached: ${a.name}_`), '');
     else if (e.kind === 'review') out.push('### Second opinion', '', x.text, '');
+    else if (e.kind === 'qa') out.push('### Question', '', ...x.text.split('\n').map((l: string) => (l.startsWith('A: ') ? `**${l.slice(3)}**` : l.replace(/^Q: /, ''))), '');
     else if (e.kind === 'error' || e.kind === 'limit') out.push(`> ${x.text.split('\n').join('\n> ')}`, '');
     else if (e.kind !== 'result') out.push('## Agent', '', x.text, '');
   }
@@ -404,19 +409,27 @@ async function submitTask(b: any, t: number): Promise<Task> {
     if (!pick) throw bad('no uncensored model is available right now');
     b.vendor = pick.vendor; b.model = pick.model; uncNote = `uncensored model for ${cls}: ${pick.model}`;
   }
-  const pin = VENDORS.includes(b.vendor) || isExtra(cfg, b.vendor) ? b.vendor : null;
-  const modelPin = isExtra(cfg, pin) ? String(b.model ?? '') : null;
+  let pin = VENDORS.includes(b.vendor) || isExtra(cfg, b.vendor) ? b.vendor : null;
+  let modelPin = isExtra(cfg, pin) ? String(b.model ?? '') : null;
   if (modelPin !== null && !/^[\w.:\/-]{1,80}$/.test(modelPin)) throw bad(`pick a model for ${extras(cfg)[pin].name}`);
+  // A model picked for one of the subscriptions: checked against what that vendor offers, and it pins the vendor.
+  if (modelPin === null && b.model != null && b.model !== '' && b.model !== 'auto') {
+    const r = pinModel(catalog(cfg, tasks.workers(), t), pin, b.model);
+    if ('error' in r) throw bad(r.error);
+    pin = r.vendor; modelPin = r.model;
+  }
+  const effort = asEffort(b.effort);
+  if (!effort && b.effort != null && b.effort !== '' && b.effort !== 'auto') throw bad('effort is low, medium, high or max (leave it out for the vendor\'s default)');
   const mode = asMode(b.mode);
   // Connectors only exist in Claude Code, so a task pinned elsewhere gets them only if they were picked by hand.
   const tools = pin && pin !== 'claude' && !Array.isArray(b.tools) ? [] : pickTools(b.tools, prompt, connectors());
   if (tools.length && pin && pin !== 'claude') throw bad(`${tools.join(', ')} only work${tools.length > 1 ? '' : 's'} with Claude: set "Who runs it" to Auto or Claude`);
   const attachments = tasks.freeUploads(b.attachments);
-  const task = tasks.create({ repo, repoMode, prompt: prompt.slice(0, 20000), taskClass: cls, vendorPin: pin, modelPin, mode, tools, attachments }, t);
+  const task = tasks.create({ repo, repoMode, prompt: prompt.slice(0, 20000), taskClass: cls, vendorPin: pin, modelPin, effort, mode, tools, attachments }, t);
   const where = repoMode === 'none' ? 'no repo' : repoMode === 'new' ? `new project ${repo}` : repo;
   if (uncNote) tasks.addEvent(task.id, 'info', uncNote, t);
   if (repoWhy) tasks.addEvent(task.id, 'info', `${repoMode === 'new' ? 'no existing project fits' : repoMode === 'none' ? 'no repo needed' : `picked ${repo}`}: ${repoWhy}`, t);
-  tasks.addEvent(task.id, 'info', `submitted: ${where}, class ${cls}${pin ? `, pinned to ${pin}${modelPin ? ` · ${modelPin}` : ''}` : ''}${mode !== 'ask' ? `, ${mode} mode` : ''}${tools.length ? `, with ${tools.join(', ')}` : ''}${attachments.length ? `, ${attachments.length} file${attachments.length > 1 ? 's' : ''} attached` : ''}`, t);
+  tasks.addEvent(task.id, 'info', `submitted: ${where}, class ${cls}${pin ? `, pinned to ${pin}${modelPin ? ` · ${modelPin}` : ''}` : ''}${effort ? `, ${effort} effort` : ''}${mode !== 'ask' ? `, ${mode} mode` : ''}${tools.length ? `, with ${tools.join(', ')}` : ''}${attachments.length ? `, ${attachments.length} file${attachments.length > 1 ? 's' : ''} attached` : ''}`, t);
   each((f) => f.onStatus?.(ctx, task, ''));
   return task;
 }
@@ -431,7 +444,7 @@ async function handleTasks(req: IncomingMessage, res: ServerResponse, p: string,
   if (req.method === 'GET' && p === '/api/tasks') {
     const found = tasks.search({ q: url.searchParams.get('q') ?? '', archived: url.searchParams.get('archived') === '1',
       before: Number(url.searchParams.get('before')) || undefined, limit: Number(url.searchParams.get('limit')) || 60 });
-    send(res, 200, { ...found, workers: tasks.workers(), approvals: tasks.pendingApprovals(), repos: knownRepos(), connectors: connectors(), now: t });
+    send(res, 200, { ...found, workers: tasks.workers(), approvals: tasks.pendingApprovals(), questions: questions(store.db).pending(), repos: knownRepos(), connectors: connectors(), now: t });
     return true;
   }
   // A file sent along with a prompt: the raw bytes are the body, the name is in the query.
@@ -486,7 +499,7 @@ async function handleTasks(req: IncomingMessage, res: ServerResponse, p: string,
       const after = Number(url.searchParams.get('after') ?? 0);
       const approvals = store.db.prepare('SELECT * FROM approvals WHERE task_id=? ORDER BY id').all(id);
       const events = (tasks.events(id, after) as any[]).map((e) => { if (e.kind !== 'user') return e; const x = splitAtts(e.text); return x.attachments.length ? { ...e, ...x } : e; });
-      send(res, 200, { task, events, approvals, messages: tasks.messages(id), todos: tasks.todos(id) });
+      send(res, 200, { task, events, approvals, questions: questions(store.db).pending(id), messages: tasks.messages(id), todos: tasks.todos(id) });
       return true;
     }
     if (req.method === 'GET' && action === 'diff') {
@@ -520,7 +533,7 @@ async function handleTasks(req: IncomingMessage, res: ServerResponse, p: string,
     if (action === 'fork') {
       const b = await json();
       const prompt = String(b.prompt ?? task.prompt).trim().slice(0, 20000) || task.prompt;
-      const copy = tasks.create({ repo: task.repo, repoMode: task.repoMode, prompt, taskClass: task.taskClass, vendorPin: task.vendorPin, modelPin: task.modelPin,
+      const copy = tasks.create({ repo: task.repo, repoMode: task.repoMode, prompt, taskClass: task.taskClass, vendorPin: task.vendorPin, modelPin: task.modelPin, effort: task.effort,
         mode: task.mode, tools: task.tools, attachments: copyUploads(task.attachments, t) }, t);
       tasks.addEvent(copy.id, 'info', `submitted: a new run of #${id}`, t);
       send(res, 200, copy);
@@ -588,7 +601,8 @@ async function handleTasks(req: IncomingMessage, res: ServerResponse, p: string,
       if (b.heartbeat && ACTIVE.includes(task.status)) tasks.update(id, { heartbeat: t }, t);
       // While the agent is in a turn its worker takes the user's messages here; otherwise they wait for the next run.
       const messages = b.accepting && ACTIVE.includes(task.status) ? tasks.takeMessages(id).map((x) => ({ id: x.id, kind: x.kind, text: x.text, files: x.attachments })) : [];
-      send(res, 200, { cancelled: task.status === 'cancelled', mode: task.mode, messages });
+      // The model and effort the user set for the next turn (a model pin only counts on its own vendor).
+      send(res, 200, { cancelled: task.status === 'cancelled', mode: task.mode, pin: task.vendorPin && task.modelPin ? { vendor: task.vendorPin, model: task.modelPin } : null, effort: task.effort, messages });
       return true;
     }
     if (action === 'update') {
