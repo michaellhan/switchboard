@@ -25,10 +25,18 @@ targets:
     platform: [iOS, macOS]
     sources:
       - path: Switchboard
+      # Compiled into the app and its extensions: the app group, the small API client, image downscaling.
+      - path: Shared
     scheme: {}
     settings:
       base:
         TARGETED_DEVICE_FAMILY: "1,2"
+        # The app group the extensions read the server address and token from (and, on iPhone, push for Live Activities).
+        CODE_SIGN_ENTITLEMENTS: Entitlements/App_${platform}.entitlements
+    # The share sheet and the widgets (with the Live Activity) ride inside the app.
+    dependencies:
+      - target: SwitchboardShare_${platform}
+      - target: SwitchboardWidgets_${platform}
     info:
       path: Switchboard/Info.plist
       properties:
@@ -43,6 +51,8 @@ targets:
         NSLocalNetworkUsageDescription: Switchboard talks to the Mac that runs your switchboard daemon.
         # "Take photo" in the composer's attach menu (iPhone).
         NSCameraUsageDescription: Switchboard uses the camera when you take a photo to send with a task.
+        # A running task on the lock screen and in the Dynamic Island.
+        NSSupportsLiveActivities: true
         # switchboard://pair?url=…&token=… sets a device up from another one's pairing code.
         CFBundleURLTypes:
           - CFBundleURLName: com.mhan.switchboard
@@ -57,3 +67,60 @@ targets:
           - UIInterfaceOrientationPortraitUpsideDown
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
+  # Share from any app → a task. Its own process: it reads the server and token from the app group.
+  SwitchboardShare:
+    type: app-extension
+    platform: [iOS, macOS]
+    sources:
+      - path: Extensions/Share
+      - path: Extensions/Common
+      - path: Shared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.mhan.switchboard.share
+        PRODUCT_NAME: SwitchboardShare
+        TARGETED_DEVICE_FAMILY: "1,2"
+        CODE_SIGN_ENTITLEMENTS: Entitlements/Extension_${platform}.entitlements
+    info:
+      path: Extensions/Share/Info.plist
+      properties:
+        CFBundleDisplayName: Switchboard
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.share-services
+          NSExtensionPrincipalClass: ShareViewController
+          NSExtensionAttributes:
+            # Text, links, pictures and files, up to 10 of them.
+            NSExtensionActivationRule:
+              NSExtensionActivationSupportsText: true
+              NSExtensionActivationSupportsWebURLWithMaxCount: 10
+              NSExtensionActivationSupportsWebPageWithMaxCount: 1
+              NSExtensionActivationSupportsImageWithMaxCount: 10
+              NSExtensionActivationSupportsFileWithMaxCount: 10
+  # The widgets (small, medium, lock screen) and, on iPhone, the Live Activity's lock screen and Dynamic Island.
+  SwitchboardWidgets:
+    type: app-extension
+    platform: [iOS, macOS]
+    sources:
+      - path: Extensions/Widgets
+      - path: Extensions/Common
+      - path: Shared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.mhan.switchboard.widgets
+        PRODUCT_NAME: SwitchboardWidgets
+        TARGETED_DEVICE_FAMILY: "1,2"
+        CODE_SIGN_ENTITLEMENTS: Entitlements/Extension_${platform}.entitlements
+    info:
+      path: Extensions/Widgets/Info.plist
+      properties:
+        CFBundleDisplayName: Switchboard
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension

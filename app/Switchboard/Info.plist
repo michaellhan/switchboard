@@ -44,6 +44,8 @@
 	<string>Switchboard uses the camera when you take a photo to send with a task.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Switchboard talks to the Mac that runs your switchboard daemon.</string>
+	<key>NSSupportsLiveActivities</key>
+	<true/>
 	<key>UILaunchScreen</key>
 	<dict/>
 	<key>UISupportedInterfaceOrientations</key>

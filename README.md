@@ -93,6 +93,20 @@ The dashboard and the apps share one set of features:
 - An unsent message is kept as a draft.
 - Dashboard keys: ⌘K or `/` search, `c` new task, `j`/`k` next and previous task, Esc closes.
 
+Outside the app's window (iPhone, iPad and Mac; these are the apps' own, the dashboard has no counterpart):
+
+- Share sheet: share a screenshot, a photo, a file, a link or selected text from any app to Switchboard. A small sheet
+  holds the text (add what should be done), shows the files, and Send starts a task with the project on Auto. It works
+  with the app closed. Up to 10 files, 25 MB each; pictures are made smaller first, as in the app.
+- Widgets (small and medium, and the iPhone's lock screen): what is running and who has it, how many tasks need you,
+  and the three quota bars. Tap a task to open it. They refresh about every 15 minutes, and at once when the app sees
+  a change.
+- Live Activity (iPhone): a task you started from the phone, or have open, shows on the lock screen and in the Dynamic
+  Island while it runs: title, what it is doing, time so far. The outcome stays for a few minutes after it finishes.
+- Menu bar (Mac): an item that shows a small dot while something runs and a larger mark when a task needs you. Its
+  panel lists the running tasks, the approvals (short ones can be allowed or denied right there), the quota, New task
+  and Open Switchboard. The app keeps checking with its window closed. Settings → "Show in menu bar" turns it off.
+
 ## Apps (Mac and iPhone)
 
 Native SwiftUI apps live in `app/` (one codebase, targets `Switchboard_macOS` and `Switchboard_iOS`). They talk to the
@@ -104,3 +118,10 @@ daemon's API with the same token as the dashboard: Tasks and approvals, New task
   app: Settings → "Show a pairing code", scanned with the phone's camera (`switchboard://pair?...`). The phone must be
   on the tailnet.
 - `app/make-icon.swift` redraws the app icon.
+- The share sheet and the widgets are extensions inside the app (`app/Extensions`, targets `SwitchboardShare` and
+  `SwitchboardWidgets`); they build with the app's schemes. They run in their own processes, so the app copies the
+  server address and token into its app group whenever they change (`app/Shared/Shared.swift`): open the app once
+  after installing or pairing. On iPhone the group is `group.com.mhan.switchboard` (Xcode registers it, the two
+  extension ids and push for Live Activities on the first build); on a Mac it is named after the team, which needs no
+  provisioning profile, so the Mac app stays unsandboxed and still reads `~/.switchboard/client.json`.
+- Links the app opens: `switchboard://task/<id>`, `switchboard://new`, `switchboard://quota`, `switchboard://open`.

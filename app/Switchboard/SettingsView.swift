@@ -61,6 +61,10 @@ struct SettingsView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .card()
 
+                #if os(macOS)
+                MenuBarSetting()
+                #endif
+
                 if store.configured, !store.prompts.isEmpty {
                     VStack(alignment: .leading, spacing: 10) {
                         SectionLabel("Saved prompts")
