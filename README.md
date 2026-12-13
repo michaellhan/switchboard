@@ -31,6 +31,8 @@ Deploys: push to `main`. repo-sync fast-forwards the mini within 5 minutes and t
 ```
 
 Undo with `--uninstall`. Dashboard: http://100.101.212.102:7788 (any device on the tailnet; add to Home Screen on the phone).
+Behind `tailscale serve` it is also at the Mac's https address on the tailnet, where it installs as an app (see Using it);
+the daemon itself keeps listening on plain http.
 
 ## Each Mac (worker)
 
@@ -92,6 +94,31 @@ The dashboard and the apps share one set of features:
 - Copy any answer, or copy or download the whole conversation as Markdown.
 - An unsent message is kept as a draft.
 - Dashboard keys: ⌘K or `/` search, `c` new task, `j`/`k` next and previous task, Esc closes.
+- Push to the iPhone: with notifications on in the app's Settings, the phone hears that a task finished, failed, opened a
+  PR or was put on hold, and when an agent needs an OK, even with Switchboard closed. Allow or Deny right on the
+  notification (Allow asks for Face ID on a locked phone); tapping it opens the task. Settings shows whether push is on
+  and has "Send a test". Needs the Apple push key below; until then the apps notify only while they are open.
+- The dashboard installs as an app from its https address (Safari: Share → Add to Home Screen; Chrome or Edge: Install).
+  There the bell (notifications while the dashboard is open in the background) and one-tap copy work everywhere, and
+  opening it with no connection shows a notice instead of a browser error. Over plain http it works as before.
+
+## Apple push (once)
+
+The daemon sends notifications straight to Apple with a key from the developer account. Without the key push is off and
+`GET /api/push/status` says so.
+
+1. developer.apple.com → Account → Certificates, IDs & Profiles → Keys → **+**. Name it (say "switchboard push"), tick
+   **Apple Push Notifications service (APNs)**, Continue, Register. (If asked to configure it: Sandbox & Production, any
+   topic.)
+2. Download the file (`AuthKey_XXXXXXXXXX.p8`; Apple lets you download it once) and note the 10-character **Key ID**.
+3. On the Mac that runs the daemon (the mini), put the file in `~/.switchboard/` as it is, or as `apns.p8` with
+   `{"keyId": "XXXXXXXXXX"}` in `~/.switchboard/apns.json`, and `chmod 600` it. `teamId` and `bundleId` in apns.json
+   default to this app's (`964VY7RPK4`, `com.mhan.switchboard`); `SB_APNS_KEY` (a path), `SB_APNS_KEY_ID`,
+   `SB_APNS_TEAM_ID` and `SB_APNS_BUNDLE_ID` in `daemon.env` work too. No restart: the daemon notices within 20 seconds.
+4. Open the iPhone app once (notifications on), then Settings → "Send a test".
+
+The Mac app has the same code but is built without the push entitlement, so it keeps its own notifications; `app/project.yml`
+says how to turn it on.
 
 ## Apps (Mac and iPhone)
 

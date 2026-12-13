@@ -6,6 +6,13 @@
 <meta name="theme-color" content="#eeeeea" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#0a0a09" media="(prefers-color-scheme: dark)">
 <link rel="manifest" href="/manifest.webmanifest">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Switchboard">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<link rel="apple-touch-icon" href="/web/apple-touch-icon.png">
+<link rel="icon" type="image/png" sizes="192x192" href="/web/icon-192.png">
+<link rel="stylesheet" href="/web/push.css">
 <title>Switchboard</title>
 <style>
   /* Same look as the Mac and iPhone apps (app/Switchboard/Theme.swift): warm neutral surfaces, ink buttons,
@@ -1563,9 +1570,15 @@ bellState();
 function announce(before, after) {
   if (!before || !document.hidden || !bellState()) return;
   const was = new Map(before.tasks.map((t) => [t.id, t.status]));
-  for (const t of after.tasks) if (LIVE.includes(was.get(t.id)) && !LIVE.includes(t.status)) new Notification(`${STATUS[t.status] || t.status}: ${titleOf(t)}`, { body: (t.result || '').slice(0, 140), tag: `sb-task-${t.id}` }).onclick = () => { focus(); location.hash = `#task/${t.id}`; };
+  for (const t of after.tasks) if (LIVE.includes(was.get(t.id)) && !LIVE.includes(t.status)) notifyTask(`${STATUS[t.status] || t.status}: ${titleOf(t)}`, (t.result || '').slice(0, 140), `sb-task-${t.id}`, t.id);
   const asked = new Set(before.approvals.map((a) => a.id));
-  for (const a of after.approvals) if (!asked.has(a.id)) new Notification(`${NAMES[a.vendor] || a.vendor} asks, on #${a.task_id}`, { body: a.summary, tag: `sb-ask-${a.id}` }).onclick = () => { focus(); location.hash = `#task/${a.task_id}`; };
+  for (const a of after.approvals) if (!asked.has(a.id)) notifyTask(`${NAMES[a.vendor] || a.vendor} asks, on #${a.task_id}`, a.summary, `sb-ask-${a.id}`, a.task_id);
+}
+// Phones, and the dashboard installed as an app, only show a notification that comes from the service worker
+// (web/push.js registers it); a desktop tab without one makes its own.
+function notifyTask(title, body, tag, task) {
+  if (window.sbWorker) return void window.sbWorker.showNotification(title, { body, tag, data: { task }, icon: '/web/icon-192.png' }).catch(() => {});
+  try { new Notification(title, { body, tag }).onclick = () => { focus(); location.hash = `#task/${task}`; }; } catch {}
 }
 
 // ---- keys: ⌘K or / searches, c starts a task, j and k walk the list, Esc closes whatever is open ----
@@ -1641,5 +1654,6 @@ setInterval(() => { if (!document.hidden) loadTasks(); }, 4000);
 // A running task is followed more closely than the list.
 setInterval(() => { if (!document.hidden && open && openLive) loadDetail(); }, 1500);
 </script>
+<script src="/web/push.js"></script>
 </body>
 </html>

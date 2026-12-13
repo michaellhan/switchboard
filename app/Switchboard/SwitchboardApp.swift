@@ -16,6 +16,8 @@ enum Route: Hashable {
 @main
 struct SwitchboardApp: App {
     @StateObject private var store = Store()
+    // Receives this device's Apple push token (Push.swift).
+    @PushDelegateAdaptor private var pushDelegate
 
     init() {
         Notifier.shared.start()
@@ -26,6 +28,7 @@ struct SwitchboardApp: App {
             RootView()
                 .environmentObject(store)
                 .onOpenURL { store.pair($0) }
+                .task(id: [store.server, store.token]) { await PushCenter.shared.sync(server: store.server, token: store.token) }
                 #if os(macOS)
                 .frame(minWidth: 780, minHeight: 520)
                 #endif
