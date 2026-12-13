@@ -101,8 +101,11 @@ export function takeaways(best: { kind: string; rows: { vendor: string; n: numbe
     const what = kindPlural(b.kind);
     const timed = rows.filter((r) => r.medianSecs != null && r.timed >= COMPARE_N).sort((a, c) => a.medianSecs! - c.medianSecs!);
     if (timed.length >= 2 && timed[0].medianSecs! <= 0.75 * timed[1].medianSecs!) {
-      out.push({ kind: b.kind, type: 'faster', vendor: timed[0].vendor, other: timed[1].vendor,
-        text: `${name(timed[0].vendor)} finishes ${what} fastest: about ${took(timed[0].medianSecs!)}, against ${took(timed[1].medianSecs!)} for ${name(timed[1].vendor)}.` });
+      const [a, c] = timed;
+      out.push({ kind: b.kind, type: 'faster', vendor: a.vendor, other: c.vendor,
+        text: timed.length === 2
+          ? `${name(a.vendor)} finishes ${what} faster than ${name(c.vendor)}: about ${took(a.medianSecs!)} against ${took(c.medianSecs!)}.`
+          : `${name(a.vendor)} finishes ${what} fastest: about ${took(a.medianSecs!)}, against ${took(c.medianSecs!)} for ${name(c.vendor)}, the next fastest.` });
     }
     const byRate = [...rows].sort((a, c) => (c.rate ?? 0) - (a.rate ?? 0));
     const [a, c] = byRate;
@@ -113,7 +116,7 @@ export function takeaways(best: { kind: string; rows: { vendor: string; n: numbe
       const se = Math.sqrt(p * (1 - p) * (1 / a.n + 1 / c.n));
       if (se > 0 && (pa - pc) / se >= 1.5) {
         out.push({ kind: b.kind, type: 'better', vendor: a.vendor, other: c.vendor,
-          text: `${name(a.vendor)}'s ${what} succeed more often: ${Math.round(pa * 100)}% of ${a.n}, against ${Math.round(pc * 100)}% of ${c.n} for ${name(c.vendor)}.` });
+          text: `${name(a.vendor)}'s ${what} succeed more often than ${name(c.vendor)}'s: ${Math.round(pa * 100)}% of ${a.n} against ${Math.round(pc * 100)}% of ${c.n}.` });
       }
     }
   }

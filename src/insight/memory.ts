@@ -9,8 +9,10 @@ export interface Note {
   /** The project's folder under ~/projects; '' for notes that apply everywhere. */
   repo: string;
   text: string;
-  /** The task it was learned in; null when the user wrote it. */
+  /** The task it was learned in; null when the user wrote it. sourceAt is when that task was made, which tells
+   *  it from a later task that got the same number after this one was deleted. */
   sourceTask: number | null;
+  sourceAt: number | null;
   createdAt: number;
   updatedAt: number;
   pinned: boolean;
@@ -50,7 +52,7 @@ export function similarity(a: string, b: string): number {
 }
 export const SAME = 0.6;
 
-const row = (r: any): Note => ({ id: r.id, repo: r.repo, text: r.text, sourceTask: r.source_task ?? null, createdAt: r.created_at, updatedAt: r.updated_at, pinned: !!r.pinned, disabled: !!r.disabled });
+const row = (r: any): Note => ({ id: r.id, repo: r.repo, text: r.text, sourceTask: r.source_task ?? null, sourceAt: r.source_at ?? null, createdAt: r.created_at, updatedAt: r.updated_at, pinned: !!r.pinned, disabled: !!r.disabled });
 
 /** One or two sentences, on one line. */
 export function tidy(text: unknown, max = MAX_TEXT): string {
@@ -149,7 +151,7 @@ export class Memory {
     this.db = db;
     db.exec(`
       CREATE TABLE IF NOT EXISTS insight_notes (
-        id INTEGER PRIMARY KEY, repo TEXT NOT NULL DEFAULT '', text TEXT NOT NULL, source_task INTEGER,
+        id INTEGER PRIMARY KEY, repo TEXT NOT NULL DEFAULT '', text TEXT NOT NULL, source_task INTEGER, source_at INTEGER,
         created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, pinned INTEGER NOT NULL DEFAULT 0, disabled INTEGER NOT NULL DEFAULT 0);
       CREATE INDEX IF NOT EXISTS insight_notes_repo ON insight_notes(repo);
       CREATE TABLE IF NOT EXISTS insight_asked (task_id INTEGER PRIMARY KEY, at INTEGER NOT NULL, last_event INTEGER NOT NULL DEFAULT 0);
@@ -182,7 +184,7 @@ export class Memory {
   }
 
   /** Add a note unless one already says the same; then that one is marked as seen again. */
-  add(n: { repo: string; text: string; sourceTask?: number | null; pinned?: boolean }, now: number): { note: Note; added: boolean } {
+  add(n: { repo: string; text: string; sourceTask?: number | null; sourceAt?: number | null; pinned?: boolean }, now: number): { note: Note; added: boolean } {
     const text = tidy(n.text);
     if (!text) throw Object.assign(new Error('a note needs some text'), { code: 400 });
     const twin = this.twin(n.repo, text);
@@ -191,8 +193,8 @@ export class Memory {
       if (!twin.disabled) this.db.prepare('UPDATE insight_notes SET updated_at=? WHERE id=?').run(now, twin.id);
       return { note: this.get(twin.id)!, added: false };
     }
-    const r = this.db.prepare('INSERT INTO insight_notes (repo, text, source_task, created_at, updated_at, pinned) VALUES (?,?,?,?,?,?) RETURNING *')
-      .get(n.repo, text, n.sourceTask ?? null, now, now, n.pinned ? 1 : 0);
+    const r = this.db.prepare('INSERT INTO insight_notes (repo, text, source_task, source_at, created_at, updated_at, pinned) VALUES (?,?,?,?,?,?,?) RETURNING *')
+      .get(n.repo, text, n.sourceTask ?? null, n.sourceAt ?? null, now, now, n.pinned ? 1 : 0);
     this.trim(n.repo);
     return { note: row(r), added: true };
   }
@@ -250,11 +252,11 @@ export class Memory {
   }
 
   /** Store what an agent learned in a task. Returns the notes that are new. */
-  learn(repo: string, lessons: Lesson[], taskId: number, now: number): { added: Note[]; known: number } {
+  learn(repo: string, lessons: Lesson[], taskId: number, now: number, taskAt: number | null = null): { added: Note[]; known: number } {
     const added: Note[] = [];
     let known = 0;
     for (const l of lessons.slice(0, 3)) {
-      const r = this.add({ repo: l.scope === 'global' || !repo ? '' : repo, text: l.text, sourceTask: taskId }, now);
+      const r = this.add({ repo: l.scope === 'global' || !repo ? '' : repo, text: l.text, sourceTask: taskId, sourceAt: taskAt }, now);
       if (r.added) added.push(r.note); else known++;
     }
     return { added, known };
@@ -280,8 +282,8 @@ export function skipLearning(t: { status: string; vendor: string | null; billing
   if (t.billing && t.billing !== 'subscription') return 'paid runs are not asked';
   if (!t.sessionId) return 'no session to ask in';
   if (quota === 'red') return 'quota is tight';
+  if (!seen.first && seen.said === 0 && seen.steps === 0) return 'nothing new since it was last asked';
   // A quick question with no corrections has nothing to teach.
   if (t.status === 'answered' && seen.said === 0 && seen.steps < 4) return 'a quick question';
-  if (!seen.first && seen.said === 0 && seen.steps === 0) return 'nothing new since it was last asked';
   return '';
 }

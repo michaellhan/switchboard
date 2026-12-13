@@ -198,7 +198,7 @@ footer{margin-top:44px;color:var(--faint);font-size:12px}
 function diffParts(text: string): { path: string; adds: number; dels: number; lines: string[] }[] {
   const out: { path: string; adds: number; dels: number; lines: string[] }[] = [];
   let hunk = false;
-  for (const line of text.split('\n')) {
+  for (const line of text.replace(/\n+$/, '').split('\n')) {
     if (line.startsWith('diff --git ')) {
       const i = line.lastIndexOf(' b/');
       out.push({ path: i >= 0 ? line.slice(i + 3) : line.slice(11), adds: 0, dels: 0, lines: [] });
@@ -243,6 +243,8 @@ export function renderSnapshot(inp: SnapInput): Snapshot {
     return `<div class="note">Attached file not included: ${name}</div>`;
   }).join('');
 
+  const title = clean(inp.title).split('\n')[0].slice(0, 200);
+  const meta = inp.meta.filter(Boolean).map((m) => esc(clean(m))).join(' · ');
   const body: string[] = [];
   const you = (text: string, list?: SnapAtt[]) => { body.push(`<div class="you">${esc(clean(text))}</div>${atts(list)}`); };
   you(inp.prompt, inp.attachments);
@@ -284,8 +286,6 @@ export function renderSnapshot(inp: SnapInput): Snapshot {
   if (left) notes.push(`${left} attached ${left === 1 ? 'file is' : 'files are'} left out (only small pictures are included).`);
   if (redactions) notes.push(`${redactions} ${redactions === 1 ? 'thing that looks' : 'things that look'} private (a key, a token, a local address or a folder on your Mac) ${redactions === 1 ? 'was' : 'were'} hidden.`);
 
-  const title = clean(inp.title).split('\n')[0].slice(0, 200);
-  const meta = inp.meta.filter(Boolean).map((m) => esc(clean(m))).join(' · ');
   const html = `<!doctype html>
 <html lang="en">
 <head>

@@ -151,8 +151,8 @@ test('insight usage: takeaways are written only when two agents each did enough 
   for (let i = 0; i < 3; i++) make({ at: NOON - DAY + i, vendor: 'codex', kind: 'ui', status: 'failed', took: 900 });
   const u = usage(db, { days: 7, now: NOON });
   assert.deepEqual(u.takeaways.map((t) => [t.kind, t.type, t.vendor, t.other]).sort(), [['quick_edit', 'faster', 'codex', 'claude'], ['review', 'better', 'claude', 'codex']]);
-  assert.match(u.takeaways.find((t) => t.type === 'faster')!.text, /^Codex finishes quick edits fastest: about 1 min, against 3 min for Claude\.$/);
-  assert.match(u.takeaways.find((t) => t.type === 'better')!.text, /^Claude's reviews succeed more often: 100% of 10, against 50% of 10 for Codex\.$/);
+  assert.match(u.takeaways.find((t) => t.type === 'faster')!.text, /^Codex finishes quick edits faster than Claude: about 1 min against 3 min\.$/);
+  assert.match(u.takeaways.find((t) => t.type === 'better')!.text, /^Claude's reviews succeed more often than Codex's: 100% of 10 against 50% of 10\.$/);
   assert.equal(u.best.find((b) => b.kind === 'ui')!.rows.every((r) => r.thin), true);
   // Close numbers say nothing.
   const row = (vendor: string, ok: number, med: number) => ({ vendor, n: COMPARE_N, ok, rate: ok / COMPARE_N, medianSecs: med, timed: ok });

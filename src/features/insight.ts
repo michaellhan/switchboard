@@ -59,20 +59,22 @@ export function snapshotOf(ctx: Ctx, task: Task) {
   });
 }
 
-interface ShareRow { task_id: number; slug: string | null; url: string | null; at: number | null; bytes: number | null; mode: string | null; title: string | null; state: string; draft: string | null; draft_hash: string | null; hash: string | null }
-const shareRow = (ctx: Ctx, id: number) => ctx.db.prepare('SELECT * FROM insight_shares WHERE task_id=?').get(id) as ShareRow | undefined;
-const shareOut = (r: ShareRow) => ({ task: r.task_id, slug: r.slug, url: r.url, at: r.at, bytes: r.bytes, mode: r.mode, dryRun: r.mode === 'dry', title: r.title });
+// A share belongs to a task by its number and the moment it was made: a task deleted and its number given to a
+// new one must not make the new one look shared.
+interface ShareRow { id: number; task_id: number; task_at: number; slug: string | null; url: string | null; at: number | null; bytes: number | null; mode: string | null; title: string | null; state: string; draft: string | null; draft_hash: string | null; hash: string | null }
+const shareRow = (ctx: Ctx, t: Task) => ctx.db.prepare('SELECT * FROM insight_shares WHERE task_id=? AND task_at=?').get(t.id, t.createdAt) as ShareRow | undefined;
+const shareOut = (r: ShareRow, gone = false) => ({ task: gone ? null : r.task_id, slug: r.slug, url: r.url, at: r.at, bytes: r.bytes, mode: r.mode, dryRun: r.mode === 'dry', title: r.title });
 const live = (r: ShareRow | undefined): r is ShareRow => !!r && r.state === 'live' && !!r.slug;
 const pub = (ctx: Ctx) => publisher(shareCfg(ctx.root), ctx.data);
 
 async function share(ctx: Ctx, task: Task, b: any) {
   const p = pub(ctx);
-  const was = shareRow(ctx, task.id);
+  const was = shareRow(ctx, task);
   if (!b?.confirm) {
     const snap = snapshotOf(ctx, task);
     const hash = createHash('sha256').update(snap.html).digest('hex').slice(0, 32);
-    ctx.db.prepare(`INSERT INTO insight_shares (task_id, state, draft, draft_hash, title) VALUES (?, 'draft', ?, ?, ?)
-      ON CONFLICT(task_id) DO UPDATE SET draft=excluded.draft, draft_hash=excluded.draft_hash`).run(task.id, snap.html, hash, redact(titleOf(task)).text);
+    if (was) ctx.db.prepare('UPDATE insight_shares SET draft=?, draft_hash=? WHERE id=?').run(snap.html, hash, was.id);
+    else ctx.db.prepare("INSERT INTO insight_shares (task_id, task_at, state, draft, draft_hash, title) VALUES (?, ?, 'draft', ?, ?, ?)").run(task.id, task.createdAt, snap.html, hash, redact(titleOf(task), privateBits(ctx)).text);
     return { code: 200, body: { state: 'preview', html: snap.html, hash, bytes: snap.bytes, notes: snap.notes, redactions: snap.redactions, mode: p.mode, dryRun: p.dryRun, where: p.where,
       shared: live(was) ? shareOut(was) : null, same: live(was) && was.hash === hash } };
   }
@@ -82,27 +84,27 @@ async function share(ctx: Ctx, task: Task, b: any) {
   const slug = live(was) ? was.slug! : newSlug();
   let done;
   try { done = await p.publish(slug, was.draft); } catch (e: any) { return { code: 502, body: { error: `Couldn't publish: ${e.message}` } }; }
-  ctx.db.prepare("UPDATE insight_shares SET state='live', slug=?, url=?, at=?, bytes=?, mode=?, hash=?, draft=NULL, draft_hash=NULL WHERE task_id=?")
-    .run(slug, done.url, ctx.now(), Buffer.byteLength(was.draft), p.mode, was.draft_hash, task.id);
-  return { code: 200, body: { state: 'live', ...shareOut(shareRow(ctx, task.id)!), note: done.note } };
+  ctx.db.prepare("UPDATE insight_shares SET state='live', slug=?, url=?, at=?, bytes=?, mode=?, hash=?, title=?, draft=NULL, draft_hash=NULL WHERE id=?")
+    .run(slug, done.url, ctx.now(), Buffer.byteLength(was.draft), p.mode, was.draft_hash, redact(titleOf(task), privateBits(ctx)).text, was.id);
+  return { code: 200, body: { state: 'live', ...shareOut(shareRow(ctx, task)!), note: done.note } };
 }
 
 async function unshare(ctx: Ctx, r: ShareRow | undefined) {
   if (!live(r)) {
-    if (r) ctx.db.prepare('DELETE FROM insight_shares WHERE task_id=?').run(r.task_id);
+    if (r) ctx.db.prepare('DELETE FROM insight_shares WHERE id=?').run(r.id);
     return { code: 200, body: { ok: true, note: 'It was not shared.' } };
   }
   // The row goes only once the page is really gone, so a failed removal still shows as public.
   let done;
   try { done = await publisher({ ...shareCfg(ctx.root), mode: (r.mode as any) ?? 'dry' }, ctx.data).unpublish(r.slug!); } catch (e: any) { return { code: 502, body: { error: `Couldn't take it down: ${e.message}. It is still public.` } }; }
-  ctx.db.prepare('DELETE FROM insight_shares WHERE task_id=?').run(r.task_id);
+  ctx.db.prepare('DELETE FROM insight_shares WHERE id=?').run(r.id);
   return { code: 200, body: { ok: true, note: done.note } };
 }
 
 // --- memory ------------------------------------------------------------------
 const noteOut = (ctx: Ctx, n: Note) => {
   const t = n.sourceTask ? ctx.tasks.get(n.sourceTask) : null;
-  return { ...n, sourceTitle: t ? titleOf(t).slice(0, 90) : null };
+  return { ...n, sourceTitle: t && (n.sourceAt == null || n.sourceAt === t.createdAt) ? titleOf(t).slice(0, 90) : null };
 };
 const cleanRepo = (v: unknown): string => {
   const repo = String(v ?? '').trim();
@@ -129,13 +131,16 @@ export const insight: Feature = {
     initUsage(ctx.db);
     memory = new Memory(ctx.db);
     ctx.db.exec(`CREATE TABLE IF NOT EXISTS insight_shares (
-      task_id INTEGER PRIMARY KEY, slug TEXT, url TEXT, at INTEGER, bytes INTEGER, mode TEXT, title TEXT,
-      state TEXT NOT NULL DEFAULT 'draft', draft TEXT, draft_hash TEXT, hash TEXT)`);
+      id INTEGER PRIMARY KEY, task_id INTEGER NOT NULL, task_at INTEGER NOT NULL, slug TEXT, url TEXT, at INTEGER, bytes INTEGER, mode TEXT, title TEXT,
+      state TEXT NOT NULL DEFAULT 'draft', draft TEXT, draft_hash TEXT, hash TEXT);
+      CREATE INDEX IF NOT EXISTS insight_shares_task ON insight_shares(task_id)`);
   },
 
-  // A preview nobody published is not kept.
+  // A preview nobody published is not kept; what was recorded about a task goes when the task is deleted (a page
+  // that is still public stays listed, so it can be taken down).
   tick(ctx) {
     ctx.db.prepare("DELETE FROM insight_shares WHERE state='draft' AND task_id NOT IN (SELECT id FROM tasks WHERE updated_at > ?)").run(ctx.now() - 86400);
+    ctx.db.exec('DELETE FROM insight_runs WHERE task_id NOT IN (SELECT id FROM tasks); DELETE FROM insight_asked WHERE task_id NOT IN (SELECT id FROM tasks)');
   },
 
   async handle(ctx: Ctx, req: IncomingMessage, res: ServerResponse, url: URL): Promise<boolean> {
@@ -158,19 +163,19 @@ export const insight: Feature = {
       const task = ctx.tasks.get(Number(m[1]));
       if (!task) { ctx.send(res, 404, { error: 'no such task' }); return true; }
       if (get && m[2] === 'share') {
-        const r = shareRow(ctx, task.id);
+        const r = shareRow(ctx, task);
         ctx.send(res, 200, { shared: live(r) ? shareOut(r) : null });
         return true;
       }
       if (!post) return false;
-      const out = m[2] === 'share' ? await share(ctx, task, await ctx.json(req)) : await unshare(ctx, shareRow(ctx, task.id));
+      const out = m[2] === 'share' ? await share(ctx, task, await ctx.json(req)) : await unshare(ctx, shareRow(ctx, task));
       ctx.send(res, out.code, out.body);
       return true;
     }
     if (get && p === '/api/shares') {
       const pb = pub(ctx);
       const rows = ctx.db.prepare("SELECT * FROM insight_shares WHERE state='live' ORDER BY at DESC").all() as unknown as ShareRow[];
-      ctx.send(res, 200, { shares: rows.map(shareOut), mode: pb.mode, dryRun: pb.dryRun, where: pb.where });
+      ctx.send(res, 200, { shares: rows.map((r) => shareOut(r, ctx.tasks.get(r.task_id)?.createdAt !== r.task_at)), mode: pb.mode, dryRun: pb.dryRun, where: pb.where });
       return true;
     }
     // A page whose task was deleted can still be taken down, by its name.
@@ -211,7 +216,7 @@ export const insight: Feature = {
       const task = ctx.tasks.get(Number(b.task));
       if (!task) { ctx.send(res, 404, { error: 'no such task' }); return true; }
       const lessons = parseLessons(b.answer);
-      const r = memory.learn(task.repo, lessons, task.id, ctx.now());
+      const r = memory.learn(task.repo, lessons, task.id, ctx.now(), task.createdAt);
       if (r.added.length) ctx.tasks.addEvent(task.id, 'info', `kept ${r.added.length} ${r.added.length === 1 ? 'note' : 'notes'} for later tasks\n${r.added.map((n) => `- ${n.text}`).join('\n')}`, ctx.now());
       ctx.send(res, 200, { added: r.added, known: r.known, offered: lessons.length });
       return true;
@@ -230,7 +235,7 @@ export const insight: Feature = {
       }
       if (post) {
         const b = await ctx.json(req);
-        const r = memory.add({ repo: cleanRepo(b.repo), text: String(b.text ?? ''), pinned: b.pinned === true, sourceTask: Number.isInteger(b.task) ? b.task : null }, ctx.now());
+        const r = memory.add({ repo: cleanRepo(b.repo), text: String(b.text ?? ''), pinned: b.pinned === true, }, ctx.now());
         ctx.send(res, 200, { note: noteOut(ctx, r.note), added: r.added });
         return true;
       }
