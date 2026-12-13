@@ -81,7 +81,17 @@ struct ModelOpt: Codable, Hashable {
 struct UncensoredModels: Codable {
     let fallback: ModelOpt?
     let options: [ModelOpt]
-    enum CodingKeys: String, CodingKey { case fallback = "default", options }
+    /// Your choices in Settings: the default ("source/model", nil for the server's own), and a model for some kinds.
+    let chosen: String?
+    let byKind: [String: String]?
+    let kinds: [String]?
+    enum CodingKeys: String, CodingKey { case fallback = "default", options, chosen, byKind, kinds }
+
+    /// The model the switch's Auto choice runs a task of this kind on.
+    func pick(for cls: String) -> ModelOpt? {
+        if let k = byKind?[cls], let o = options.first(where: { $0.key == k }) { return o }
+        return fallback
+    }
 }
 
 struct StateResp: Codable {

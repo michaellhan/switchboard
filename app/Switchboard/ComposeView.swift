@@ -29,8 +29,11 @@ struct ComposeView: View {
 
     private var uncModels: [ModelOpt] { store.state?.uncensored?.options ?? [] }
     private var uncOn: Bool { unc && !uncModels.isEmpty }
+    /// The model menu on "Auto by kind" (the default): the daemon uses the model set in Settings for the task's kind.
+    private var uncAuto: Bool { uncOn && !uncModels.contains { $0.key == uncPick } }
     private var uncChoice: ModelOpt? {
-        uncModels.first { $0.key == uncPick } ?? store.state?.uncensored?.fallback ?? uncModels.first
+        if uncAuto { return store.state?.uncensored?.pick(for: cls) ?? uncModels.first }
+        return uncModels.first { $0.key == uncPick } ?? store.state?.uncensored?.fallback ?? uncModels.first
     }
     /// What the task runs on: the Uncensored pick, or the menus' choice ("" = the router decides).
     private var runVendor: String { uncOn ? uncChoice?.vendor ?? "" : vendor }
@@ -176,7 +179,9 @@ struct ComposeView: View {
                             ForEach((store.state?.routes ?? [:]).keys.sorted(), id: \.self) { Text(pretty($0)).tag($0) }
                         }
                         if uncOn {
-                            menu("cpu", uncChoice?.model ?? "Choose model", selection: Binding(get: { uncChoice?.key ?? "" }, set: { uncPick = $0 })) {
+                            menu("cpu", uncAuto ? "Auto by kind" : uncChoice?.model ?? "Choose model", selection: Binding(get: { uncAuto ? "auto" : uncChoice?.key ?? "" }, set: { uncPick = $0 })) {
+                                Text("Auto by kind").tag("auto")
+                                Divider()
                                 ForEach(uncModels, id: \.key) { Text($0.vendor == "local" ? "\($0.model) (this Mac)" : $0.model).tag($0.key) }
                             }
                         } else {
@@ -280,7 +285,7 @@ struct ComposeView: View {
         if let extra = runExtra {
             VStack(alignment: .leading, spacing: 6) {
                 PatchLine(pick: Pick(vendor: runVendor, model: runModel ?? "", billing: nil))
-                Text((uncOn ? "Uncensored model. " : "") + (extra.cap.map {
+                Text((uncAuto ? "Uncensored model\(cls.isEmpty ? "" : " for \(Kinds.name(cls).lowercased()) tasks"), picked in Settings. " : uncOn ? "Uncensored model. " : "") + (extra.cap.map {
                     "Paid per token: \(extra.spent.formatted(.currency(code: "USD"))) of \($0.formatted(.currency(code: "USD"))) used this month. Reviewed before it merges."
                 } ?? "Runs on your own Mac, one task at a time. Reviewed before it merges."))
                     .font(.caption)
@@ -320,7 +325,7 @@ struct ComposeView: View {
             let picked: Any
             if let pick = toolsPick { picked = pick.isEmpty ? "none" as Any : pick as Any } else { picked = "auto" }
             try await store.submit(repo: repo == "new" ? "new:" + newClean : repo, prompt: trimmed, cls: cls, vendor: runVendor, model: runModel,
-                                   mode: mode, tools: picked)
+                                   uncensored: uncAuto, mode: mode, tools: picked)
             prompt = ""
             repo = ""
             newName = ""

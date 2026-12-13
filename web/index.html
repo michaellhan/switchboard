@@ -875,13 +875,15 @@ function drawQuota() {
     <div class="label">Macs</div><div class="rows">${macs || '<div class="dim">No workers have checked in yet.</div>'}</div>`);
 }
 // Which model the Uncensored switch's Auto choice runs on: one default, and a different one for some kinds.
+const KIND_NAME = { quick_edit: 'Quick edit', long_build: 'Long build', ui: 'UI', ui_browser: 'UI with a browser', ios: 'iOS' };
+const kindName = (k) => KIND_NAME[k] || (k.charAt(0).toUpperCase() + k.slice(1)).replace(/_/g, ' ');
 function uncSettings(u) {
   if (!u || !u.options.length) return '';
   const key = (o) => o.vendor + '/' + o.model;
   const opts = (cur, first) => first + u.options.map((o) => `<option value="${esc(key(o))}"${key(o) === cur ? ' selected' : ''}>${esc(o.model)}${o.vendor === 'local' ? ' (this Mac)' : ''}</option>`).join('');
   const def = u.chosen || (u.default ? key(u.default) : '');
   const rows = [`<div><div><b>Default</b></div><select class="unc-set" data-kind="" aria-label="Default uncensored model">${opts(def, '')}</select></div>`,
-    ...(u.kinds || []).map((k) => `<div><div>${pretty(k)}</div><select class="unc-set" data-kind="${esc(k)}" aria-label="Uncensored model for ${esc(pretty(k))} tasks">${opts(u.byKind[k] || '', '<option value="">Same as default</option>')}</select></div>`)];
+    ...(u.kinds || []).map((k) => `<div><div>${esc(kindName(k))}</div><select class="unc-set" data-kind="${esc(k)}" aria-label="Uncensored model for ${esc(kindName(k))} tasks">${opts(u.byKind[k] || '', '<option value="">Same as default</option>')}</select></div>`)];
   return `<div class="label">Uncensored models</div>
     <p class="dim">What the Uncensored switch runs on when its model is set to Auto by kind. Pick a smarter model for the kinds of task that need one.</p>
     <div class="rows unc-rows">${rows.join('')}</div>`;

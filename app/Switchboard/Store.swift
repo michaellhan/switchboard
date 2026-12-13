@@ -138,11 +138,17 @@ final class Store: ObservableObject {
     }
 
     /// `tools` is "auto" (the daemon reads the prompt), "none", or a list of connector names.
-    func submit(repo: String, prompt: String, cls: String, vendor: String, model: String?, mode: String = "ask", tools: Any = "auto") async throws {
+    func submit(repo: String, prompt: String, cls: String, vendor: String, model: String?, uncensored: Bool = false, mode: String = "ask",
+                tools: Any = "auto") async throws {
         var body: [String: Any] = ["repo": repo, "prompt": prompt, "mode": mode, "tools": tools]
         if !cls.isEmpty { body["class"] = cls }
-        if !vendor.isEmpty { body["vendor"] = vendor }
-        if let model { body["model"] = model }
+        // The Uncensored switch on Auto: the daemon picks the model for the task's kind.
+        if uncensored {
+            body["uncensored"] = true
+        } else {
+            if !vendor.isEmpty { body["vendor"] = vendor }
+            if let model { body["model"] = model }
+        }
         let _: Empty = try await request("/api/tasks", method: "POST", body: body)
         await refresh()
     }
@@ -187,6 +193,14 @@ final class Store: ObservableObject {
     /// Take back a message that hasn't reached the agent yet.
     func unqueue(task: Int, message: Int) async throws {
         let _: Empty = try await request("/api/tasks/\(task)/unqueue", method: "POST", body: ["message": message])
+        await refresh()
+    }
+
+    /// Which uncensored model Auto uses: a default ("source/model", nil for the server's own) and one per kind.
+    func setUncensored(default def: String?, byKind: [String: String]) async throws {
+        var body: [String: Any] = ["byKind": byKind]
+        if let def { body["default"] = def }
+        let _: Empty = try await request("/api/settings/uncensored", method: "POST", body: body)
         await refresh()
     }
 

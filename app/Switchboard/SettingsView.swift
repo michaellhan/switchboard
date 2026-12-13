@@ -39,6 +39,10 @@ struct SettingsView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .card()
 
+                if let u = store.state?.uncensored, !u.options.isEmpty {
+                    UncensoredSettings(u: u)
+                }
+
                 if store.configured {
                     VStack(alignment: .leading, spacing: 10) {
                         SectionLabel("Set up another device")
@@ -101,5 +105,65 @@ private extension View {
             .padding(.vertical, 9)
             .background(Theme.inset, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(Theme.rule))
+    }
+}
+
+
+/// Task kinds as people say them.
+enum Kinds {
+    static let names = ["quick_edit": "Quick edit", "long_build": "Long build", "ui": "UI", "ui_browser": "UI with a browser", "ios": "iOS"]
+    static func name(_ k: String) -> String { names[k] ?? k.replacingOccurrences(of: "_", with: " ").capitalized }
+}
+
+/// Which model the Uncensored switch runs on when its menu is on Auto by kind: one default, and a smarter (or
+/// cheaper) model for some kinds of task. Kept on the daemon, so the dashboard and every device share it.
+struct UncensoredSettings: View {
+    @EnvironmentObject var store: Store
+    let u: UncensoredModels
+    @State private var problem: String?
+
+    private var def: String { u.chosen ?? u.fallback?.key ?? "" }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            SectionLabel("Uncensored models")
+            Text("What the Uncensored switch runs on when its model is set to Auto by kind. Pick a smarter model for the kinds of task that need one.")
+                .font(.caption)
+                .foregroundStyle(Theme.muted)
+                .fixedSize(horizontal: false, vertical: true)
+            row("Default", selection: def, none: nil) { save(default: $0, byKind: u.byKind ?? [:]) }
+                .fontWeight(.medium)
+            ForEach(u.kinds ?? [], id: \.self) { kind in
+                row(Kinds.name(kind), selection: u.byKind?[kind] ?? "", none: "Same as default") { pick in
+                    var by = u.byKind ?? [:]
+                    by[kind] = pick.isEmpty ? nil : pick
+                    save(default: u.chosen, byKind: by)
+                }
+            }
+            if let problem { Text(problem).font(.caption).foregroundStyle(Theme.bad) }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .card()
+    }
+
+    private func row(_ title: String, selection: String, none: String?, set: @escaping (String) -> Void) -> some View {
+        HStack {
+            Text(title).font(.callout)
+            Spacer(minLength: 12)
+            Picker(title, selection: Binding(get: { selection }, set: set)) {
+                if let none { Text(none).tag("") }
+                ForEach(u.options, id: \.key) { Text($0.vendor == "local" ? "\($0.model) (this Mac)" : $0.model).tag($0.key) }
+            }
+            .labelsHidden()
+            .pickerStyle(.menu)
+            .frame(maxWidth: 320)
+        }
+    }
+
+    private func save(default def: String?, byKind: [String: String]) {
+        Task {
+            do { try await store.setUncensored(default: def, byKind: byKind); problem = nil }
+            catch { problem = error.localizedDescription }
+        }
     }
 }
