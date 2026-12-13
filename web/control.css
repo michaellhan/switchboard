@@ -2,6 +2,8 @@
    Colours and type come from the variables at the top of index.html. */
 #asks:empty, #asks-side:empty { display: none; }
 .qcard .dim a { color: inherit; }
+/* Room for the lamp's pulse ring before the words (approval cards too). */
+.approval > .dim .lamp { margin-right: 4px; }
 .qq + .qq { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--rule); }
 .qq .label { margin: 10px 0 0; }
 .qopts { display: grid; gap: 6px; margin: 8px 0 2px; }
