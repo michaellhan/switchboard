@@ -22,6 +22,7 @@ import { asMode, asKind, pickTools, splitAtts, MODES, type Att } from './session
 import { Brain } from './brain/db.ts';
 import { related } from './brain/embed.ts';
 import type { Snapshot } from './pace.ts';
+import { FEATURES, each, type Ctx } from './features/index.ts';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const DATA = process.env.SB_DATA ?? join(homedir(), '.switchboard');
@@ -296,6 +297,16 @@ function notify(title: string, body: string) {
   fetch(`https://ntfy.sh/${encodeURIComponent(NTFY)}`, { method: 'POST', headers: { title }, body }).catch(() => {});
 }
 
+// What feature modules (src/features) get to work with.
+const ctx: Ctx = {
+  db: store.db, tasks, store, now, root: ROOT, data: DATA, projects: PROJECTS, routing: loadCfg, repos: loadRepos,
+  send: (res, code, body, type) => send(res, code, body, type),
+  json: async (req) => JSON.parse((await readBody(req)) || '{}'),
+  bytes: (req, limit) => readBytes(req, limit),
+  notify,
+  submit: (body) => submitTask({ ...body }, now()),
+};
+
 const SNAP_WINDOW = /^[a-z0-9_]{1,32}$/;
 function cleanSnaps(raw: any[]): Snapshot[] {
   return (Array.isArray(raw) ? raw : []).filter((s) =>
@@ -364,6 +375,52 @@ function exportMarkdown(task: Task): string {
 }
 
 const WORKER_PATCH = ['status', 'vendor', 'model', 'billing', 'branch', 'sessionId', 'attempts', 'result', 'review', 'url'];
+/** Queue a task from a request body: picks the repo, the kind, the vendor pin and the tools. Throws (code 400) on a bad one. */
+const bad = (msg: string) => Object.assign(new Error(msg), { code: 400 });
+async function submitTask(b: any, t: number): Promise<Task> {
+  let repo = String(b.repo ?? '').trim();
+  const prompt = String(b.prompt ?? '').trim();
+  if (!prompt) throw bad('empty prompt');
+  // '' or auto = switchboard picks; none = no repo; new:topic/name = create it.
+  let repoMode: RepoMode = 'pick', repoWhy = '';
+  const known = knownRepos();
+  if (repo === '' || repo === 'auto') {
+    const g = await guesser.guess(prompt, known);
+    repo = g.repo; repoMode = g.mode === 'new' ? 'new' : g.mode === 'none' ? 'none' : 'guess'; repoWhy = g.why;
+  } else if (repo === 'none') {
+    repo = ''; repoMode = 'none';
+  } else if (repo.startsWith('new:')) {
+    repo = repo.slice(4).toLowerCase(); repoMode = known.includes(repo) ? 'pick' : 'new';
+  }
+  if (repoMode !== 'none' && (!/^[\w.-]+(\/[\w.-]+)?$/.test(repo) || repo.includes('..'))) throw bad('repo must be a folder under ~/projects, like sites/website');
+  if (repoMode === 'new' && !/^[a-z]+\/[a-z0-9][a-z0-9-]{0,39}$/.test(repo)) throw bad('a new project needs a topic folder and a short name, like sites/recipe-scaler');
+  if (repoRule(loadRepos(), repo).deny) throw bad(`${repo} is closed to switchboard tasks (config/repos.json)`);
+  const cfg = loadCfg();
+  const cls = b.class && cfg.routes[b.class] ? String(b.class) : classify(prompt, cfg).cls;
+  // The Uncensored switch on Auto: the model picked in Settings for this kind of task, or the default.
+  let uncNote = '';
+  if (b.uncensored === true && !b.model) {
+    const pick = uncensoredFor(withUncensored(cfg).uncensored, cls);
+    if (!pick) throw bad('no uncensored model is available right now');
+    b.vendor = pick.vendor; b.model = pick.model; uncNote = `uncensored model for ${cls}: ${pick.model}`;
+  }
+  const pin = VENDORS.includes(b.vendor) || isExtra(cfg, b.vendor) ? b.vendor : null;
+  const modelPin = isExtra(cfg, pin) ? String(b.model ?? '') : null;
+  if (modelPin !== null && !/^[\w.:\/-]{1,80}$/.test(modelPin)) throw bad(`pick a model for ${extras(cfg)[pin].name}`);
+  const mode = asMode(b.mode);
+  // Connectors only exist in Claude Code, so a task pinned elsewhere gets them only if they were picked by hand.
+  const tools = pin && pin !== 'claude' && !Array.isArray(b.tools) ? [] : pickTools(b.tools, prompt, connectors());
+  if (tools.length && pin && pin !== 'claude') throw bad(`${tools.join(', ')} only work${tools.length > 1 ? '' : 's'} with Claude: set "Who runs it" to Auto or Claude`);
+  const attachments = tasks.freeUploads(b.attachments);
+  const task = tasks.create({ repo, repoMode, prompt: prompt.slice(0, 20000), taskClass: cls, vendorPin: pin, modelPin, mode, tools, attachments }, t);
+  const where = repoMode === 'none' ? 'no repo' : repoMode === 'new' ? `new project ${repo}` : repo;
+  if (uncNote) tasks.addEvent(task.id, 'info', uncNote, t);
+  if (repoWhy) tasks.addEvent(task.id, 'info', `${repoMode === 'new' ? 'no existing project fits' : repoMode === 'none' ? 'no repo needed' : `picked ${repo}`}: ${repoWhy}`, t);
+  tasks.addEvent(task.id, 'info', `submitted: ${where}, class ${cls}${pin ? `, pinned to ${pin}${modelPin ? ` · ${modelPin}` : ''}` : ''}${mode !== 'ask' ? `, ${mode} mode` : ''}${tools.length ? `, with ${tools.join(', ')}` : ''}${attachments.length ? `, ${attachments.length} file${attachments.length > 1 ? 's' : ''} attached` : ''}`, t);
+  each((f) => f.onStatus?.(ctx, task, ''));
+  return task;
+}
+
 const STATUSES = new Set(['running', 'testing', 'reviewing', 'merging', 'deploying', 'deployed', 'deploy_failed', 'merged', 'pr_open', 'done_local', 'answered', 'no_changes', 'held', 'failed']);
 
 async function handleTasks(req: IncomingMessage, res: ServerResponse, p: string, url: URL): Promise<boolean> {
@@ -417,47 +474,7 @@ async function handleTasks(req: IncomingMessage, res: ServerResponse, p: string,
     return true;
   }
   if (req.method === 'POST' && p === '/api/tasks') {
-    const b = await json();
-    let repo = String(b.repo ?? '').trim();
-    const prompt = String(b.prompt ?? '').trim();
-    if (!prompt) { send(res, 400, { error: 'empty prompt' }); return true; }
-    // '' or auto = switchboard picks; none = no repo; new:topic/name = create it.
-    let repoMode: RepoMode = 'pick', repoWhy = '';
-    const known = knownRepos();
-    if (repo === '' || repo === 'auto') {
-      const g = await guesser.guess(prompt, known);
-      repo = g.repo; repoMode = g.mode === 'new' ? 'new' : g.mode === 'none' ? 'none' : 'guess'; repoWhy = g.why;
-    } else if (repo === 'none') {
-      repo = ''; repoMode = 'none';
-    } else if (repo.startsWith('new:')) {
-      repo = repo.slice(4).toLowerCase(); repoMode = known.includes(repo) ? 'pick' : 'new';
-    }
-    if (repoMode !== 'none' && (!/^[\w.-]+(\/[\w.-]+)?$/.test(repo) || repo.includes('..'))) { send(res, 400, { error: 'repo must be a folder under ~/projects, like sites/website' }); return true; }
-    if (repoMode === 'new' && !/^[a-z]+\/[a-z0-9][a-z0-9-]{0,39}$/.test(repo)) { send(res, 400, { error: 'a new project needs a topic folder and a short name, like sites/recipe-scaler' }); return true; }
-    if (repoRule(loadRepos(), repo).deny) { send(res, 400, { error: `${repo} is closed to switchboard tasks (config/repos.json)` }); return true; }
-    const cfg = loadCfg();
-    const cls = b.class && cfg.routes[b.class] ? String(b.class) : classify(prompt, cfg).cls;
-    // The Uncensored switch on Auto: the model picked in Settings for this kind of task, or the default.
-    let uncNote = '';
-    if (b.uncensored === true && !b.model) {
-      const pick = uncensoredFor(withUncensored(cfg).uncensored, cls);
-      if (!pick) { send(res, 400, { error: 'no uncensored model is available right now' }); return true; }
-      b.vendor = pick.vendor; b.model = pick.model; uncNote = `uncensored model for ${cls}: ${pick.model}`;
-    }
-    const pin = VENDORS.includes(b.vendor) || isExtra(cfg, b.vendor) ? b.vendor : null;
-    const modelPin = isExtra(cfg, pin) ? String(b.model ?? '') : null;
-    if (modelPin !== null && !/^[\w.:\/-]{1,80}$/.test(modelPin)) { send(res, 400, { error: `pick a model for ${extras(cfg)[pin].name}` }); return true; }
-    const mode = asMode(b.mode);
-    // Connectors only exist in Claude Code, so a task pinned elsewhere gets them only if they were picked by hand.
-    const tools = pin && pin !== 'claude' && !Array.isArray(b.tools) ? [] : pickTools(b.tools, prompt, connectors());
-    if (tools.length && pin && pin !== 'claude') { send(res, 400, { error: `${tools.join(', ')} only work${tools.length > 1 ? '' : 's'} with Claude: set "Who runs it" to Auto or Claude` }); return true; }
-    const attachments = tasks.freeUploads(b.attachments);
-    const task = tasks.create({ repo, repoMode, prompt: prompt.slice(0, 20000), taskClass: cls, vendorPin: pin, modelPin, mode, tools, attachments }, t);
-    const where = repoMode === 'none' ? 'no repo' : repoMode === 'new' ? `new project ${repo}` : repo;
-    if (uncNote) tasks.addEvent(task.id, 'info', uncNote, t);
-    if (repoWhy) tasks.addEvent(task.id, 'info', `${repoMode === 'new' ? 'no existing project fits' : repoMode === 'none' ? 'no repo needed' : `picked ${repo}`}: ${repoWhy}`, t);
-    tasks.addEvent(task.id, 'info', `submitted: ${where}, class ${cls}${pin ? `, pinned to ${pin}${modelPin ? ` · ${modelPin}` : ''}` : ''}${mode !== 'ask' ? `, ${mode} mode` : ''}${tools.length ? `, with ${tools.join(', ')}` : ''}${attachments.length ? `, ${attachments.length} file${attachments.length > 1 ? 's' : ''} attached` : ''}`, t);
-    send(res, 200, task);
+    try { send(res, 200, await submitTask(await json(), t)); } catch (e: any) { if (e?.code !== 400) throw e; send(res, 400, { error: e.message }); }
     return true;
   }
   if (m) {
@@ -560,6 +577,7 @@ async function handleTasks(req: IncomingMessage, res: ServerResponse, p: string,
     if (action === 'cancel') {
       tasks.update(id, { status: 'cancelled' }, t);
       tasks.addEvent(id, 'info', 'Stopped by you', t);
+      each((f) => f.onStatus?.(ctx, tasks.get(id)!, task.status));
       for (const a of store.db.prepare('SELECT id FROM approvals WHERE task_id=? AND decision IS NULL').all(id) as any[]) tasks.decide(a.id, 'deny', t);
       send(res, 200, tasks.get(id));
       return true;
@@ -590,6 +608,8 @@ async function handleTasks(req: IncomingMessage, res: ServerResponse, p: string,
         tasks.update(id, { status: 'queued' }, t);
         tasks.addEvent(id, 'status', 'queued', t);
       }
+      const after = tasks.get(id)!;
+      if (after.status !== task.status) each((f) => f.onStatus?.(ctx, after, task.status));
       send(res, 200, { ok: true });
       return true;
     }
@@ -610,6 +630,7 @@ async function handleTasks(req: IncomingMessage, res: ServerResponse, p: string,
     if (task.status === 'cancelled') { send(res, 200, { id: tasks.addApproval({ taskId: task.id, vendor: String(b.vendor), summary: String(b.summary ?? ''), detail: String(b.detail ?? '') }, t), cancelled: true }); return true; }
     const id = tasks.addApproval({ taskId: task.id, vendor: String(b.vendor ?? ''), summary: String(b.summary ?? ''), detail: String(b.detail ?? '') }, t);
     notify(`switchboard #${task.id} needs approval`, String(b.summary ?? '').slice(0, 200));
+    each((f) => f.onApproval?.(ctx, { id, taskId: task.id, summary: String(b.summary ?? '') }, task));
     send(res, 200, { id });
     return true;
   }
@@ -738,6 +759,20 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     await Promise.allSettled([pollCodex(), pollAgy()]);
     return send(res, 200, { readers: status });
   }
+  // Extra dashboard files: web/<name>.js, .css, .svg, .png, .webmanifest (index.html pulls them in).
+  const wf = req.method === 'GET' && /^\/web\/([\w.-]+\.(js|css|svg|png|webmanifest|json))$/.exec(p);
+  if (wf && !wf[1].includes('..') && existsSync(join(ROOT, 'web', wf[1]))) {
+    const type = { js: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8', svg: 'image/svg+xml', png: 'image/png', webmanifest: 'application/manifest+json', json: 'application/json' }[wf[2]]!;
+    res.writeHead(200, { 'content-type': type, 'cache-control': 'no-cache' });
+    return void res.end(readFileSync(join(ROOT, 'web', wf[1])));
+  }
+  // Feature modules (src/features): everything of theirs needs the token unless the feature opens a path.
+  const authed = !TOKEN || req.headers['x-sb-token'] === TOKEN;
+  for (const f of FEATURES) {
+    if (!f.handle || !(authed || f.open?.(req.method ?? 'GET', p))) continue;
+    try { if (await f.handle(ctx, req, res, url)) return; } catch (e: any) { if (e?.code !== 400) throw e; return send(res, 400, { error: e.message }); }
+  }
+  if (!authed && p.startsWith('/api/')) return send(res, 401, { error: 'bad token' });
   send(res, 404, { error: 'not found' });
 }
 
@@ -767,6 +802,8 @@ function main() {
     sync();
     setInterval(sync, 600000);
   }
+  each((f) => f.init?.(ctx));
+  setInterval(() => each((f) => f.tick?.(ctx)), 60000);
   setInterval(() => {
     for (const id of tasks.requeueStale(now())) console.log(`task ${id}: worker went quiet; held`);
     try { costs.settle(store.latest(), now()); } catch (e) { console.error('costs:', e); }

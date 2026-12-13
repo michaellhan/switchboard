@@ -1,0 +1,55 @@
+// Feature modules: each adds its own tables, routes and timers without touching the daemon's core.
+// To add one: write src/features/<name>.ts exporting a Feature, import it here and add it to FEATURES.
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { DatabaseSync } from 'node:sqlite';
+import type { Tasks, Task } from '../tasks.ts';
+import type { Store } from '../store.ts';
+
+/** What the daemon hands a feature. */
+export interface Ctx {
+  db: DatabaseSync;
+  tasks: Tasks;
+  store: Store;
+  /** Seconds since the epoch. */
+  now(): number;
+  /** The repo checkout, the data folder (~/.switchboard) and ~/projects. */
+  root: string;
+  data: string;
+  projects: string;
+  routing(): any;
+  repos(): any;
+  send(res: ServerResponse, code: number, body: any, type?: string): void;
+  /** The request body as JSON ({} when empty); throws on bad JSON or an oversized body. */
+  json(req: IncomingMessage): Promise<any>;
+  bytes(req: IncomingMessage, limit: number): Promise<Buffer>;
+  /** Phone push through ntfy when it is set up (other features may add their own channels by listening to hooks). */
+  notify(title: string, body: string): void;
+  /** Queue a task the way POST /api/tasks does (repo, prompt, class?, vendor?, mode?, ...). Returns the task or throws. */
+  submit(body: Record<string, unknown>): Promise<Task>;
+}
+
+export interface Feature {
+  name: string;
+  /** Once at start: create tables, load state. */
+  init?(ctx: Ctx): void;
+  /** A request nothing in the core answered. Return true when handled. Needs the token unless open() says otherwise. */
+  handle?(ctx: Ctx, req: IncomingMessage, res: ServerResponse, url: URL): Promise<boolean>;
+  /** Paths this feature serves without the token (a public share page, say). */
+  open?(method: string, path: string): boolean;
+  /** Every minute. */
+  tick?(ctx: Ctx): void | Promise<void>;
+  /** A task's status changed (after it is stored). */
+  onStatus?(ctx: Ctx, task: Task, from: string): void;
+  /** An agent asked for an approval. */
+  onApproval?(ctx: Ctx, approval: { id: number; taskId: number; summary: string }, task: Task): void;
+}
+
+export const FEATURES: Feature[] = [
+];
+
+/** Run a hook on every feature; one feature's failure never stops the daemon or the others. */
+export function each(fn: (f: Feature) => unknown) {
+  for (const f of FEATURES) {
+    try { const r = fn(f); if (r && typeof (r as any).catch === 'function') (r as Promise<unknown>).catch((e) => console.error(`${f.name}:`, e)); } catch (e) { console.error(`${f.name}:`, e); }
+  }
+}
