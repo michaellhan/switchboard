@@ -578,7 +578,7 @@ async function runTask(t: Task, plan: Plan) {
     }
 
     // 5. Always merge into main and deploy; no pull requests. Failing tests or review findings don't stop it,
-    // they are noted on the result. Only a repo marked require_review (markets/*: live money) waits for a clean review.
+    // they are noted on the result. Only a repo marked require_review in config/repos.json (none today) waits for a clean review.
     const high = (review?.findings ?? []).filter((f) => f.severity === 'high');
     const caveats = [
       tests.ran && !tests.ok ? `tests still fail after ${rounds} fix rounds` : '',

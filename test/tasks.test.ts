@@ -38,13 +38,15 @@ test('tasks: approvals are decided once', () => {
   assert.equal(t.pendingApprovals().length, 0);
 });
 
-test('repo rules: merge by default, markets need a clean review, hucrc is closed, exact beats glob', () => {
+test('repo rules: every repo merges (markets too), hucrc is closed, exact beats glob', () => {
   assert.equal(repoRule(repos, 'sites/website').require_review, false);
-  assert.equal(repoRule(repos, 'markets/kalshi').require_review, true);
+  assert.equal(repoRule(repos, 'markets/kalshi').require_review, false);
   assert.equal(repoRule(repos, 'archive/combatrobotics').deny, true);
   assert.equal(repoRule(repos, 'archive/other').deny, undefined);
   assert.equal(repoRule(repos, 'poker/gtosolver').deploy, '');
-  assert.equal(repoRule(repos, 'markets').require_review, false); // * is one segment
+  const globbed = { defaults: {}, rules: [{ match: 'markets/*', require_review: true }] };
+  assert.equal(repoRule(globbed, 'markets/kalshi').require_review, true);
+  assert.equal(repoRule(globbed, 'markets').require_review, undefined); // * is one segment
 });
 
 test('deploy detection: config wins, then deploy.sh, scripts/deploy.sh, npm, make', () => {

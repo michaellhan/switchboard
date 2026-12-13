@@ -10,11 +10,6 @@
   },
   "rules": [
     {
-      "match": "markets/*",
-      "require_review": true,
-      "_why": "live trading and Kalshi money: merge only after a clean second-vendor review, else the work stays on its branch"
-    },
-    {
       "match": "archive/combatrobotics",
       "deny": true,
       "_why": "hucrc is retired"

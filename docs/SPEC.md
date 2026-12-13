@@ -108,8 +108,8 @@ routed with the vendors it lacks masked out. Limits per host are in `config/repo
    local files the deploy needs (`.env*`, `.dev.vars`, `secrets/`, `*.local`) are linked from the main
    checkout. A failed deploy gets one agent fix round. Two fix rounds for failing tests or review findings.
    **No pull requests, ever**: failing tests and high-severity findings are noted on the result but still
-   merge and deploy. Only unresolvable conflicts, or `markets/*` without a clean second-vendor review, stop
-   the merge; the work then stays on its branch ("Not merged") and a follow-up carries on from there. `archive/combatrobotics` is closed.
+   merge and deploy. Every repo merges, `markets/*` included. Only unresolvable conflicts (or a repo marked
+   `require_review` in `config/repos.json` without a clean review; none today) stop the merge; the work then stays on its branch ("Not merged") and a follow-up carries on from there. `archive/combatrobotics` is closed.
 6. Claude runs only for tasks the user submits; nothing schedules Claude by itself.
 
 ## Phases
