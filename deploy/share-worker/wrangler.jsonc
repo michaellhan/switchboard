@@ -1,5 +1,6 @@
 // The share worker: serves switchboard's shared pages under /s/ on the site from an R2 bucket.
-// Nothing here is deployed by switchboard. Once, by hand:
+// Deployed on 2026-12-13 (bucket switchboard-shares, token on the mini). To redeploy after a change: wrangler deploy.
+// Switchboard never deploys this itself. The first setup, by hand:
 //   1. wrangler r2 bucket create switchboard-shares
 //   2. make a long random token; put its SHA-256 (hex) in SHARE_TOKEN_SHA256 below
 //        openssl rand -hex 32 > ~/.switchboard/share-token && chmod 600 ~/.switchboard/share-token
@@ -13,5 +14,5 @@
   "compatibility_date": "2026-01-01",
   "routes": [{ "pattern": "www.michael-han.com/s/*", "zone_name": "michael-han.com" }],
   "r2_buckets": [{ "binding": "SHARES", "bucket_name": "switchboard-shares" }],
-  "vars": { "SHARE_TOKEN_SHA256": "" }
+  "vars": { "SHARE_TOKEN_SHA256": "bdb0fc50b3cea1a7e2dab491c795cc1091e9a918e66fb6cb3f77cc04d55156f1" }
 }

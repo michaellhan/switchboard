@@ -5,3 +5,4 @@ node_modules/
 .impeccable/hook.cache.json
 .impeccable/config.local.json
 .claude/worktrees/
+.wrangler/
