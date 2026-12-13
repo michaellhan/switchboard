@@ -85,23 +85,27 @@ const qState = new Map(), qBusy = new Set();
 const qPending = (taskId) => ((lastTasks || {}).questions || []).filter((q) => taskId == null || q.task_id === taskId);
 function qParts(q) {
   let s = qState.get(q.id);
-  if (!s) { s = q.questions.map((x) => ({ picked: [], other: !x.options.length, text: '' })); qState.set(q.id, s); }
+  if (!s) { s = q.questions.map(() => ({ picked: [], text: '' })); qState.set(q.id, s); }
   return s;
 }
-// One question that takes one option: a tap answers it. Anything else gets a Send button.
+// One question that takes one option: a tap answers it, and so does Return in its "Something else" row.
+// Anything else gets a Send button.
 const qTaps = (q) => q.questions.length === 1 && !q.questions[0].multi;
+const ARROW = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg>';
 function questionCard(q) {
-  const st = qParts(q), dis = qBusy.has(q.id) ? ' disabled' : '';
+  const st = qParts(q), dis = qBusy.has(q.id) ? ' disabled' : '', taps = qTaps(q);
   const body = q.questions.map((x, i) => {
     const s = st[i];
     const opts = x.options.map((o, j) => `<button type="button" class="qopt" aria-pressed="${s.picked.includes(o.label)}"${dis} onclick="qPick(${q.id},${i},${j})"><span><b>${esc(o.label)}</b>${
       o.description ? `<small>${esc(o.description)}</small>` : ''}</span>${x.multi ? ICON('check') : ''}</button>`).join('');
+    // "Something else" is the text box itself: type in it, and Return (or its arrow) sends.
+    const other = `<label class="qother"><input class="qtext" data-q="${q.id}" data-i="${i}" placeholder="${x.options.length ? 'Something else…' : 'Type your answer'}" aria-label="${x.options.length ? 'Something else' : 'Your answer'}" autocomplete="off"${dis}>${
+      taps ? `<button type="button" class="send" aria-label="Send"${dis} onclick="qSend(${q.id})">${ARROW}</button>` : ''}</label>`;
     return `<div class="qq">${x.header ? `<div class="label">${esc(x.header)}</div>` : ''}<div class="sum">${esc(x.question)}</div>${x.multi ? '<div class="dim">Pick any that apply.</div>' : ''}
-      <div class="qopts">${opts}${x.options.length ? `<button type="button" class="qopt" aria-pressed="${s.other}"${dis} onclick="qOther(${q.id},${i})"><span><b>Something else</b></span></button>` : ''}${
-      s.other ? `<input class="pill qtext" data-q="${q.id}" data-i="${i}" placeholder="Type your answer" aria-label="Your answer" autocomplete="off"${dis}>` : ''}</div></div>`;
+      <div class="qopts">${opts}${other}</div></div>`;
   }).join('');
   return `<div class="card approval qcard"><div class="dim">${lamp('var(--warn)', true)} ${q.vendor ? name(q.vendor) : 'The agent'} asks · <a href="#task/${q.task_id}">#${q.task_id}</a></div>${body}${
-    !qTaps(q) || st[0].other ? `<div class="actions"><button type="button" class="ink"${dis} onclick="qSend(${q.id})">Send</button></div>` : ''}</div>`;
+    taps ? '' : `<div class="actions"><button type="button" class="ink"${dis} onclick="qSend(${q.id})">Send</button></div>`}</div>`;
 }
 const asksSide = document.createElement('div'), asks = document.createElement('div');
 asksSide.id = 'asks-side'; asks.id = 'asks';
@@ -110,11 +114,18 @@ $('todos').before(asks);
 function drawQuestions() {
   const all = qPending();
   for (const id of [...qState.keys()]) if (!all.some((q) => q.id === id)) qState.delete(id);
+  // A redraw replaces the boxes: put the cursor back where it was.
+  const a = document.activeElement, was = a && a.classList && a.classList.contains('qtext') ? { q: a.dataset.q, i: a.dataset.i, side: !!a.closest('#asks-side'), at: a.selectionStart } : null;
   setHTML(asksSide, all.length ? (((lastTasks || {}).approvals || []).length ? '' : '<div class="label">Needs you</div>') + all.map(questionCard).join('') : '');
   setHTML(asks, open ? qPending(open).map(questionCard).join('') : '');
   for (const el of document.querySelectorAll('.qtext')) {
     const text = ((qState.get(Number(el.dataset.q)) || [])[el.dataset.i] || {}).text || '';
     if (document.activeElement !== el && el.value !== text) el.value = text;
+    el.parentElement.classList.toggle('has', !!text.trim());
+  }
+  if (was && document.activeElement !== a) {
+    const el = document.querySelector(`${was.side ? '#asks-side' : '#asks'} .qtext[data-q="${was.q}"][data-i="${was.i}"]`);
+    if (el) { el.value = ((qState.get(Number(was.q)) || [])[was.i] || {}).text || ''; el.focus(); el.setSelectionRange(was.at, was.at); el.parentElement.classList.toggle('has', !!el.value.trim()); }
   }
 }
 function qPick(id, i, j) {
@@ -122,23 +133,14 @@ function qPick(id, i, j) {
   if (!q || qBusy.has(id)) return;
   const x = q.questions[i], s = qParts(q)[i], label = x.options[j].label;
   if (x.multi) s.picked = s.picked.includes(label) ? s.picked.filter((l) => l !== label) : [...s.picked, label];
-  else { s.picked = [label]; s.other = false; }
+  else { s.picked = [label]; s.text = ''; }
   if (qTaps(q)) return qSend(id);
   drawQuestions();
-}
-function qOther(id, i) {
-  const q = qPending().find((x) => x.id === id);
-  if (!q || qBusy.has(id)) return;
-  const x = q.questions[i], s = qParts(q)[i];
-  s.other = !s.other;
-  if (s.other && !x.multi) s.picked = [];
-  drawQuestions();
-  if (s.other) { const el = document.querySelector(`#asks .qtext[data-q="${id}"][data-i="${i}"]`) || document.querySelector(`.qtext[data-q="${id}"][data-i="${i}"]`); if (el) el.focus(); }
 }
 async function qSend(id) {
   const q = qPending().find((x) => x.id === id);
   if (!q || qBusy.has(id)) return;
-  const answers = qParts(q).map((s) => ({ picked: s.picked, other: s.other ? s.text.trim() : '' }));
+  const answers = qParts(q).map((s, i) => { const other = s.text.trim(); return { picked: other && !q.questions[i].multi ? [] : s.picked, other }; });
   if (answers.some((a) => !a.picked.length && !a.other)) { toast(q.questions.length > 1 ? 'Answer every question first' : 'Pick an option or type an answer'); return; }
   qBusy.add(id); drawQuestions();
   try { await api(`/api/questions/${id}/answer`, { method: 'POST', body: JSON.stringify({ answers }) }); qState.delete(id); }
@@ -150,14 +152,21 @@ async function qSend(id) {
 document.addEventListener('input', (e) => {
   const el = e.target;
   if (!el.classList || !el.classList.contains('qtext')) return;
-  const s = (qState.get(Number(el.dataset.q)) || [])[el.dataset.i];
-  if (s) s.text = el.value;
+  const id = Number(el.dataset.q), q = qPending().find((x) => x.id === id), s = (qState.get(id) || [])[el.dataset.i];
+  if (!s) return;
+  s.text = el.value;
+  el.parentElement.classList.toggle('has', !!el.value.trim());
+  // Typing an answer to a one-choice question takes the place of any option picked.
+  if (el.value.trim() && q && !q.questions[el.dataset.i].multi && s.picked.length) {
+    s.picked = [];
+    for (const b of el.closest('.qopts').querySelectorAll('.qopt')) b.setAttribute('aria-pressed', 'false');
+  }
 });
 document.addEventListener('keydown', (e) => {
   const el = e.target;
   if (e.key !== 'Enter' || e.isComposing || !el.classList || !el.classList.contains('qtext')) return;
   e.preventDefault();
-  qSend(Number(el.dataset.q));
+  if (el.value.trim()) qSend(Number(el.dataset.q));
 });
 
 // The question and the answer it got, as one compact pair in the conversation (a "qa" event: "Q: …" then "A: …").

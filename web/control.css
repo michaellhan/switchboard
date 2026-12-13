@@ -15,7 +15,13 @@
 .qopt small { display: block; color: var(--muted); font-size: 12.5px; line-height: 1.35; white-space: normal; }
 .qopt .ic { opacity: 0; }
 .qopt[aria-pressed="true"] .ic { opacity: 1; }
-.qcard .qtext { width: 100%; border-radius: 9px; }
+.qother { display: flex; align-items: center; gap: 8px; padding: 0 5px 0 12px; min-height: 40px; border-radius: 9px; border: 1px solid var(--rule); background: var(--inset); cursor: text; transition: border-color 0.12s, background-color 0.12s; }
+.qother:hover { border-color: var(--faint); }
+.qother:focus-within, .qother.has { border-color: var(--text); background: var(--surface); }
+.qother .qtext { flex: 1; min-width: 0; border: 0; padding: 8px 0; background: none; color: var(--text); font: inherit; outline: none; }
+.qother .qtext::placeholder { color: var(--muted); }
+.qother .send { width: 28px; height: 28px; opacity: 0; pointer-events: none; }
+.qother.has .send { opacity: 1; pointer-events: auto; }
 .qcard .actions { margin-top: 8px; }
 /* Above the reply box the card floats over the conversation like the box itself. */
 .reply .qcard { margin: 0 12px 8px; max-height: 52vh; overflow: auto; box-shadow: 0 1px 2px -1px rgb(0 0 0 / 0.08), 0 6px 16px rgb(0 0 0 / 0.07); }

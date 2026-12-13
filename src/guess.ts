@@ -50,7 +50,7 @@ export function choiceLabel(t: string, repos: string[]): { label: string; descri
     return { label: `All of ${f}`, description: `Reads ${inside.join(', ') || 'every project there'}; changes nothing.` };
   }
   if (t.startsWith('new:')) return { label: `New project ${t.slice(4)}`, description: 'A new private repo in ~/projects and on GitHub.' };
-  return { label: t, description: 'Works in this project and merges its changes.' };
+  return { label: t, description: '' };
 }
 
 /** What the user typed for "which project": a repo, its last name, a topic folder, or no project. Null if none fits. */

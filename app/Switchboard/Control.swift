@@ -149,14 +149,13 @@ extension Store {
     }
 }
 
-/// A question an agent asks, to answer with a tap: its options as rows, "Something else" for a typed answer.
-/// One question that takes one option is answered by the tap; anything else gets a Send button.
+/// A question an agent asks, to answer with a tap: its options as rows, then a "Something else…" box to type in.
+/// One question that takes one option is answered by the tap (or Return in the box); anything else gets a Send button.
 struct QuestionCard: View {
     @EnvironmentObject var store: Store
     let ask: AgentQuestion
-    /// The options picked, and whether "Something else" is open, per question.
+    /// The options picked and the answer typed, per question.
     @State private var picked: [Int: [String]] = [:]
-    @State private var other: Set<Int> = []
     @State private var typed: [Int: String] = [:]
     @State private var sending = false
     @State private var problem: String?
@@ -168,10 +167,11 @@ struct QuestionCard: View {
     #endif
 
     private var taps: Bool { ask.questions.count == 1 && !ask.questions[0].multi }
-    private func typing(_ i: Int) -> Bool { other.contains(i) || ask.questions[i].options.isEmpty }
+    private func text(_ i: Int) -> String { (typed[i] ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
     private var answers: [(picked: [String], other: String)] {
         ask.questions.indices.map { i in
-            (picked[i] ?? [], typing(i) ? (typed[i] ?? "").trimmingCharacters(in: .whitespacesAndNewlines) : "")
+            let t = text(i)
+            return (!t.isEmpty && !ask.questions[i].multi ? [] : picked[i] ?? [], t)
         }
     }
     private var complete: Bool { answers.allSatisfy { !$0.picked.isEmpty || !$0.other.isEmpty } }
@@ -188,7 +188,7 @@ struct QuestionCard: View {
                 if i > 0 { Rectangle().fill(Theme.rule).frame(height: 1).padding(.vertical, 2) }
                 self.part(i, part)
             }
-            if !taps || typing(0) {
+            if !taps {
                 Button("Send") { Task { await send() } }
                     .buttonStyle(InkButton())
                     .disabled(sending || !complete)
@@ -212,26 +212,40 @@ struct QuestionCard: View {
             ForEach(part.options, id: \.label) { o in
                 option(o.label, o.description, on: (picked[i] ?? []).contains(o.label), check: part.multi) { pick(i, part, o.label) }
             }
-            if !part.options.isEmpty {
-                option("Something else", "", on: other.contains(i), check: false) {
-                    if other.contains(i) { other.remove(i) } else {
-                        other.insert(i)
-                        if !part.multi { picked[i] = [] }
-                    }
+            otherBox(i, part)
+        }
+    }
+
+    /// "Something else" is the box itself: typing in it answers in your own words, Return (or its arrow) sends.
+    private func otherBox(_ i: Int, _ part: AskPart) -> some View {
+        let has = !text(i).isEmpty
+        return HStack(spacing: 8) {
+            TextField(part.options.isEmpty ? "Type your answer" : "Something else…",
+                      text: Binding(get: { typed[i] ?? "" }, set: { v in
+                          typed[i] = v
+                          if !part.multi && !v.trimmingCharacters(in: .whitespaces).isEmpty { picked[i] = [] }
+                      }))
+                .textFieldStyle(.plain)
+                .font(.callout)
+                .onSubmit { if has && complete { Task { await send() } } }
+                .accessibilityLabel(part.options.isEmpty ? "Your answer" : "Something else")
+            if taps && has {
+                Button { Task { await send() } } label: {
+                    Image(systemName: "arrow.up")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(Theme.bg)
+                        .frame(width: 26, height: 26)
+                        .background(Theme.text, in: Circle())
                 }
-            }
-            if typing(i) {
-                TextField("Type your answer", text: Binding(get: { typed[i] ?? "" }, set: { typed[i] = $0 }))
-                    .textFieldStyle(.plain)
-                    .font(.callout)
-                    .padding(.horizontal, 12)
-                    .frame(minHeight: Self.row)
-                    .background(Theme.inset, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(Theme.rule))
-                    .onSubmit { if complete { Task { await send() } } }
-                    .accessibilityLabel("Your answer")
+                .buttonStyle(.plain)
+                .accessibilityLabel("Send")
             }
         }
+        .padding(.leading, 12)
+        .padding(.trailing, 5)
+        .frame(minHeight: Self.row)
+        .background(has ? Theme.surface : Theme.inset, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(has ? Theme.text : Theme.rule))
     }
 
     private func option(_ label: String, _ note: String, on: Bool, check: Bool, tap: @escaping () -> Void) -> some View {
@@ -267,7 +281,7 @@ struct QuestionCard: View {
             picked[i] = now
         } else {
             picked[i] = [label]
-            other.remove(i)
+            typed[i] = nil
         }
         if taps { Task { await send() } }
     }
