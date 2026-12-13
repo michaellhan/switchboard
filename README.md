@@ -91,6 +91,16 @@ The dashboard and the apps share one set of features:
 - Search the task list, pin, rename, archive, delete, run again, or edit and run as a new task (the ⋯ menu).
 - Copy any answer, or copy or download the whole conversation as Markdown.
 - An unsent message is kept as a draft.
+- Usage (from Quota) shows the last 7, 30 or 90 days: tasks or agent time a day by agent, totals, each agent and
+  project, and which agent does best at which kind of task. A comparison is written out only when there are enough
+  tasks to say it.
+- "Share a public link…" in a task's ⋯ menu ("Share…" on the dashboard) makes a read-only page of that one
+  conversation and its changes. You see exactly what will be public first; keys, tokens, local addresses and folders
+  on your Mac are hidden. Unshare takes it down. Until `mode` in `config/share.json` is changed from `dry`, the page is
+  only written to a folder on the daemon's Mac and nothing goes on the web (docs/SPEC.md, Share links).
+- Memory: agents start a task knowing what earlier tasks learned about the project and how you like things done.
+  When a task finishes, its agent may leave up to three short notes. Read, edit, pin, turn off, delete or add notes
+  from the project's name in a task's header, or from Memory (the sidebar on the dashboard, Settings in the apps).
 - Dashboard keys: ⌘K or `/` search, `c` new task, `j`/`k` next and previous task, Esc closes.
 
 ## Apps (Mac and iPhone)

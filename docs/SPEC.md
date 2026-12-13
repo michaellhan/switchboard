@@ -85,6 +85,61 @@ Tasks (all need the `x-sb-token` header when `SB_TOKEN` is set, reads included):
 dashboard asks for it once and keeps it in the browser. Optional `SB_NTFY_TOPIC` pushes approval requests
 and finished or failed tasks to ntfy.sh; off unless set.
 
+Usage, share links and memory (`src/features/insight.ts`, the work is in `src/insight/`; all need the token):
+
+- `GET /api/insight/usage?days=30`: `totals`, `daily` (tasks and agent seconds a day by vendor), `vendors`, `projects`,
+  `best` (per kind of task, each vendor's success rate, median time and count, `thin` under 5 tasks) and `takeaways`
+  (sentences, only where two vendors each have 8 or more of a kind and the gap is wide). A task counts on the day it was
+  made. Finished well is merged, deployed, answered or done locally; held, failed, cancelled and failed deploys count
+  against; open PRs and unfinished tasks are left out of the rate. Time and tokens per vendor come from
+  `POST /api/insight/run`, which the worker sends after every run (work, review, handoff); what was used before that
+  existed is reported as `unsplit`, not guessed.
+- `POST /api/tasks/:id/share {}` returns the page as it would be published (`{state: "preview", html, hash, bytes,
+  notes, redactions, dryRun, where, shared, same}`); `POST /api/tasks/:id/share {confirm: true, hash}` publishes exactly
+  that page and returns `{state: "live", slug, url, ...}` (409 without a preview or with a stale hash).
+  `GET /api/tasks/:id/share`, `POST /api/tasks/:id/unshare`, `GET /api/shares`, `POST /api/shares/:slug/unshare`
+  (also for a page whose task was deleted).
+- `GET /api/memory` (the projects that have notes, and the notes for every project), `GET /api/memory?repo=`,
+  `POST /api/memory {repo, text, pinned?}` (`repo: ""` is everywhere; `added: false` when a note already says it),
+  `POST /api/memory/:id {text?, pinned?, disabled?}`, `POST /api/memory/:id/delete`.
+- Worker side: `GET /api/memory/for?task=` (the notes a task starts with), `POST /api/memory/ask {task}` (the question
+  to put to the agent afterwards, or `{skip}`), `POST /api/memory/learn {task, answer}`.
+
+## Share links
+
+A shared page is one self-contained HTML file: no scripts, no outside requests, `noindex`, a content security policy
+that allows only its own styles and inline pictures. It holds the conversation (steps folded), the result and the
+diff; not the project's name, approvals, the token, host names or local addresses. Things shaped like keys, tokens,
+`Authorization:` headers and `.env` assignments are replaced before the preview is made, so the preview is what goes
+out. Its address is `<base_url>/s/<26 random letters and digits>/`.
+
+`config/share.json` picks where it goes (`SB_SHARE_MODE` overrides `mode`):
+
+- `dry` (the default): written under `~/.switchboard/share-dry/` (or `SB_SHARE_DIR`). Nothing is published.
+- `git`: the daemon keeps its own small clone of the site's repo in `~/.switchboard/share-site` (only the `s/` folder
+  checked out), commits the page and pushes; the site's own deploy puts it up. michael-han.com is GitHub Pages from
+  `main`, so this works once the daemon's Mac can push to that repo. Unshare removes the file with another commit, but
+  the repo's history still holds the page: if the repo is public, an unshared page can still be found there.
+- `worker`: the page is sent to the Cloudflare Worker in `deploy/share-worker` (an R2 bucket behind
+  `www.michael-han.com/s/*`), which deletes for real on Unshare. It is not deployed; `wrangler.jsonc` there lists the
+  four steps.
+
+## Project memory
+
+Notes are one or two sentences, per project (the repo path) or for everywhere, with the task they came from, pinned
+and turned-off flags. A project keeps 40 in use: when a new one arrives the one that has gone longest without coming
+up again drops off, pinned ones never. A new note that says what an existing one says (word overlap) refreshes that
+one instead of being added.
+
+- Use: when a task starts, the worker asks for the project's and the everywhere notes (pinned first, about 1,800
+  characters) and puts them in the agent's rules as "What earlier tasks learned here", marked as background that the
+  current request overrides. The task's log says how many were given.
+- Learning: after a task has ended and its result is recorded, the worker asks the same agent, in a copy of the
+  session that can only read, for at most three lessons as JSON, pointing at what the user said along the way. It
+  waits at most 90 seconds, cannot change files, and runs after the worker's slot is free. Skipped for a quick
+  question, a failed, held or cancelled task, Antigravity and the extra models, paid runs, and when the vendor's
+  quota is red.
+
 ## Tasks (phase 2–3)
 
 A worker (`src/worker.ts`, launchd `local.switchboard-worker`) runs on each Mac. Every 10 s it reports which
