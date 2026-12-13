@@ -378,7 +378,7 @@ struct ReplyBox: View {
         .frame(maxWidth: .infinity)
         .draft($draft, key: Drafts.task(task.id))
         .task(id: task.id) { await Catalog.shared.load(store) }
-        .onChange(of: draft) { suggest.update(draft, repo: task.repo.isEmpty ? nil : task.repo, store: store) }
+        .onChange(of: draft) { suggest.update(draft, repo: task.repo.isEmpty || ["folder", "ask", "none"].contains(task.repoMode ?? "") ? nil : task.repo, store: store) }
         // The transcript fades out behind the top of the box instead of ending at a hard edge.
         .background {
             VStack(spacing: 0) {

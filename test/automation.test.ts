@@ -281,7 +281,7 @@ test('automation: a due schedule queues a task, with where it came from, and mov
   assert.equal(r.submitted.length, 0);
   r.wait(1);
   await r.a.tick();
-  assert.deepEqual(r.submitted, [{ repo: 'sites/website', prompt: 'Tidy the repo', class: 'chore', vendor: 'codex', model: undefined, mode: 'auto' }]);
+  assert.deepEqual(r.submitted, [{ repo: 'sites/website', prompt: 'Tidy the repo', class: 'chore', vendor: 'codex', model: undefined, mode: 'auto', automation: true }]);
   assert.deepEqual(r.notes, ['#1 Started by schedule: Nightly cleanup']);
   assert.deepEqual(r.a.origins()[1], { kind: 'schedule', id: s.id, name: 'Nightly cleanup', label: 'Started by schedule: Nightly cleanup' });
   const after = r.a.scheduleView(r.a.schedule(s.id)!);
@@ -294,7 +294,7 @@ test('automation: a due schedule queues a task, with where it came from, and mov
   r.a.saveSchedule(null, { name: 'Unpinned', spec: { type: 'every', n: 5, unit: 'minutes' }, job: { prompt: 'x', repo: '' } });
   r.wait(5);
   await r.a.tick();
-  assert.deepEqual(r.submitted[1], { repo: '', prompt: 'x', class: undefined, vendor: undefined, model: undefined, mode: 'ask' });
+  assert.deepEqual(r.submitted[1], { repo: '', prompt: 'x', class: undefined, vendor: undefined, model: undefined, mode: 'ask', automation: true });
 });
 
 test('automation: a schedule never runs beside its previous run', async () => {

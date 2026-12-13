@@ -74,7 +74,8 @@ export class Questions {
   /** Pending questions whose task is no longer running (its worker restarted, say), and rows of deleted tasks. */
   sweep(now: number): number {
     this.db.prepare('DELETE FROM questions WHERE task_id NOT IN (SELECT id FROM tasks)').run();
-    return Number(this.db.prepare(`UPDATE questions SET state='expired', answered_at=? WHERE state='pending' AND task_id NOT IN (SELECT id FROM tasks WHERE status IN (${ACTIVE.map(() => '?').join(',')}))`)
+    return Number(this.db.prepare(`UPDATE questions SET state='expired', answered_at=? WHERE state='pending' AND task_id NOT IN (SELECT id FROM tasks WHERE status IN (${ACTIVE.map(() => '?').join(',')}))
+      AND NOT (vendor='switchboard' AND task_id IN (SELECT id FROM tasks WHERE status='queued'))`)
       .run(now, ...ACTIVE).changes);
   }
 }
@@ -88,6 +89,11 @@ export function questions(db: DatabaseSync): Questions {
 }
 
 const bad = (msg: string) => Object.assign(new Error(msg), { code: 400 });
+
+/** Called once a question is answered: switchboard's own questions (which project, say) act on the answer here. */
+export const answered: ((ctx: Ctx, q: QuestionRow, answers: Answer[]) => void)[] = [];
+/** Questions switchboard itself asks carry this as their vendor. They wait while their task is still queued. */
+export const OWN = 'switchboard';
 
 /** Change a task's model or effort for its next turn. Only the keys present change; null, '' or "auto" clears one.
  *  A model belongs to the vendor the task runs on (or is pinned to); on a task still on Auto it pins its vendor. */
@@ -191,13 +197,16 @@ export const control: Feature = {
     if (!answers) throw bad(q.questions.length > 1 ? 'answer every question: pick an option or type something' : 'pick an option or type something');
     if (!qs.answer(q.id, answers, t)) { ctx.send(res, 409, { error: q.state === 'answered' ? 'that question was already answered' : 'that question is no longer waiting for an answer' }); return true; }
     ctx.tasks.addEvent(q.task_id, 'qa', qaText(q.questions, answers), t);
+    const done = qs.get(q.id)!;
+    for (const h of answered) { try { h(ctx, done, answers); } catch (e) { console.error('question hook:', e); } }
     ctx.send(res, 200, { ok: true, question: qs.get(q.id) });
     return true;
   },
 
   // Questions of a task that ended, was stopped or lost its worker stop waiting.
   onStatus(ctx, task) {
-    if (!ACTIVE.includes(task.status)) questions(ctx.db).expireTask(task.id, ctx.now());
+    if (ACTIVE.includes(task.status) || (task.status === 'queued' && task.repoMode === 'ask')) return;
+    questions(ctx.db).expireTask(task.id, ctx.now());
   },
 
   tick(ctx) { questions(ctx.db).sweep(ctx.now()); },

@@ -382,7 +382,7 @@ export class Automations {
   async then(taskId: number, raw: any) {
     const task = this.env.task(taskId);
     if (!task) throw err(404, 'no such task');
-    const same = task.repoMode === 'none' ? 'none' : task.repo;
+    const same = task.repoMode === 'none' ? 'none' : task.repoMode === 'folder' ? `folder:${task.repo}` : task.repoMode === 'ask' ? '' : task.repo;
     const job = cleanJob({ ...raw, repo: raw?.repo === undefined || raw?.repo === 'same' ? same : raw.repo }, this.jobOpts('the next step'));
     const all = (this.db.prepare("SELECT * FROM auto_chains WHERE state IN ('running','stopped','done') ORDER BY id DESC LIMIT 200").all() as any[]).map((r) => this.chainRow(r));
     let c = all.find((x) => !this.starting.has(x.id) && x.at === x.steps.length - 1 && x.tasks[x.at] === taskId) ?? null;

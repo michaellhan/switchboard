@@ -458,7 +458,7 @@
           <button type="button" class="ghost sq" id="clip-new" aria-label="Attach images or files" title="Attach images or files (or paste, or drop them here)"><svg class="ic"><use href="#i-clip"/></svg></button>
           <input type="file" id="file-new" multiple hidden>
           <button type="button" class="ghost sq" id="slash-new" aria-label="Saved prompts" title="Saved prompts (or type /)">/</button>
-          <select id="repo" aria-label="Project"><option value="">Auto project</option><option value="none">No repo</option><option value="new">New project…</option><optgroup label="Projects" id="repos"></optgroup></select>
+          <select id="repo" aria-label="Project"><option value="">Auto project</option><option value="none">No repo</option><option value="new">New project…</option><optgroup label="Whole topic folder (reads, changes nothing)" id="folders"></optgroup><optgroup label="Projects" id="repos"></optgroup></select>
           <input id="newname" class="pill" hidden placeholder="topic/name" aria-label="New project folder, as topic/name" autocomplete="off" spellcheck="false">
           <select id="cls" aria-label="Kind of task"><option value="">Auto kind</option></select>
           <select id="pin" aria-label="Who runs it"><option value="">Auto by quota</option><option value="claude">Claude</option><option value="codex">Codex</option><option value="agy">Antigravity</option></select>
@@ -522,7 +522,7 @@
 <div class="lightbox" id="lightbox" hidden onclick="this.hidden = true"><img alt=""></div>
 <div class="toast" id="toast" role="status"></div>
 <script>
-const NAMES = { claude: 'Claude', codex: 'Codex', agy: 'Antigravity' };
+const NAMES = { claude: 'Claude', codex: 'Codex', agy: 'Antigravity', switchboard: 'Switchboard' };
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const name = (v) => esc(NAMES[v] || v);
@@ -745,6 +745,7 @@ function guessWhere() {
   const v = $('repo').value, task = $('task').value.trim();
   $('newname').classList.toggle('bad', v === 'new' && !!$('newname').value.trim() && !whereOk());
   if (v === 'none') return where('No repo: it works in a scratch folder and answers here.');
+  if (v.startsWith('folder:')) return where(`Reads every project in <b>${esc(v.slice(7))}</b> and changes none of them; the answer comes here.`);
   if (v === 'new') return where(whereOk() ? `New private repo <b>${esc($('newname').value.trim().toLowerCase())}</b>, created in ~/projects and on GitHub.` : 'Name it topic/name, like sites/recipe-scaler.');
   if (v) return where('');
   $('repo').options[0].text = 'Auto project';
@@ -763,11 +764,13 @@ function guessWhere() {
 }
 function showGuess(g) {
   const short = g.repo.split('/').pop();
-  $('repo').options[0].text = g.mode === 'none' ? 'Auto: no repo' : g.mode === 'new' ? `Auto: new ${short}` : `Auto: ${short}`;
-  if (g.mode === 'none') return where(`No repo: it answers here${g.why ? ` · ${esc(g.why)}` : ''}`, g.sure ? 'var(--ok)' : 'var(--warn)');
+  $('repo').options[0].text = g.mode === 'none' ? 'Auto: no repo' : g.mode === 'new' ? `Auto: new ${short}` : g.mode === 'folder' ? `Auto: all of ${g.repo}` : `Auto: ${short}`;
+  const ask = g.sure || (g.choices || []).length < 2 ? '' : ' · not sure, so it will ask you which project before it starts (or pick one above)';
+  if (g.mode === 'none') return where(`No repo: it answers here${g.why ? ` · ${esc(g.why)}` : ''}${ask}`, g.sure ? 'var(--ok)' : 'var(--warn)');
+  if (g.mode === 'folder') return where(`Reads all of <b>${esc(g.repo)}</b>, changes nothing${g.why ? ` · ${esc(g.why)}` : ''}${ask}`, g.sure ? 'var(--ok)' : 'var(--warn)');
   where(g.mode === 'new'
     ? `New project <b>${esc(g.repo)}</b>${g.why ? ` · ${esc(g.why)}` : ''}`
-    : `Goes to <b>${esc(g.repo)}</b>${g.why ? ` · ${esc(g.why)}` : ''}${g.sure ? '' : ' · pick another above if that\'s wrong'}`,
+    : `Goes to <b>${esc(g.repo)}</b>${g.why ? ` · ${esc(g.why)}` : ''}${ask || (g.sure ? '' : ' · pick another above if that\'s wrong')}`,
     g.sure ? 'var(--ok)' : 'var(--warn)');
 }
 $('pin').addEventListener('change', () => { fillModels(); preview(); });
@@ -816,7 +819,7 @@ function drawList() {
   const d = lastTasks;
   if (!d) return;
   const row = (t) => `<a class="row${t.id === open ? ' on' : ''}${t.archived ? ' gone' : ''}" href="#task/${t.id}">${needsYou(t.id) ? lamp('var(--warn)', true) : taskLamp(t)}<span><b>${esc(titleOf(t))}</b>
-    <small>${needsYou(t.id) ? 'Needs you' : STATUS[t.status] || esc(t.status)} · ${t.repo ? esc(t.repo) : "no repo"} · ${ago(t.updatedAt, d.now)}${t.archived ? ' · archived' : ''}</small></span>${
+    <small>${needsYou(t.id) ? 'Needs you' : STATUS[t.status] || esc(t.status)} · ${t.repoMode === 'ask' ? 'which project?' : t.repoMode === 'folder' ? `all of ${esc(t.repo)}` : t.repo ? esc(t.repo) : "no repo"} · ${ago(t.updatedAt, d.now)}${t.archived ? ' · archived' : ''}</small></span>${
     t.pinned ? '<svg class="ic pinm" aria-label="Pinned"><use href="#i-pin"/></svg>' : ''}<button type="button" class="ghost dots" aria-label="Task actions" onclick="taskMenu(event, ${t.id})">${ICON('more')}</button></a>`;
   const pinned = d.tasks.filter((t) => t.pinned), others = d.tasks.filter((t) => !t.pinned);
   const live = others.filter((t) => LIVE.includes(t.status)), rest = others.filter((t) => !LIVE.includes(t.status));
@@ -1063,7 +1066,7 @@ function usageBits(u) {
 }
 function drawHead(t, messages) {
   const title = titleOf(t), side = messages.filter((m) => m.kind === 'side'), ds = t.diffStat;
-  const bits = [t.effort && `${esc(t.effort)} effort`, t.repo ? esc(t.repo) : (t.repoMode === 'none' ? 'no repo' : ''), t.host && esc(t.host), t.branch && esc(t.branch), t.mode !== 'ask' && MODE_NAME[t.mode],
+  const bits = [t.effort && `${esc(t.effort)} effort`, t.repoMode === 'ask' ? 'which project? (waiting for you)' : t.repoMode === 'folder' ? `all of ${esc(t.repo)}` : t.repo ? esc(t.repo) : (t.repoMode === 'none' ? 'no repo' : ''), t.host && esc(t.host), t.branch && esc(t.branch), t.mode !== 'ask' && MODE_NAME[t.mode],
     (t.tools || []).length && `uses ${esc(t.tools.map((c) => c.replace(/^Google /, '')).join(', '))}`, ...usageBits(t.usage), `#${t.id}`].filter(Boolean);
   setHTML($('thead'), `<a class="ghost backb" href="#" aria-label="Back to tasks">${ICON('back')}</a><div class="tt"><h1 title="${esc(title)}">${esc(title)}</h1>
     <div class="tsub">${taskLamp(t)}<b>${STATUS[t.status] || esc(t.status)}</b>${t.vendor ? `<span class="sep">·</span><span>${name(t.vendor)} <code>${esc(t.model || '')}</code></span>` : ''}${bits.map((b) => `<span class="sep">·</span><span>${b}</span>`).join('')}</div></div>
@@ -1452,10 +1455,10 @@ function wirePop(w, ta, repoOf) {
 // The project an @ looks in: the one picked, or the one Auto would pick.
 wirePop('new', $('task'), () => {
   const v = $('repo').value;
-  if (v && v !== 'none' && v !== 'new') return v;
-  return !v && lastGuess && guessFor === $('task').value.trim() && lastGuess.mode !== 'new' && lastGuess.mode !== 'none' ? lastGuess.repo : (!v && lastGuess && lastGuess.repo && lastGuess.mode !== 'new' && lastGuess.mode !== 'none' ? lastGuess.repo : '');
+  if (v && v !== 'none' && v !== 'new' && !v.startsWith('folder:')) return v;
+  return !v && lastGuess && lastGuess.repo && lastGuess.mode === 'repo' ? lastGuess.repo : '';
 });
-wirePop('say', $('msg'), () => (lastTask && lastTask.repo && lastTask.repoMode !== 'none' ? lastTask.repo : ''));
+wirePop('say', $('msg'), () => (lastTask && lastTask.repo && !['none', 'folder', 'ask'].includes(lastTask.repoMode) ? lastTask.repo : ''));
 loadPrompts();
 
 // ---- a task's actions: pin, rename, run again, archive, delete, copy or download the conversation ----
@@ -1509,7 +1512,7 @@ async function tact(id, action, body) {
 // The same request back in the composer, to change before running it again.
 function editAsNew(t) {
   $('task').value = t.prompt;
-  const want = t.repoMode === 'none' ? 'none' : t.repoMode === 'guess' ? '' : t.repo;
+  const want = t.repoMode === 'none' ? 'none' : t.repoMode === 'folder' ? `folder:${t.repo}` : t.repoMode === 'guess' || t.repoMode === 'ask' ? '' : t.repo;
   $('repo').value = [...$('repo').options].some((o) => o.value === want) ? want : '';
   $('newname').hidden = true;
   $('mode').value = t.mode;
@@ -1628,6 +1631,8 @@ async function loadTasks() {
   try { lastTasks = await api(`/api/tasks?limit=${listLimit}${listQ ? `&q=${encodeURIComponent(listQ)}` : ''}${showArchived ? '&archived=1' : ''}`); } catch (e) { if (e.needToken) askToken(!!localStorage.sbToken); else setHTML($('tasks'), `<p class="dim pad">${esc(e.message)}</p>`); return; }
   const group = $('repos'), have = new Set([...group.children].map((o) => o.value));
   for (const r of lastTasks.repos) if (!have.has(r)) group.append(new Option(r, r));
+  const folders = $('folders'), haveF = new Set([...folders.children].map((o) => o.value));
+  for (const f of new Set(lastTasks.repos.filter((r) => r.includes('/') && !r.startsWith('archive/')).map((r) => r.split('/')[0]))) if (!haveF.has(`folder:${f}`)) folders.append(new Option(`All of ${f}`, `folder:${f}`));
   fillTools(lastTasks.connectors || []);
   announce(before, lastTasks);
   drawList();

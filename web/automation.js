@@ -159,7 +159,7 @@
     const extra = Object.entries((lastState || {}).extra || {}).filter(([id, e]) => e.models.length || id === job.vendor);
     const opt = (v, label, cur) => `<option value="${esc(v)}"${v === (cur ?? '') ? ' selected' : ''}>${esc(label)}</option>`;
     return `<div class="chips">
-      <select data-f="repo" aria-label="Project">${o.same ? opt('same', 'Same project', job.repo) : ''}${opt('', 'Auto project', job.repo)}${opt('none', 'No repo', job.repo)}<optgroup label="Projects">${repos.map((r) => opt(r, r, job.repo)).join('')}</optgroup></select>
+      <select data-f="repo" aria-label="Project">${o.same ? opt('same', 'Same project', job.repo) : ''}${opt('', 'Auto project', job.repo)}${opt('none', 'No repo', job.repo)}<optgroup label="Whole topic folder">${[...new Set(repos.filter((r) => r.includes('/') && !r.startsWith('archive/')).map((r) => r.split('/')[0]))].map((f) => opt(`folder:${f}`, `All of ${f}`, job.repo)).join('')}</optgroup><optgroup label="Projects">${repos.map((r) => opt(r, r, job.repo)).join('')}</optgroup></select>
       <select data-f="class" aria-label="Kind of task">${opt('', 'Auto kind', job.class)}${classes.map((c) => opt(c, c.replace(/_/g, ' '), job.class)).join('')}</select>
       <select data-f="vendor" aria-label="Who runs it">${opt('', 'Auto by quota', job.vendor)}${['claude', 'codex', 'agy'].map((v) => opt(v, NAMES[v], job.vendor)).join('')}${extra.map(([id, e]) => opt(id, e.name, job.vendor)).join('')}</select>
       <select data-f="model" aria-label="Model" data-keep="${esc(job.model || '')}" hidden></select>

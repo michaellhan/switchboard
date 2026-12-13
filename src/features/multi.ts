@@ -548,6 +548,7 @@ async function startRace(ctx: Ctx, parent: Task, o: any) {
     note(ctx, parent.id, `not raced: ${why}`);
   };
   if (parent.repoMode === 'none') return stay('a race needs a project to change, and this task has no repo, so one agent answers it');
+  if (parent.repoMode === 'folder') return stay('it reads a whole topic folder and changes nothing, so one agent answers it');
   if (parent.repoMode === 'new') return stay('a new project is set up by its first task, so one agent does that');
   if (parent.mode === 'plan') return stay('a plan-only task changes nothing, so there is nothing to race');
   if (parent.tools.length) return stay(`it uses ${parent.tools.join(', ')}, which only Claude has, so Claude runs it alone`);
@@ -708,6 +709,7 @@ async function startSplit(ctx: Ctx, parent: Task) {
     note(ctx, parent.id, `not split: ${why}`);
   };
   if (parent.repoMode === 'none') return stay('splitting needs a project to change, and this task has no repo');
+  if (parent.repoMode === 'folder') return stay('it reads a whole topic folder and changes nothing, so there is nothing to split');
   if (parent.repoMode === 'new') return stay('a new project is set up by its first task, so one agent does that');
   if (parent.mode === 'plan') return stay('a plan-only task changes nothing, so there is nothing to split');
   if (parent.tools.length) return stay(`it uses ${parent.tools.join(', ')}, which only one Claude session can hold`);
@@ -964,7 +966,7 @@ export const multi: Feature = {
     } else if (b.split) {
       ctx.tasks.update(task.id, { status: 'running', group: 'split' }, task.updatedAt);
       go(async () => { ctx.tasks.update(task.id, { status: 'queued' }, task.updatedAt); await startSplit(ctx, ctx.tasks.get(task.id)!); const g = getGroup(ctx, task.id); if (g && g.phase !== 'single') { saveGroup(ctx, g); sync(ctx, g); } });
-    } else if (b.hold === true && task.repoMode !== 'none') {
+    } else if (b.hold === true && task.repoMode !== 'none' && task.repoMode !== 'folder') {
       setHold(ctx, task.id, 'hold');
       note(ctx, task.id, 'it will stop before merging and wait for the go-ahead');
     }

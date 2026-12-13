@@ -49,7 +49,7 @@
   let suggestion = null, suggestFor = '', suggestTimer;
   function drawHint() {
     // Both need a project to change: not offered for "No repo" or a plan-only task.
-    const can = $('repo').value !== 'none' && $('mode').value !== 'plan';
+    const can = $('repo').value !== 'none' && !$('repo').value.startsWith('folder:') && $('mode').value !== 'plan';
     race.hidden = split.hidden = !can;
     if (!can) { set(race, false); set(split, false); }
     go.hidden = !on(race);

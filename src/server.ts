@@ -17,7 +17,8 @@ import { repoRule, matchFiles } from './repos.ts';
 import { modelWarnings } from './models.ts';
 import { Costs } from './costs.ts';
 import { extras, isExtra, planExtra, uncensored, uncensoredFor, readKey, type UncSettings } from './extra.ts';
-import { Guesser } from './guess.ts';
+import { Guesser, resolveTarget, target as guessTarget } from './guess.ts';
+import { wherePicks } from './features/where.ts';
 import { asMode, asKind, pickTools, splitAtts, MODES, type Att } from './session.ts';
 import { shapeEvent, exportLine } from './follow.ts';
 import { Brain } from './brain/db.ts';
@@ -227,7 +228,8 @@ function heartbeat(b: any) {
   if (!b.room) return extra;
   const repos = new Set<string>(b.repos ?? []);
   for (const q of tasks.queued()) {
-    if (q.repoMode !== 'none' && q.repoMode !== 'new' && !repos.has(q.repo)) continue;
+    if (q.repoMode === 'ask') continue; // waiting for the user to say which project
+    if (q.repoMode === 'folder' ? ![...repos].some((r) => r.startsWith(q.repo + '/')) : q.repoMode !== 'none' && q.repoMode !== 'new' && !repos.has(q.repo)) continue;
     if (q.tools.length && !q.tools.every((c) => (b.connectors ?? []).includes(c))) continue;
     if (q.taskClass === 'ios' && !b.xcode) continue;
     if (q.host && q.host !== host && workerFresh(q.host)) continue; // a retry prefers the host that has its worktree
@@ -272,6 +274,7 @@ const guesser = new Guesser(undefined, async (q) => {
   brainRO ??= new Brain(process.env.BRAIN_DB ?? join(homedir(), '.switchboard', 'brain.db'), true);
   return related(brainRO, q, { limit: 25 });
 }, undefined, askPicker);
+guesser.examples = () => wherePicks(store.db);
 
 async function askPicker(system: string, user: string): Promise<string> {
   const cfg = loadCfg();
@@ -392,18 +395,26 @@ async function submitTask(b: any, t: number): Promise<Task> {
   let repo = String(b.repo ?? '').trim();
   const prompt = String(b.prompt ?? '').trim();
   if (!prompt) throw bad('empty prompt');
-  // '' or auto = switchboard picks; none = no repo; new:topic/name = create it.
+  // '' or auto = switchboard picks (and asks when it isn't sure); none = no repo; folder:topic = every project
+  // in a topic folder, read-only; new:topic/name = create it.
   let repoMode: RepoMode = 'pick', repoWhy = '';
   const known = knownRepos();
   if (repo === '' || repo === 'auto') {
     const g = await guesser.guess(prompt, known);
-    repo = g.repo; repoMode = g.mode === 'new' ? 'new' : g.mode === 'none' ? 'none' : 'guess'; repoWhy = g.why;
-  } else if (repo === 'none') {
-    repo = ''; repoMode = 'none';
-  } else if (repo.startsWith('new:')) {
-    repo = repo.slice(4).toLowerCase(); repoMode = known.includes(repo) ? 'pick' : 'new';
+    repo = g.repo; repoMode = g.mode === 'new' ? 'new' : g.mode === 'none' ? 'none' : g.mode === 'folder' ? 'folder' : 'guess'; repoWhy = g.why;
+    // Not sure: ask before it runs. A race, a split or a step of one goes with the guess (they start at once).
+    if (!g.sure && g.choices.length > 1 && b.ask !== false && !b.race && !b.split && !b._multi && !b.parent) {
+      repoMode = 'ask';
+      b._where = { choices: g.choices, repos: known, why: g.why };
+    }
+  } else if (repo === 'none' || repo.startsWith('new:') || repo.startsWith('folder:')) {
+    const r = resolveTarget(repo, known);
+    if (!r) throw bad(`there is no topic folder ${repo.slice(7)} with projects in it`);
+    repo = r.repo; repoMode = r.repoMode;
   }
-  if (repoMode !== 'none' && (!/^[\w.-]+(\/[\w.-]+)?$/.test(repo) || repo.includes('..'))) throw bad('repo must be a folder under ~/projects, like sites/website');
+  // A project picked by hand for a new request: kept so the picker files requests like it the same way.
+  if (b.repo && b.repo !== 'auto' && !b._multi && !b.parent && !b.fork && !b.automation) b._wherePick = repoMode === 'new' ? `new:${repo}` : guessTarget({ mode: repoMode === 'none' ? 'none' : repoMode === 'folder' ? 'folder' : 'repo', repo });
+  if (repoMode !== 'none' && repoMode !== 'ask' && (!/^[\w.-]+(\/[\w.-]+)?$/.test(repo) || repo.includes('..'))) throw bad('repo must be a folder under ~/projects, like sites/website');
   if (repoMode === 'new' && !/^[a-z]+\/[a-z0-9][a-z0-9-]{0,39}$/.test(repo)) throw bad('a new project needs a topic folder and a short name, like sites/recipe-scaler');
   if (repoRule(loadRepos(), repo).deny) throw bad(`${repo} is closed to switchboard tasks (config/repos.json)`);
   const cfg = loadCfg();
@@ -432,9 +443,9 @@ async function submitTask(b: any, t: number): Promise<Task> {
   if (tools.length && pin && pin !== 'claude') throw bad(`${tools.join(', ')} only work${tools.length > 1 ? '' : 's'} with Claude: set "Who runs it" to Auto or Claude`);
   const attachments = tasks.freeUploads(b.attachments);
   const task = tasks.create({ repo, repoMode, prompt: prompt.slice(0, 20000), taskClass: cls, vendorPin: pin, modelPin, effort, mode, tools, attachments, parent: Number.isInteger(b.parent) ? b.parent : null }, t);
-  const where = repoMode === 'none' ? 'no repo' : repoMode === 'new' ? `new project ${repo}` : repo;
+  const where = repoMode === 'none' ? 'no repo' : repoMode === 'new' ? `new project ${repo}` : repoMode === 'folder' ? `all of ${repo} (read-only)` : repoMode === 'ask' ? `project to be picked (best guess ${repo || 'no repo'})` : repo;
   if (uncNote) tasks.addEvent(task.id, 'info', uncNote, t);
-  if (repoWhy) tasks.addEvent(task.id, 'info', `${repoMode === 'new' ? 'no existing project fits' : repoMode === 'none' ? 'no repo needed' : `picked ${repo}`}: ${repoWhy}`, t);
+  if (repoWhy) tasks.addEvent(task.id, 'info', `${repoMode === 'new' ? 'no existing project fits' : repoMode === 'none' ? 'no repo needed' : repoMode === 'folder' ? `all of ${repo}` : repoMode === 'ask' ? `best guess ${repo || 'no repo'}` : `picked ${repo}`}: ${repoWhy}`, t);
   tasks.addEvent(task.id, 'info', `submitted: ${where}, class ${cls}${pin ? `, pinned to ${pin}${modelPin ? ` · ${modelPin}` : ''}` : ''}${effort ? `, ${effort} effort` : ''}${mode !== 'ask' ? `, ${mode} mode` : ''}${tools.length ? `, with ${tools.join(', ')}` : ''}${attachments.length ? `, ${attachments.length} file${attachments.length > 1 ? 's' : ''} attached` : ''}`, t);
   each((f) => f.onStatus?.(ctx, task, ''));
   each((f) => f.onSubmit?.(ctx, task, b));
@@ -540,7 +551,8 @@ async function handleTasks(req: IncomingMessage, res: ServerResponse, p: string,
     if (action === 'fork') {
       const b = await json();
       const prompt = String(b.prompt ?? task.prompt).trim().slice(0, 20000) || task.prompt;
-      const copy = tasks.create({ repo: task.repo, repoMode: task.repoMode, prompt, taskClass: task.taskClass, vendorPin: task.vendorPin, modelPin: task.modelPin, effort: task.effort,
+      // A copy of a task still waiting on 'which project' goes with its best guess.
+      const copy = tasks.create({ repo: task.repo, repoMode: task.repoMode === 'ask' ? (task.repo ? 'guess' : 'none') : task.repoMode, prompt, taskClass: task.taskClass, vendorPin: task.vendorPin, modelPin: task.modelPin, effort: task.effort,
         mode: task.mode, tools: task.tools, attachments: copyUploads(task.attachments, t) }, t);
       tasks.addEvent(copy.id, 'info', `submitted: a new run of #${id}`, t);
       each((f) => f.onSubmit?.(ctx, copy, { fork: id }));

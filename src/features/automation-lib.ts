@@ -186,7 +186,8 @@ export function cleanJob(raw: any, o: { classes: string[]; denied: (repo: string
   if (!prompt) throw bad(`${o.what ?? 'it'} needs a request: say what should get done`);
   let repo = String(raw?.repo ?? '').trim();
   if (repo === 'auto') repo = '';
-  if (repo && repo !== 'none') {
+  if (/^folder:[\w.-]+$/.test(repo)) { /* a whole topic folder, read-only */ }
+  else if (repo && repo !== 'none') {
     if (!/^[\w.-]+(\/[\w.-]+)?$/.test(repo) || repo.includes('..')) throw bad('the project must be a folder under ~/projects, like sites/website');
     if (o.denied(repo)) throw bad(`${repo} is closed to switchboard tasks (config/repos.json)`);
   }
@@ -198,7 +199,7 @@ export function cleanJob(raw: any, o: { classes: string[]; denied: (repo: string
 
 /** What POST /api/tasks takes for a job, with its prompt as given. */
 export function taskBody(job: Job, prompt: string): Record<string, unknown> {
-  return { repo: job.repo, prompt, class: job.class || undefined, vendor: job.vendor || undefined, model: job.model || undefined, mode: job.mode };
+  return { repo: job.repo, prompt, class: job.class || undefined, vendor: job.vendor || undefined, model: job.model || undefined, mode: job.mode, automation: true };
 }
 
 // --- blanks ------------------------------------------------------------------

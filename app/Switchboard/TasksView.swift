@@ -228,7 +228,7 @@ struct Sidebar: View {
                 Lamp(color: needs ? Theme.warn : Tint.task(t), live: needs || (t.isLive && t.status != "queued")).padding(.top, 5)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(t.title).font(.callout).foregroundStyle(Theme.text).lineLimit(1)
-                    Text("\(Multi.tag(t))\(needs ? "Needs you" : Names.status[t.status] ?? t.status) · \(t.repo.isEmpty ? "no repo" : t.repo) · \(When.ago(t.updatedAt, now: now))")
+                    Text("\(Multi.tag(t))\(needs ? "Needs you" : Names.status[t.status] ?? t.status) · \(t.place) · \(When.ago(t.updatedAt, now: now))")
                         .font(.caption)
                         .foregroundStyle(Theme.muted)
                         .lineLimit(1)
@@ -703,7 +703,7 @@ struct TaskDetailView: View {
         }
         // What it has used so far: "12m · 48k tokens · $0.12".
         var bits = (t.effort.map { ["\($0) effort"] } ?? []) + (t.usage?.bits ?? [])
-        bits.append(t.repo.isEmpty ? "no repo" : t.repo)
+        bits.append(t.place)
         if let h = t.host { bits.append(h) }
         if let b = t.branch { bits.append(b) }
         if t.mode != "ask" { bits.append(Modes.name[t.mode] ?? t.mode) }

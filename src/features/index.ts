@@ -11,6 +11,7 @@ import { automation } from './automation.ts';
 import { control } from './control.ts';
 import { insight } from './insight.ts';
 import { multi } from './multi.ts';
+import { where } from './where.ts';
 
 /** What the daemon hands a feature. */
 export interface Ctx {
@@ -68,6 +69,7 @@ export const FEATURES: Feature[] = [
   control,
   insight,
   multi,
+  where,
 ];
 
 /** Run a hook on every feature; one feature's failure never stops the daemon or the others. */

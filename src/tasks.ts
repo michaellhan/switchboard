@@ -82,7 +82,9 @@ export interface Message {
 }
 
 /** pick: the user chose the repo; guess: switchboard chose it; new: create it first; none: no repo, a scratch folder. */
-export type RepoMode = 'pick' | 'guess' | 'new' | 'none';
+/** pick: chosen by the user; guess: chosen by switchboard; new: a project to create; none: no repo; folder: a whole
+ *  topic folder (repo is e.g. markets), read and not changed; ask: waiting for the user to say which. */
+export type RepoMode = 'pick' | 'guess' | 'new' | 'none' | 'folder' | 'ask';
 
 const row = (r: any): Task => ({
   id: r.id, createdAt: r.created_at, updatedAt: r.updated_at, repo: r.repo, repoMode: r.repo_mode ?? 'pick', prompt: r.prompt,
@@ -107,7 +109,7 @@ const COLS: Record<string, string> = {
   sessionId: 'session_id', attempts: 'attempts', result: 'result', review: 'review', url: 'url',
   heartbeat: 'heartbeat', taskClass: 'task_class', mode: 'mode', sideSession: 'side_session',
   title: 'title', pinned: 'pinned', archived: 'archived', vendorPin: 'vendor_pin', modelPin: 'model_pin', effort: 'effort',
-  parent: 'parent', group: 'grp',
+  parent: 'parent', group: 'grp', repo: 'repo', repoMode: 'repo_mode',
 };
 
 export class Tasks {

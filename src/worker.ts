@@ -481,6 +481,13 @@ const SCRATCH_RULES = [
   'Answer or do what is asked, then finish with the answer itself (or a short summary and the file names), written for the user.',
 ].join('\n');
 
+/** A task about a whole topic folder: it reads every project there and changes none. */
+const folderRules = (dir: string, inside: string[]) => [
+  `This task is about the user's projects in ${dir}: ${inside.join(', ')}. Read them (code, notes, data, logs, git history) as much as the task needs.`,
+  `Change nothing in ${dir}: no edits, commits or pushes there. This folder is scratch space on the user's Mac; put anything you make here.`,
+  'Finish with the answer itself, written for the user.',
+].join('\n');
+
 type Plan = { vendor: string; model: string; billing: string; reviewer?: any; budgetUsd: number; followup?: string[]; followupFiles?: Att[]; sameSession?: boolean;
   /** hold: stop once the work is committed and tested, before review and merge (a race's contender, a split's part).
    *  finish: the work is already on the task's branch; go straight to review, merge and deploy.
@@ -501,7 +508,7 @@ function logFollowups(r: Run, plan: Plan) {
 
 /** The agent's turns for one run: the first prompt, then whatever the user sends while it works. A message
  *  sent "now" steers or interrupts the turn; queued ones run as the next turn in the same session. */
-async function converse(r: Run, o: { vendor: string; model: string; billing: string; cwd: string; prompt: string; files?: SentFile[]; rules: string; session: string | null; budgetUsd: number; timeoutMs: number }): Promise<RunResult> {
+async function converse(r: Run, o: { vendor: string; model: string; billing: string; cwd: string; prompt: string; files?: SentFile[]; rules: string; session: string | null; budgetUsd: number; timeoutMs: number; addDirs?: string[] }): Promise<RunResult> {
   const first = [o.prompt, fileNote(o.files ?? [])].filter(Boolean).join('\n\n');
   let prompt = first, files = o.files ?? [], session = o.session, asks = 0;
   r.accepting = true;
@@ -519,7 +526,7 @@ async function converse(r: Run, o: { vendor: string; model: string; billing: str
       if (model !== r.t.model && o.vendor === r.t.vendor) await r.set({ model });
       const res = await meter(r, o.vendor, {
         cwd: o.cwd, prompt: `${prompt}\n\n${rules}`, files, model, billing: o.billing as any, sessionId: session, timeoutMs: o.timeoutMs,
-        budgetUsd: o.budgetUsd, signal: ac.signal, ...r.opts(o.vendor),
+        budgetUsd: o.budgetUsd, signal: ac.signal, ...r.opts(o.vendor), ...(o.addDirs?.length ? { addDirs: o.addDirs } : {}),
         ask: (qs) => r.ask(o.vendor, qs, ac.signal),
         onEvent: (k, x) => { const y = k === 'text' ? stripQuestionBlock(x) : x; if (y) r.ev(k, y); },
         approve: (s, d) => r.approve(o.vendor, s, d),
@@ -582,7 +589,7 @@ async function learn(t: Task) {
   if (!q?.prompt || !q.session || !DRIVERS[q.vendor] || !caps.vendors.includes(q.vendor)) return;
   const wt = join(WT, String(t.id)), scratch = join(HOME, '.switchboard', 'scratch', `task-${t.id}`);
   // Claude finds a session by the folder it ran in; Codex only needs somewhere to stand.
-  const cwd = q.vendor === 'claude' ? (t.repoMode === 'none' ? scratch : wt) : [wt, t.repo ? join(PROJECTS, t.repo) : '', scratch].find((d) => d && existsSync(d)) ?? HOME;
+  const cwd = q.vendor === 'claude' ? (t.repoMode === 'none' || t.repoMode === 'folder' ? scratch : wt) : [wt, t.repo ? join(PROJECTS, t.repo) : '', scratch].find((d) => d && existsSync(d)) ?? HOME;
   let made = false;
   if (!existsSync(cwd)) { mkdirSync(cwd, { recursive: true }); made = true; }
   const ms = Math.min(120000, Number(q.timeoutMs) || 90000);
@@ -609,10 +616,16 @@ async function runScratch(r: Run, t: Task, plan: Plan) {
   const dir = join(HOME, '.switchboard', 'scratch', `task-${t.id}`);
   mkdirSync(dir, { recursive: true });
   const open = opening(t, plan);
-  r.ev('info', `no repo: working in ${dir} on ${HOST} with ${plan.vendor}/${plan.model}${r.mode !== 'ask' ? ` (${r.mode} mode)` : ''}`);
+  // A whole topic folder: read from where the projects are, write only here.
+  const folder = t.repoMode === 'folder' ? join(PROJECTS, t.repo) : '';
+  const inside = folder ? caps.repos.filter((x) => x.startsWith(t.repo + '/')).map((x) => x.split('/').pop()!) : [];
+  r.ev('info', folder
+    ? `all of ${t.repo} (${inside.join(', ')}), read-only: working in ${dir} on ${HOST} with ${plan.vendor}/${plan.model}`
+    : `no repo: working in ${dir} on ${HOST} with ${plan.vendor}/${plan.model}${r.mode !== 'ask' ? ` (${r.mode} mode)` : ''}`);
   logFollowups(r, plan);
   const res = await converse(r, {
-    vendor: plan.vendor, model: plan.model, billing: plan.billing, cwd: dir, prompt: open.prompt, files: await firstFiles(r, t, plan, open.session), rules: SCRATCH_RULES, session: open.session,
+    vendor: plan.vendor, model: plan.model, billing: plan.billing, cwd: dir, prompt: open.prompt, files: await firstFiles(r, t, plan, open.session),
+    rules: folder ? folderRules(folder, inside) : SCRATCH_RULES, session: open.session, addDirs: folder ? [folder] : undefined,
     budgetUsd: plan.budgetUsd, timeoutMs: (reposCfg().task?.timeout_min ?? 90) * 60000,
   });
   await r.set({ sessionId: res.sessionId, attempts: (t.attempts ?? 0) + 1 });
@@ -647,7 +660,7 @@ async function runTask(t: Task, plan: Plan) {
   const r = new Run(t);
   await recall(r);
   const open = opening(t, plan);
-  if (t.repoMode === 'none') {
+  if (t.repoMode === 'none' || t.repoMode === 'folder') {
     try { await runScratch(r, t, plan); } catch (e: any) { await r.done({ status: 'failed', result: `worker error: ${e.message}` }); }
     return;
   }
@@ -997,7 +1010,7 @@ async function sideChat(q: { id: number; text: string; task: Task; earlier?: num
     const wt = join(WT, String(t.id)), repo = t.repo ? join(PROJECTS, t.repo) : '', scratch = join(HOME, '.switchboard', 'scratch', `task-${t.id}`);
     const files = [wt, repo, scratch].find((d) => d && existsSync(d)) ?? HOME;
     // Claude finds a session by the folder it ran in, so a copy of it has to start from that same path.
-    const home = t.repoMode === 'none' ? scratch : wt;
+    const home = t.repoMode === 'none' || t.repoMode === 'folder' ? scratch : wt;
     const sameVendor = vendor === t.vendor;
     const from = sameVendor ? t.sideSession ?? t.sessionId : null;
     let made = false;

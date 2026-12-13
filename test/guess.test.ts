@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Guesser, newProject, repoForProject } from '../src/guess.ts';
+import { Guesser, newProject, repoForProject, parseChoice, resolveTarget, choiceLabel, namedIn } from '../src/guess.ts';
 
 const root = mkdtempSync(join(tmpdir(), 'sb-guess-'));
 const repos = ['ai/edit-engine', 'ai/switchboard', 'poker/gtosolver', 'sites/website', 'harvard/qviewer', 'harvard/qviewer-app'];
@@ -57,4 +57,53 @@ test('newProject names and repoForProject labels', () => {
   assert.equal(repoForProject('~/Desktop/projects/switchboard', repos), 'ai/switchboard');
   assert.equal(repoForProject('ai/edit-engine/', repos), 'ai/edit-engine');
   assert.equal(repoForProject('unknown', repos), null);
+});
+
+const markets = ['markets/kalshi', 'markets/polymarket', 'markets/trading', 'poker/gtosolver', 'harvard/qviewer', 'harvard/qviewer-app'];
+const offline = () => new Guesser(noEmbed, null, root, async () => { throw new Error('offline'); });
+
+test('several projects of one topic folder: the whole folder, sure when it only reads', async () => {
+  const a = await offline().guess('look over my kalshi/polymarket trading what do you think about it any alpha also think hard', markets);
+  assert.deepEqual([a.mode, a.repo, a.sure], ['folder', 'markets', true]);
+  assert.equal(a.choices[0], 'folder:markets');
+  const b = await offline().guess('fix the kalshi bot and update the polymarket fees', markets);
+  assert.deepEqual([b.mode, b.repo, b.sure], ['folder', 'markets', false]);
+  assert.ok(b.choices.includes('markets/kalshi') && b.choices.includes('markets/polymarket'));
+});
+
+test('projects in different folders, or a name inside a longer one', async () => {
+  const a = await offline().guess('compare the qviewer and gtosolver code', markets);
+  assert.equal(a.sure, false); assert.ok(a.choices.includes('poker/gtosolver') && a.choices.includes('none'));
+  assert.deepEqual(namedIn('fix the crash in qviewer-app', markets), ['harvard/qviewer-app']);
+});
+
+test('a topic folder named as a whole', async () => {
+  for (const p of ['review all my markets projects', 'in markets/ which bot makes money?']) {
+    const g = await offline().guess(p, markets);
+    assert.deepEqual([g.mode, g.repo, g.sure], ['folder', 'markets', true], p);
+  }
+  assert.equal((await offline().guess('rewrite all my markets code in rust', markets)).sure, false);
+});
+
+test('the model can pick a folder, is not sure under 0.75, and sees where the user filed earlier requests', async () => {
+  let seen = '';
+  const g = new Guesser(noEmbed, null, root, async (_s, u) => { seen = u; return '{"kind":"folder","new_topic":"markets","confidence":0.9,"why":"all the trading bots"}'; });
+  g.examples = () => [{ prompt: 'how are my bots doing', target: 'folder:markets' }];
+  const a = await g.guess('how much did I make this week', markets);
+  assert.deepEqual([a.mode, a.repo, a.sure], ['folder', 'markets', true]);
+  assert.match(seen, /"how are my bots doing" → folder:markets/);
+  const b = await new Guesser(noEmbed, null, root, async () => '{"kind":"repo","repo":"markets/kalshi","confidence":0.6}').guess('tune the edge threshold', markets);
+  assert.deepEqual([b.mode, b.sure], ['repo', false]); assert.equal(b.choices[0], 'markets/kalshi'); assert.ok(b.choices.includes('none'));
+});
+
+test('choices: typed answers, labels and submit values', () => {
+  assert.equal(parseChoice('All of markets', markets), 'folder:markets');
+  assert.equal(parseChoice('markets', markets), 'folder:markets');
+  assert.equal(parseChoice('kalshi', markets), 'markets/kalshi');
+  assert.equal(parseChoice('no repo', markets), 'none');
+  assert.equal(parseChoice('the moon', markets), null);
+  assert.deepEqual(resolveTarget('folder:markets', markets), { repo: 'markets', repoMode: 'folder' });
+  assert.equal(resolveTarget('folder:nope', markets), null);
+  assert.deepEqual(resolveTarget('new:sites/x', markets), { repo: 'sites/x', repoMode: 'new' });
+  assert.match(choiceLabel('folder:markets', markets).description, /kalshi, polymarket, trading/);
 });

@@ -31,9 +31,13 @@ struct RepoGuess: Codable {
     let repo: String
     let sure: Bool
     let why: String
+    /// What switchboard would ask about when not sure (empty from an older daemon).
+    var choices: [String]? = nil
     var prompt: String? = nil
     var short: String { repo.split(separator: "/").last.map(String.init) ?? repo }
-    enum CodingKeys: String, CodingKey { case mode, repo, sure, why }
+    /// Not sure, so it asks which project before the task starts.
+    var willAsk: Bool { !sure && (choices?.count ?? 0) > 1 }
+    enum CodingKeys: String, CodingKey { case mode, repo, sure, why, choices }
 }
 
 struct Decision: Codable {
@@ -242,8 +246,19 @@ struct TaskItem: Decodable, Identifiable, Hashable {
     /// A step of a race or a split: the task it belongs to. `group` is race or split on a task that stands for several.
     let parent: Int?
     let group: String?
+    /// folder: repo is a whole topic folder, read and not changed; ask: waiting for the user to say which project.
+    let repoMode: String?
+    /// Where it works, in words.
+    var place: String {
+        switch repoMode {
+        case "ask": return "which project?"
+        case "folder": return "all of \(repo)"
+        default: return repo.isEmpty ? "no repo" : repo
+        }
+    }
 
     enum CodingKeys: String, CodingKey {
+        case repoMode
         case id, createdAt, updatedAt, repo, prompt, taskClass, vendorPin, modelPin, status, host, vendor, model, branch, result, url
         case sentMode = "mode", sentTools = "tools", sideSession
         case named = "title", pinned, archived, attachments, usage, diffStat, effort, parent, group
@@ -255,6 +270,7 @@ struct TaskItem: Decodable, Identifiable, Hashable {
         createdAt = try c.decode(Double.self, forKey: .createdAt)
         updatedAt = try c.decode(Double.self, forKey: .updatedAt)
         repo = try c.decode(String.self, forKey: .repo)
+        repoMode = try c.decodeIfPresent(String.self, forKey: .repoMode)
         prompt = try c.decode(String.self, forKey: .prompt)
         taskClass = try c.decode(String.self, forKey: .taskClass)
         vendorPin = try c.decodeIfPresent(String.self, forKey: .vendorPin)
@@ -505,7 +521,7 @@ enum Connectors {
 }
 
 enum Names {
-    static let vendors = ["claude": "Claude", "codex": "Codex", "agy": "Antigravity"]
+    static let vendors = ["claude": "Claude", "codex": "Codex", "agy": "Antigravity", "switchboard": "Switchboard"]
 
     static func vendor(_ id: String, _ state: StateResp?) -> String {
         vendors[id] ?? state?.extra?[id]?.name ?? id

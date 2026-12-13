@@ -40,10 +40,14 @@ struct ComposeView: View {
     /// The Options button: every choice on show, or only the ones changed from their defaults.
     @AppStorage("composeMore") private var more = false
     /// Both need a project to change: not for no repo or a plan-only task.
-    private var multiOk: Bool { repo != "none" && mode != "plan" }
+    private var multiOk: Bool { repo != "none" && !repo.hasPrefix("folder:") && mode != "plan" }
     private var multiPick: String { multiOk ? multi : "" }
     /// The project whose files "@" offers: only one picked by hand.
-    private var mentionRepo: String? { ["", "none", "new"].contains(repo) ? nil : repo }
+    private var mentionRepo: String? { ["", "none", "new"].contains(repo) || repo.hasPrefix("folder:") ? nil : repo }
+    /// The topic folders the projects sit in: a task can read a whole one.
+    private var folders: [String] {
+        Array(Set((store.tasks?.repos ?? []).filter { $0.contains("/") && !$0.hasPrefix("archive/") }.compactMap { $0.split(separator: "/").first.map(String.init) })).sorted()
+    }
 
     private var uncModels: [ModelOpt] { store.state?.uncensored?.options ?? [] }
     private var uncOn: Bool { unc && !uncModels.isEmpty }
@@ -93,13 +97,13 @@ struct ComposeView: View {
     private var repoLabel: String {
         switch repo {
         case "": guard let g = guess else { return "Auto project" }
-            return g.mode == "none" ? "Auto: no repo" : g.mode == "new" ? "Auto: new \(g.short)" : "Auto: \(g.short)"
+            return g.mode == "none" ? "Auto: no repo" : g.mode == "new" ? "Auto: new \(g.short)" : g.mode == "folder" ? "Auto: all of \(g.repo)" : "Auto: \(g.short)"
         case "none": return "No repo"
         case "new": return "New project"
-        default: return repo
+        default: return repo.hasPrefix("folder:") ? "All of \(repo.dropFirst(7))" : repo
         }
     }
-    private var repoIcon: String { repo == "none" || (repo.isEmpty && guess?.mode == "none") ? "bubble.left" : repo == "new" || (repo.isEmpty && guess?.mode == "new") ? "folder.badge.plus" : "folder" }
+    private var repoIcon: String { repo.hasPrefix("folder:") || (repo.isEmpty && guess?.mode == "folder") ? "folder.fill" : repo == "none" || (repo.isEmpty && guess?.mode == "none") ? "bubble.left" : repo == "new" || (repo.isEmpty && guess?.mode == "new") ? "folder.badge.plus" : "folder" }
 
     var body: some View {
         ScrollView {
@@ -195,6 +199,8 @@ struct ComposeView: View {
                             Text("Auto project").tag("")
                             Text("No repo").tag("none")
                             Text("New project…").tag("new")
+                            Divider()
+                            ForEach(folders, id: \.self) { Text("All of \($0)").tag("folder:\($0)") }
                             Divider()
                             ForEach(store.tasks?.repos ?? [], id: \.self) { Text($0).tag($0) }
                         }
@@ -309,6 +315,7 @@ struct ComposeView: View {
         let (text, tint, live): (String?, Color, Bool) = {
             switch repo {
             case "none": return ("No repo: it works in a scratch folder and answers here.", Theme.faint, false)
+            case let f where f.hasPrefix("folder:"): return ("Reads every project in \(f.dropFirst(7)) and changes none of them; the answer comes here.", Theme.faint, false)
             case "new": return (newOk ? "New private repo \(newClean), created in ~/projects and on GitHub." : "Name it topic/name, like sites/recipe-scaler.", Theme.faint, false)
             case "": break
             default: return (nil, Theme.faint, false)
@@ -316,9 +323,11 @@ struct ComposeView: View {
             if trimmed.isEmpty { return (nil, Theme.faint, false) }
             if let g = guess, g.prompt == trimmed {
                 let why = g.why.isEmpty ? "" : " · \(g.why)"
-                let line = g.mode == "none" ? "No repo: it answers here\(why)"
-                    : g.mode == "new" ? "New project \(g.repo)\(why)"
-                    : "Goes to \(g.repo)\(why)\(g.sure ? "" : " · pick another if that's wrong")"
+                let ask = g.willAsk ? " · not sure, so it will ask you which project before it starts (or pick one)" : ""
+                let line = g.mode == "none" ? "No repo: it answers here\(why)\(ask)"
+                    : g.mode == "new" ? "New project \(g.repo)\(why)\(ask)"
+                    : g.mode == "folder" ? "Reads all of \(g.repo), changes nothing\(why)\(ask)"
+                    : "Goes to \(g.repo)\(why)\(ask.isEmpty && !g.sure ? " · pick another if that's wrong" : ask)"
                 return (line, g.sure ? Theme.ok : Theme.warn, false)
             }
             return (guessing ? "Picking a project…" : nil, Theme.faint, true)

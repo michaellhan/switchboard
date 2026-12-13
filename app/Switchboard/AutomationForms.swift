@@ -226,7 +226,7 @@ struct JobEditor: View {
         case "": "Auto project"
         case "none": "No repo"
         case "same": "Same project"
-        default: job.repo
+        default: job.repo.hasPrefix("folder:") ? "All of \(job.repo.dropFirst(7))" : job.repo
         }
     }
 
@@ -243,7 +243,9 @@ struct JobEditor: View {
                     Text("Auto project").tag("")
                     Text("No repo").tag("none")
                     Divider()
-                    ForEach(repos, id: \.self) { Text($0).tag($0) }
+                    ForEach(Array(Set(repos.filter { $0.contains("/") && !$0.hasPrefix("archive/") && !$0.hasPrefix("folder:") }.compactMap { $0.split(separator: "/").first.map(String.init) })).sorted(), id: \.self) { Text("All of \($0)").tag("folder:\($0)") }
+                    Divider()
+                    ForEach(repos.filter { !$0.hasPrefix("folder:") }, id: \.self) { Text($0).tag($0) }
                 }
                 ChipMenu(icon: "square.grid.2x2", text: job.cls.isEmpty ? "Auto kind" : job.cls.replacingOccurrences(of: "_", with: " "), selection: $job.cls) {
                     Text("Auto kind").tag("")
