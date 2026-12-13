@@ -1,0 +1,4 @@
+/* The composers' Options button (web/more.js): choices on their defaults hide until it is pressed. */
+.composer:not(.more) .chips > :not(.core):not(.set) { display: none !important; }
+.optbtn { color: var(--muted); }
+.optbtn[aria-pressed="true"] { color: var(--text); background: color-mix(in srgb, var(--text) 9%, transparent); }

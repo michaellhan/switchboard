@@ -277,6 +277,29 @@ struct Chip: View {
     }
 }
 
+/// The composers' Options button: shows or tucks away the choices still on their defaults. A choice you changed stays out either way.
+struct OptionsToggle: View {
+    @Binding var on: Bool
+    @State private var over = false
+
+    var body: some View {
+        Button { withAnimation(.easeOut(duration: 0.15)) { on.toggle() } } label: {
+            Image(systemName: "slider.horizontal.3")
+                .font(.callout)
+                .foregroundStyle(on ? Theme.text : Theme.muted)
+                .padding(.horizontal, 9)
+                .padding(.vertical, Theme.tap)
+                .background(Theme.text.opacity(on ? 0.09 : over ? 0.07 : 0), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .onPointer { over = $0 }
+        .help(on ? "Fewer options" : "More options: project, agent, effort, permissions, tools, race, split")
+        .accessibilityLabel(on ? "Fewer options" : "More options")
+        .accessibilityAddTraits(on ? .isSelected : [])
+    }
+}
+
 /// A chip that opens a menu of choices: the composer's pickers, and the reply box's.
 struct ChipMenu<Options: View>: View {
     let icon: String

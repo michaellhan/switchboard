@@ -295,6 +295,8 @@ struct ReplyBox: View {
     @State private var sending = false
     /// A mode just picked in the chip, shown until the daemon has it.
     @State private var modePick: String?
+    /// The Options button, shared with the new-task composer.
+    @AppStorage("composeMore") private var more = false
     /// The files picked for this message.
     @StateObject private var uploads = Uploads()
     @StateObject private var suggest = Suggester()
@@ -342,9 +344,10 @@ struct ReplyBox: View {
                     Flow(spacing: 2, lineSpacing: 4) {
                         AttachButton(uploads: uploads)
                         MicButton(text: $draft)
-                        PromptsChip(text: $draft)
-                        modeChip
-                        NextTurnChips(task: task, run: run)
+                        OptionsToggle(on: $more)
+                        if more { PromptsChip(text: $draft) }
+                        if more || (modePick ?? task.mode) != "ask" { modeChip }
+                        if more || !(task.modelPin ?? "").isEmpty || !(task.effort ?? "").isEmpty { NextTurnChips(task: task, run: run) }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     Button { Task { if stops { await stop() } else { await send(now: false) } } } label: {

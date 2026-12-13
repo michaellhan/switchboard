@@ -37,6 +37,8 @@ struct ComposeView: View {
     /// Race or split ("" for neither), and whether a race waits for a go-ahead after the judge picks.
     @State private var multi = ""
     @State private var raceAsk = false
+    /// The Options button: every choice on show, or only the ones changed from their defaults.
+    @AppStorage("composeMore") private var more = false
     /// Both need a project to change: not for no repo or a plan-only task.
     private var multiOk: Bool { repo != "none" && mode != "plan" }
     private var multiPick: String { multiOk ? multi : "" }
@@ -186,13 +188,16 @@ struct ComposeView: View {
                 Flow(spacing: 2, lineSpacing: 4) {
                         AttachButton(uploads: uploads)
                         MicButton(text: $prompt)
-                        PromptsChip(text: $prompt)
+                        OptionsToggle(on: $more)
+                        if more { PromptsChip(text: $prompt) }
+                        if more || !repo.isEmpty {
                         menu(repoIcon, repoLabel, selection: $repo) {
                             Text("Auto project").tag("")
                             Text("No repo").tag("none")
                             Text("New project…").tag("new")
                             Divider()
                             ForEach(store.tasks?.repos ?? [], id: \.self) { Text($0).tag($0) }
+                        }
                         }
                         if repo == "new" {
                             TextField("topic/name", text: $newName)
@@ -209,9 +214,11 @@ struct ComposeView: View {
                                 .overlay(Capsule().stroke(!newClean.isEmpty && !newOk ? Theme.bad : Theme.rule))
                                 .accessibilityLabel("New project folder, as topic/name")
                         }
+                        if more || !cls.isEmpty {
                         menu("square.grid.2x2", cls.isEmpty ? "Auto kind" : pretty(cls), selection: $cls) {
                             Text("Auto kind").tag("")
                             ForEach((store.state?.routes ?? [:]).keys.sorted(), id: \.self) { Text(pretty($0)).tag($0) }
+                        }
                         }
                         if uncOn {
                             menu("cpu", uncAuto ? "Auto by kind" : uncChoice?.model ?? "Choose model", selection: Binding(get: { uncAuto ? "auto" : uncChoice?.key ?? "" }, set: { uncPick = $0 })) {
@@ -219,7 +226,8 @@ struct ComposeView: View {
                                 Divider()
                                 ForEach(uncModels, id: \.key) { Text($0.vendor == "local" ? "\($0.model) (this Mac)" : $0.model).tag($0.key) }
                             }
-                        } else {
+                        } else if more || !vendor.isEmpty || !effort.isEmpty {
+                            if more || !vendor.isEmpty {
                             menu("arrow.triangle.branch", vendor.isEmpty ? "Auto by quota" : Names.vendor(vendor, store.state), selection: $vendor) {
                                 Text("Auto by quota").tag("")
                                 ForEach(["claude", "codex", "agy"], id: \.self) { Text(Names.vendors[$0] ?? $0).tag($0) }
@@ -232,13 +240,16 @@ struct ComposeView: View {
                             } else if let v = catalog.vendor(vendor), !v.models.isEmpty {
                                 ModelChip(vendor: v, model: $model)
                             }
-                            if !efforts.isEmpty { EffortChip(efforts: efforts, effort: $effort) }
+                            }
+                            if !efforts.isEmpty, more || !effort.isEmpty { EffortChip(efforts: efforts, effort: $effort) }
                         }
+                        if more || mode != "ask" {
                         menu(Modes.icon[mode] ?? "hand.raised", Modes.label[mode] ?? mode, tint: mode == "bypass" ? Theme.warn : Theme.text, selection: $savedMode) {
                             ForEach(Modes.all, id: \.self) { Text(Modes.label[$0] ?? $0).tag($0) }
                         }
                         .help("How much it may do without asking")
-                        if !connectors.isEmpty {
+                        }
+                        if !connectors.isEmpty, more || toolsPick != nil {
                             menu("puzzlepiece.extension", toolsLabel, selection: Binding(get: { toolsPick == nil ? "auto" : tools }, set: { tools = $0 })) {
                                 Text("Auto tools").tag("auto")
                                 Text("No tools").tag("none")
@@ -247,8 +258,8 @@ struct ComposeView: View {
                                 Text("All connected").tag("all")
                             }
                         }
-                        if !uncModels.isEmpty { uncSwitch }
-                        if multiOk { MultiChips(pick: $multi, ask: $raceAsk) }
+                        if !uncModels.isEmpty, more || uncOn { uncSwitch }
+                        if multiOk, more || !multi.isEmpty { MultiChips(pick: $multi, ask: $raceAsk) }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 Button { Task { await run() } } label: { SendFace(ready: ready, busy: busy) }
