@@ -15,19 +15,24 @@ enum Route: Hashable {
 
 @main
 struct SwitchboardApp: App {
-    @StateObject private var store = Store()
+    @StateObject private var store = Store.shared
     // Receives this device's Apple push token (Push.swift).
     @PushDelegateAdaptor private var pushDelegate
 
     init() {
         Notifier.shared.start()
+        Surfaces.shared.start(Store.shared)
+        #if os(macOS)
+        MenuBar.poll()
+        #endif
     }
 
     var body: some Scene {
-        WindowGroup {
+        WindowGroup(id: "main") {
             RootView()
                 .environmentObject(store)
-                .onOpenURL { store.pair($0) }
+                // A widget, a Live Activity or the menu bar item opens a task (switchboard://task/12); any other link pairs.
+                .onOpenURL { if !Nav.shared.open($0) { store.pair($0) } }
                 .task(id: [store.server, store.token]) { await PushCenter.shared.sync(server: store.server, token: store.token) }
                 #if os(macOS)
                 .frame(minWidth: 780, minHeight: 520)
@@ -36,6 +41,9 @@ struct SwitchboardApp: App {
         #if os(macOS)
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1040, height: 720)
+        #endif
+        #if os(macOS)
+        MenuBarItem(store: store)
         #endif
     }
 }
@@ -92,6 +100,16 @@ struct RootView: View {
             notifier.opened = nil
             go(.task(id))
         }
+        // A link, a widget or the menu bar item asks for a pane.
+        .onReceive(Nav.shared.$want) { want in
+            guard let want else { return }
+            Nav.shared.want = nil
+            go(want)
+        }
+        #if os(macOS)
+        // A link goes to the window that is open, not to a new one.
+        .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
+        #endif
     }
 
     private func go(_ r: Route) {

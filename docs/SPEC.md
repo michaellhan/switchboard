@@ -63,6 +63,13 @@ Tasks (all need the `x-sb-token` header when `SB_TOKEN` is set, reads included):
 - `POST /api/tasks/:id/cancel`, `POST /api/tasks/:id/retry`
 - `GET /api/tasks?q=&archived=1&before=&limit=`: search titles and prompts, include archived tasks, page back (`more` says
   there are older ones); pinned tasks are always on the first page
+- The apps' extensions use what is already here and add no routes. The share sheet: `POST /api/uploads?name=` for each
+  file, then `POST /api/tasks {repo: "auto", prompt, attachments: [ids]}`. The widgets: `GET /api/tasks?limit=60` and
+  `GET /api/state`. A Live Activity sends its push token with `POST /api/devices/activity {taskId, token}` and takes it
+  back with `POST /api/devices/activity/end {taskId}` (routes of the push feature; a 404 is ignored). The
+  `content-state` of a `liveactivity` push must be `{status, title?, step?, startedAt?, updatedAt?}` (times in epoch
+  seconds), which is `SBActivityState` in `app/Shared/Shared.swift`; the activity's attributes are
+  `{taskId, title, startedAt}` and its type is `TaskActivityAttributes`.
 - Attachments: `POST /api/uploads?name=` (raw body, 25 MB at most) returns `{id, name, mime, size}`; send the ids as
   `attachments` with a new task or a message (10 at most). `GET /api/uploads/:id` returns the bytes. Each upload belongs
   to one task; one no task claimed is deleted after a day. The worker downloads them to `~/.switchboard/attach/<task>/`,

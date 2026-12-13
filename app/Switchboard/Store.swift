@@ -252,6 +252,7 @@ final class Store: ObservableObject {
         }
         if !attachments.isEmpty { body["attachments"] = attachments }
         let made = Self.taskId(try await raw("/api/tasks", method: "POST", body: body))
+        if let made { Surfaces.shared.started(made) }
         await refresh()
         return made
     }
@@ -295,6 +296,7 @@ final class Store: ObservableObject {
         if let mode { body["mode"] = mode }
         if !attachments.isEmpty { body["attachments"] = attachments }
         _ = try await raw("/api/tasks/\(task)/message", method: "POST", body: body)
+        if how != "side" { Surfaces.shared.started(task) }
         await refresh()
     }
 
@@ -318,7 +320,9 @@ final class Store: ObservableObject {
     }
 
     func detail(_ task: Int, after: Int) async throws -> TaskDetail {
-        try await request("/api/tasks/\(task)?after=\(after)")
+        let d: TaskDetail = try await request("/api/tasks/\(task)?after=\(after)")
+        Surfaces.shared.viewed(d)
+        return d
     }
 
     func refreshQuota() async {
@@ -362,6 +366,7 @@ final class Store: ObservableObject {
     /// The same request again as a new task. Returns its id.
     func fork(_ task: Int) async throws -> Int? {
         let made = Self.taskId(try await raw("/api/tasks/\(task)/fork", method: "POST", body: [:]))
+        if let made { Surfaces.shared.started(made) }
         await refresh()
         return made
     }
