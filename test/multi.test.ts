@@ -501,7 +501,7 @@ test('multi race: without two vendors, or without a repo, the task runs as a nor
   const w = world({ vendors: ['codex'] });
   const p = await w.submit({ race: true });
   assert.equal(p.status, 'queued');
-  assert.equal(p.group, 'race');
+  assert.equal(p.group, null); // the list shows it as an ordinary task
   assert.equal(view(w.ctx, p.id).phase, 'single');
   assert.match(view(w.ctx, p.id).why, /fewer than two agents have quota/);
   assert.equal(w.kids(p.id).length, 0);
@@ -700,6 +700,7 @@ test('multi split: a request that does not split cleanly runs as one normal task
     const { p, parts } = await planned(w, answer);
     assert.equal(parts().length, 0);
     assert.equal(w.get(p).status, 'queued'); // back on the queue as itself
+    assert.equal(w.get(p).group, null);
     assert.equal(view(w.ctx, p).phase, 'single');
     assert.match(view(w.ctx, p).why, why);
     assert.deepEqual(await w.take(p), {}); // and it merges like any task

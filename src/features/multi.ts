@@ -544,7 +544,7 @@ function usable(ctx: Ctx, c: Child | null): { ok: boolean; why: string } {
 async function startRace(ctx: Ctx, parent: Task, o: any) {
   const stay = (why: string) => {
     saveGroup(ctx, { parent: parent.id, kind: 'race', phase: 'single', opts: o, data: { why }, at: ctx.now() });
-    ctx.tasks.update(parent.id, { group: 'race' }, parent.updatedAt);
+    ctx.tasks.update(parent.id, { group: null }, parent.updatedAt);
     note(ctx, parent.id, `not raced: ${why}`);
   };
   if (parent.repoMode === 'none') return stay('a race needs a project to change, and this task has no repo, so one agent answers it');
@@ -704,7 +704,7 @@ async function use(ctx: Ctx, g: Group, slot: string) {
 async function startSplit(ctx: Ctx, parent: Task) {
   const stay = (why: string) => {
     saveGroup(ctx, { parent: parent.id, kind: 'split', phase: 'single', opts: {}, data: { why }, at: ctx.now() });
-    ctx.tasks.update(parent.id, { group: 'split' }, parent.updatedAt);
+    ctx.tasks.update(parent.id, { group: null }, parent.updatedAt);
     note(ctx, parent.id, `not split: ${why}`);
   };
   if (parent.repoMode === 'none') return stay('splitting needs a project to change, and this task has no repo');
@@ -800,7 +800,7 @@ function single(ctx: Ctx, g: Group, why: string) {
   g.phase = 'single'; g.data.why = why;
   saveGroup(ctx, g);
   note(ctx, g.parent, `not split: ${why}. Running it as one task.`);
-  ctx.tasks.update(g.parent, { status: 'queued', result: null }, ctx.now());
+  ctx.tasks.update(g.parent, { status: 'queued', result: null, group: null }, ctx.now());
   ctx.tasks.addEvent(g.parent, 'status', 'queued', ctx.now());
 }
 
