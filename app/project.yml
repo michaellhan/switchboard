@@ -29,6 +29,13 @@ targets:
     settings:
       base:
         TARGETED_DEVICE_FAMILY: "1,2"
+        # Push Notifications (Apple push from the daemon), on the iPhone.
+        "CODE_SIGN_ENTITLEMENTS[sdk=iphone*]": Switchboard/Switchboard-iOS.entitlements
+        # The Mac app has the same code but is built without the entitlement: with it, a Mac build needs a
+        # provisioning profile (xcodebuild -allowProvisioningUpdates, which registers the Mac with the developer
+        # account) and then only opens on Macs in that profile. To turn Mac push on, uncomment this line and add
+        # -allowProvisioningUpdates to the mac build in build.sh.
+        # "CODE_SIGN_ENTITLEMENTS[sdk=macosx*]": Switchboard/Switchboard-macOS.entitlements
     info:
       path: Switchboard/Info.plist
       properties:

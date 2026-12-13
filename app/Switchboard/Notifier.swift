@@ -1,8 +1,15 @@
 import SwiftUI
 import UserNotifications
 
-/// Local notifications for a task that finished or needs an OK while the app isn't in front. They come from the
-/// app's own polling, so only while it is running: nothing is pushed.
+/// The category of a notification that asks for an OK, and its two buttons. The daemon's pushes use the same names.
+enum Ask {
+    static let category = "APPROVAL", allow = "ALLOW", deny = "DENY"
+}
+
+/// Notifications for a task that finished or needs an OK. With Apple push set up (Push.swift) the daemon sends
+/// them, whether or not the app is running. Without it they are local, from the app's own polling, so only while it
+/// is running and another app is in front. Either kind opens its task when tapped, and one that asks for an OK
+/// carries Allow and Deny.
 @MainActor
 final class Notifier: NSObject, ObservableObject, UNUserNotificationCenterDelegate {
     static let shared = Notifier()
@@ -25,18 +32,34 @@ final class Notifier: NSObject, ObservableObject, UNUserNotificationCenterDelega
     var on: Bool { allowed && (wanted ?? true) }
 
     func start() {
-        UNUserNotificationCenter.current().delegate = self
+        let center = UNUserNotificationCenter.current()
+        center.delegate = self
+        // Deny works from the lock screen as it is. Allow lets an agent do something, so the phone asks for
+        // Face ID or the passcode first. Neither opens the app.
+        center.setNotificationCategories([UNNotificationCategory(identifier: Ask.category, actions: [
+            UNNotificationAction(identifier: Ask.allow, title: "Allow", options: [.authenticationRequired]),
+            UNNotificationAction(identifier: Ask.deny, title: "Deny", options: []),
+        ], intentIdentifiers: [])])
         Task { await read() }
     }
 
+    /// Ask the system again whether notifications are allowed, and say whether they are on.
+    func recheck() async -> Bool {
+        await read()
+        return on
+    }
+
     private func read() async {
-        status = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+        let now = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+        if now != status { status = now }
     }
 
     /// The Settings switch. Turning it on asks for permission the first time.
     func set(_ value: Bool) async {
         wanted = value
         UserDefaults.standard.set(value, forKey: Self.key)
+        // Push follows the switch: the daemon gets this device's token, or forgets it.
+        defer { Task { await PushCenter.shared.sync() } }
         guard value else { return }
         await read()
         if status == .notDetermined {
@@ -72,7 +95,8 @@ final class Notifier: NSObject, ObservableObject, UNUserNotificationCenterDelega
             approvals = Set(resp.approvals.map(\.id))
             primed = true
         }
-        guard primed, on, !inFront else { return }
+        // When the daemon pushes to this device it has already said so: once is enough.
+        guard primed, on, !inFront, !PushCenter.shared.live else { return }
         for t in resp.tasks {
             guard let was = statuses[t.id], TaskItem.live.contains(was), !t.isLive, t.status != "cancelled" else { continue }
             var body = Names.status[t.status] ?? t.status
@@ -80,27 +104,54 @@ final class Notifier: NSObject, ObservableObject, UNUserNotificationCenterDelega
             post(id: "task-\(t.id)-\(t.status)-\(Int(t.updatedAt))", title: String(t.title.prefix(120)), body: body, task: t.id)
         }
         for a in resp.approvals where !approvals.contains(a.id) {
-            post(id: "approval-\(a.id)", title: "\(Names.vendor(a.vendor, state)) needs your OK", body: String(a.summary.prefix(240)), task: a.task_id)
+            post(id: "approval-\(a.id)", title: "\(Names.vendor(a.vendor, state)) needs your OK", body: String(a.summary.prefix(240)), task: a.task_id, approval: a.id)
         }
     }
 
-    private func post(id: String, title: String, body: String, task: Int) {
+    private func post(id: String, title: String, body: String, task: Int?, approval: Int? = nil) {
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body
         content.sound = .default
-        content.userInfo = ["task": task]
+        var info: [String: Any] = [:]
+        if let task { info["task"] = task }
+        if let approval {
+            info["approval"] = approval
+            content.categoryIdentifier = Ask.category
+        }
+        content.userInfo = info
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
+    }
+
+    /// A short notice of the app's own, such as an answer that didn't get through.
+    func say(id: String, title: String, body: String, task: Int?) {
+        post(id: id, title: title, body: body, task: task)
     }
 
     // MARK: UNUserNotificationCenterDelegate
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
-        [.banner, .list, .sound]
+        // The app is in front. Its own notices, a request for an OK and a test are shown; a pushed "task finished"
+        // is already on screen in the list, so it goes to Notification Center without a banner or a sound.
+        let request = notification.request, info = request.content.userInfo
+        let pushed = request.trigger is UNPushNotificationTrigger
+        if pushed, info["approval"] == nil, info["test"] == nil { return [.list] }
+        return [.banner, .list, .sound]
     }
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
-        guard let task = response.notification.request.content.userInfo["task"] as? Int else { return }
-        await MainActor.run { self.opened = task }
+        let info = response.notification.request.content.userInfo
+        let task = (info["task"] as? NSNumber)?.intValue
+        switch response.actionIdentifier {
+        case Ask.allow, Ask.deny:
+            // Answered from the notification, without opening the app.
+            guard let approval = (info["approval"] as? NSNumber)?.intValue else { return }
+            await ApprovalAnswer.send(approval, allow: response.actionIdentifier == Ask.allow, task: task)
+        case UNNotificationDefaultActionIdentifier:
+            guard let task else { return }
+            await MainActor.run { self.opened = task }
+        default:
+            break
+        }
     }
 }

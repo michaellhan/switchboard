@@ -77,6 +77,11 @@ Tasks (all need the `x-sb-token` header when `SB_TOKEN` is set, reads included):
 - `GET/POST /api/prompts {name, text}`, `POST /api/prompts/:id/delete`: saved prompts, typed as `/name`
 - `GET /api/files?repo=&q=`: the repo's tracked files matching what was typed after `@`
 - `POST /api/approvals/:id/decide {decision: allow|deny}`
+- Apple push (`src/features/push.ts`): `POST /api/devices {token, platform: ios|macos, env: development|production, name?}`
+  registers or refreshes a device (answers `configured`: whether the daemon has its key), `POST /api/devices/remove {token}`,
+  `GET /api/devices` (tokens shortened), `GET /api/push/status` → `{configured, why, devices, activities, lastError, ...}`,
+  `POST /api/push/test {token?}` sends a test to that device, or to all. Live Activities: `POST /api/devices/activity
+  {taskId, token, env?}` registers an activity's push token for a task, `POST /api/devices/activity/end {taskId}` ends it.
 - Worker side: `POST /api/worker/heartbeat` (returns a task and plan when the host has room),
   `/api/tasks/:id/{events,update,reroute,diff,usage}`, `POST /api/approvals`, `GET /api/approvals/:id`,
   `POST /api/quota/{snapshots,mark-limited}`, `POST /api/spend`
@@ -84,6 +89,20 @@ Tasks (all need the `x-sb-token` header when `SB_TOKEN` is set, reads included):
 `SB_TOKEN` lives in `~/.switchboard/daemon.env` on the mini and as `token` in each Mac's client.json; the
 dashboard asks for it once and keeps it in the browser. Optional `SB_NTFY_TOPIC` pushes approval requests
 and finished or failed tasks to ntfy.sh; off unless set.
+
+**Apple push.** With `~/.switchboard/apns.p8` (or `AuthKey_<KEYID>.p8`) and the Key ID in `apns.json`, the daemon talks
+to APNs itself: HTTP/2 from `node:http2`, token auth with an ES256 JWT from `node:crypto`, made at most every 50 minutes,
+one connection per Apple host (sandbox for `development` devices, production otherwise). Pushed: an approval request
+(category `APPROVAL`, with `approval` and `task` ids, so the phone's Allow and Deny buttons can call the decide endpoint),
+and a task that ended as merged, deployed, deploy failed, PR open, done, answered, no changes, failed or held. Not pushed:
+a task the user stopped, statuses in between, and a task that is about to run again on a queued message. One
+`apns-collapse-id` per task, so a later push replaces the earlier one. A device Apple answers 410 or BadDeviceToken for is
+forgotten (BadDeviceToken is first retried on the other host). A Live Activity gets `liveactivity` pushes (topic
+`<bundleId>.push-type.liveactivity`) with `content-state` `{status, title, step, startedAt, updatedAt}` (times in seconds
+since 1970; `step` is the to-do the agent is on, else the status in plain words) on each status change, a quiet one when
+the step changes, and an `end` event when the task is over. Other features call `push(ctx, {title, body, taskId?,
+category?, data?})`. The feature also serves `/sw.js`, the dashboard's service worker: it makes the dashboard installable
+on https and answers a page load with a notice when the daemon can't be reached; it caches nothing.
 
 ## Tasks (phase 2–3)
 

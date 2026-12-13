@@ -4,6 +4,7 @@ import SwiftUI
 struct SettingsView: View {
     @EnvironmentObject var store: Store
     @ObservedObject private var notifier = Notifier.shared
+    @ObservedObject private var push = PushCenter.shared
     @State private var server = ""
     @State private var token = ""
     @State private var showPair = false
@@ -53,10 +54,12 @@ struct SettingsView: View {
                     #endif
                     Text(notifier.refused
                         ? "Notifications are turned off for Switchboard. Allow them in the system's Settings, under Notifications, then switch this on."
+                        : push.phase == .on ? "Sent to this device even when Switchboard is closed. A request for an OK can be allowed or denied from the notification."
                         : "Only while Switchboard is open and another app is in front. Nothing is sent when it is closed.")
                         .font(.caption)
                         .foregroundStyle(Theme.muted)
                         .fixedSize(horizontal: false, vertical: true)
+                    if notifier.on { PushRow() }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .card()
