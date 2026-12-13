@@ -19,14 +19,14 @@ test('a repo named in the prompt wins, longest name first', async () => {
 
 test('the picker model chooses a listed repo or names a new project', async () => {
   let seen = '';
-  const ask = async (_s: string, u: string) => { seen = u; return u.includes('Task: speed up')
+  const ask = async (_s: string, u: string) => { seen = u; return u.includes('Request: speed up')
     ? 'thinking… {"repo":"poker/gtosolver","confidence":0.9,"why":"solver work"}'
     : '{"repo":"","new_topic":"sites","new_name":"Recipe Scaler!","confidence":0.8,"why":"new idea"}'; };
-  const related = async () => [{ project: '~/Desktop/projects/gtosolver', score: 0.8 }];
+  const related = async () => [{ project: '~/Desktop/projects/gtosolver', score: 0.8, title: 'river solver is slow' }];
   const g = new Guesser(noEmbed, related, root, ask);
   const a = await g.guess('speed up the river solver', repos);
   assert.deepEqual([a.mode, a.repo, a.sure], ['repo', 'poker/gtosolver', true]);
-  assert.match(seen, /past conversations closest to this task were in: poker\/gtosolver/);
+  assert.match(seen, /closest past chats[^\n]*\n- 0\.80 poker\/gtosolver: "river solver is slow"/);
   const b = await g.guess('a page that scales recipes', repos);
   assert.deepEqual([b.mode, b.repo, b.sure], ['new', 'sites/recipe-scaler', true]);
 });
@@ -106,4 +106,133 @@ test('choices: typed answers, labels and submit values', () => {
   assert.equal(resolveTarget('folder:nope', markets), null);
   assert.deepEqual(resolveTarget('new:sites/x', markets), { repo: 'sites/x', repoMode: 'new' });
   assert.match(choiceLabel('folder:markets', markets).description, /kalshi, polymarket, trading/);
+});
+
+// --- cards, signals and the agreement rule ---------------------------------------------------------------
+import { signals, urlsIn, card, type Card } from '../src/guess.ts';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { Store } from '../src/store.ts';
+import { Tasks } from '../src/tasks.ts';
+import { questions, answered } from '../src/features/control.ts';
+import { where, whereHooks, storeCards, storedCard, wherePicks } from '../src/features/where.ts';
+
+const c = (x: Partial<Card>): Card => ({ about: '', recent: '', dirs: [], urls: [], domain: '', ...x });
+const site = ['sites/website', 'markets/kalshi', 'harvard/confessions', 'poker/thayerpoker', 'poker/gtosolver', 'bots/job-tracker'];
+const cards = new Map<string, Card>([
+  ['sites/website', c({ dirs: ['getsports', 'stat110', 'initials', 'charts', 'jobtracker'], domain: 'michael-han.com' })],
+  ['markets/kalshi', c({ about: 'Kalshi trading monorepo', dirs: ['mm', 'sports-trader'] })],
+  ['harvard/confessions', c({ urls: ['michael-han.com/initials'] })],
+  ['poker/thayerpoker', c({ about: 'Poker nights', urls: ['thayerpoker.lol'] })],
+  ['poker/gtosolver', c({})], ['bots/job-tracker', c({})],
+]);
+const withCards = (ask: any, related: any = null) => { const g = new Guesser(noEmbed, related, root, ask); g.cardOf = (r) => cards.get(r) ?? null; return g; };
+const never = async () => { throw new Error('should not ask'); };
+
+test('signals: a folder only one repo has, a link it serves, names written apart, and weaker hints', () => {
+  assert.deepEqual(urlsIn('see https://www.michael-han.com/stat110/#/sheet and group.com.x and a@b.com'), [{ host: 'michael-han.com', seg: 'stat110' }]);
+  const a = signals('getsports is showing games from yesterday', site, cards);
+  assert.deepEqual(a.folders, [{ repo: 'sites/website', dir: 'getsports', strong: true, claimed: [] }]);
+  assert.deepEqual(signals('is this good https://www.michael-han.com/stat110/#/sheet', site, cards).links, [{ url: 'michael-han.com/stat110', repos: ['sites/website'] }]);
+  assert.deepEqual(signals('thayerpoker.lol buy in bug', site, cards).links[0].repos, ['poker/thayerpoker']);
+  assert.deepEqual(signals('read https://x.com/a/status/1', site, cards).links, []);
+  assert.deepEqual(signals('the gto solver is slow', site, cards).named, ['poker/gtosolver']);
+  // A page another repo's docs point at: both are candidates, and it is not strong.
+  const b = signals('improve the initials page', site, cards).folders[0];
+  assert.deepEqual([b.repo, b.strong, b.claimed], ['sites/website', false, ['harvard/confessions']]);
+  // An everyday word, or a word inside a longer name, is only a hint.
+  const w = signals('the charts for live sports are off', site, cards);
+  assert.deepEqual(w.folders, []);
+  assert.deepEqual(w.weak.map((x) => `${x.repo}:${x.name}`).sort(), ['markets/kalshi:sports-trader', 'sites/website:charts']);
+  // Part of a named repo's name is not a folder hit.
+  const j = signals('fix the job tracker sync', site, cards);
+  assert.deepEqual([j.named, j.folders], [['bots/job-tracker'], []]);
+});
+
+test('a page name or a link decides without the model, unless past chats were somewhere else', async () => {
+  const a = await withCards(never).guess('getsports is showing games from yesterday fix it', site);
+  assert.deepEqual([a.mode, a.repo, a.sure, a.basis], ['repo', 'sites/website', true, 'folder']);
+  const b = await withCards(never).guess('can you look through this cheat sheet https://www.michael-han.com/stat110/#/sheet', site);
+  assert.deepEqual([b.repo, b.sure, b.basis], ['sites/website', true, 'link']);
+  let seen = '';
+  const elsewhere = async () => [{ project: 'thayerpoker', score: 0.9, title: 'stat110 night' }];
+  const g = withCards(async (_s: string, u: string) => { seen = u; return '{"kind":"repo","repo":"poker/thayerpoker","confidence":0.9}'; }, elsewhere);
+  const d = await g.guess('stat110 leaderboard is wrong', site);
+  assert.match(seen, /"stat110" is a folder inside sites\/website/);
+  assert.deepEqual([d.repo, d.sure], ['poker/thayerpoker', false]); // the model went against the prompt: ask
+  assert.ok(d.choices.includes('sites/website'));
+});
+
+test('the model alone does not run a task: something else has to agree', async () => {
+  const kalshi = async () => '{"kind":"repo","repo":"markets/kalshi","alternatives":["sites/website"],"confidence":0.9,"why":"sports bot"}';
+  // "sports" is part of a folder in two repos: ask, with both offered.
+  const a = await withCards(kalshi).guess('for live sports should not have games that havent started yet', site);
+  assert.deepEqual([a.repo, a.sure], ['markets/kalshi', false]);
+  assert.ok(a.choices.includes('sites/website') && a.choices.includes('none'));
+  // Past chats mostly there: sure.
+  const there = async () => [{ project: 'kalshi', score: 0.8, title: 'mm' }, { project: 'kalshi', score: 0.7, title: 'quotes' }];
+  assert.equal((await withCards(kalshi, there).guess('widen the quotes when the book is thin', site)).sure, true);
+  // Past chats mostly somewhere else: not sure, however confident.
+  const away = async () => [{ project: 'gtosolver', score: 0.8, title: 'x' }];
+  assert.equal((await withCards(kalshi, away).guess('widen the quotes when the book is thin', site)).sure, false);
+  // Too little said: not sure.
+  assert.equal((await withCards(kalshi).guess('keep going', site)).sure, false);
+  // A reply that is not JSON is asked for once more.
+  let n = 0;
+  const flaky = async () => (++n === 1 ? '' : '{"kind":"none","confidence":0.9}');
+  assert.deepEqual([(await withCards(flaky).guess('what is the capital of peru', site)).mode, n], ['none', 2]);
+});
+
+test('a typed answer: a name, a page, a link, a description; never the guess that was turned down', async () => {
+  const g = withCards(async (_s: string, u: string) => (/typed: "the poker night one"/.test(u) ? '{"kind":"repo","repo":"poker/thayerpoker","confidence":0.8}' : 'no idea'));
+  assert.equal(await g.resolveAnswer('kalshi', 'x', site), 'markets/kalshi');
+  assert.equal(await g.resolveAnswer('michael-han.com/getsports', 'for live sports hide games that have not started', site), 'sites/website');
+  assert.equal(await g.resolveAnswer('the stat110 page', 'x', site), 'sites/website');
+  assert.equal(await g.resolveAnswer('the poker night one', 'add buy ins', site), 'poker/thayerpoker');
+  assert.equal(await g.resolveAnswer('the moon', 'x', site), null);
+});
+
+test('cards: read from a checkout, kept from workers, dropped with the repo', () => {
+  const dir = join(root, 'sites', 'demo');
+  mkdirSync(join(dir, 'getsports'), { recursive: true }); mkdirSync(join(dir, 'src'));
+  writeFileSync(join(dir, 'README.md'), '# Demo\nA demo site. Live at **https://demo-site.com/app** and https://github.com/x/y.\n');
+  writeFileSync(join(dir, 'CNAME'), 'www.demo-site.com\n');
+  const k = card('sites/demo', root);
+  assert.deepEqual([k.dirs, k.urls, k.domain], [['getsports'], ['demo-site.com/app'], 'demo-site.com']);
+  assert.match(k.about, /^Demo A demo site/);
+  assert.equal(card('sites/missing', root).about, '');
+  const db = new Store(':memory:').db;
+  storeCards(db, 'macbook', { 'sites/demo': k, 'sites/other': { about: 'x' }, '../bad': k }, 1);
+  assert.deepEqual(storedCard(db, 'sites/demo')?.dirs, ['getsports']);
+  assert.equal(storedCard(db, '../bad'), null);
+  storeCards(db, 'macbook', { 'sites/demo': k }, 2);
+  assert.equal(storedCard(db, 'sites/other'), null);
+});
+
+test('which project: a typed answer is worked out or asked again', async () => {
+  const db = new Store(':memory:').db, tasks = new Tasks(db);
+  let t = 10;
+  const ctx: any = { db, tasks, now: () => t++, notify() {}, data: root, root, projects: root, routing: () => ({}), repos: () => ({}) };
+  where.init!(ctx);
+  const choices = ['markets/kalshi', 'poker/thayerpoker', 'none'];
+  const submit = (prompt: string) => { const task = tasks.create({ repo: 'markets/kalshi', repoMode: 'ask', prompt, taskClass: 'feature' }, t++); where.onSubmit!(ctx, task, { _where: { choices, repos: site, why: 'sports' } }); return task; };
+  const answer = async (taskId: number, a: { picked: string[]; other: string }) => {
+    const q = questions(db).pending(taskId)[0];
+    questions(db).answer(q.id, [a], t++);
+    for (const h of answered) h(ctx, questions(db).get(q.id)!, [a]);
+    await new Promise((r) => setTimeout(r, 5));
+  };
+  whereHooks.resolve = async (said) => (said.includes('getsports') ? 'sites/website' : null);
+  const a = submit('for live sports hide games that have not started');
+  assert.match(questions(db).pending(a.id)[0].questions[0].question, /best guess is markets\/kalshi/);
+  await answer(a.id, { picked: [], other: 'michael-han.com/getsports' });
+  assert.deepEqual([tasks.get(a.id)!.repo, tasks.get(a.id)!.repoMode], ['sites/website', 'pick']);
+  assert.equal(wherePicks(db)[0].target, 'sites/website');
+  // Not something it can place: asked again, the task still waits and does not run on the first guess.
+  const b = submit('fix the thing');
+  await answer(b.id, { picked: [], other: 'the moon' });
+  assert.equal(tasks.get(b.id)!.repoMode, 'ask');
+  assert.match(questions(db).pending(b.id)[0].questions[0].question, /couldn't tell which project "the moon" is/);
+  await answer(b.id, { picked: ['poker/thayerpoker'], other: '' });
+  assert.deepEqual([tasks.get(b.id)!.repo, tasks.get(b.id)!.repoMode], ['poker/thayerpoker', 'pick']);
+  whereHooks.resolve = null;
 });

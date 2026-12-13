@@ -1,13 +1,18 @@
-// Which project a prompt is for, when the user leaves the repo on Auto. Three signals, all local:
-//  - the prompt names a repo ("…on the website", "kalshi bot") — decisive;
-//  - meaning: the prompt's embedding against each repo's profile (name, README, CLAUDE.md, package description,
-//    recent commit subjects), with the brain's nomic-embed-text model on this Mac's Ollama;
-//  - history: which projects the user's past conversations closest to the prompt happened in (the brain).
-// Nothing matches well enough → a new project, named from the prompt, in the topic folder it fits.
+// Which project a prompt is for, when the user leaves the repo on Auto.
+// What it goes by, strongest first:
+//  - the prompt names a repo ("kalshi bot"), links a page a repo serves (michael-han.com/stat110), or uses the
+//    name of a folder only one repo has ("getsports" inside the website): when these agree on one project and the
+//    user's past chats don't point elsewhere, that is the answer and no model is asked;
+//  - otherwise the picker model, shown a card for every repo (what it is, its folders and pages, where it is live,
+//    recent commits), those signals, the user's closest past chats with the project each happened in, where the
+//    user filed earlier requests, and the projects worked in lately;
+//  - with no model: meaning (the prompt's embedding against each card) and history, never sure.
+// Cards come from the Macs that have the repo checked out (workers send them to the daemon), so a project that is
+// not on the daemon's own disk is still known by more than its name.
 // A request that spans several projects of one topic folder ("my kalshi/polymarket trading") goes to the whole
 // folder: the agent reads every project there and changes none. When the answer isn't clear, the guess is
 // marked not sure and carries the choices to put to the user (the daemon asks before the task runs).
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -19,6 +24,10 @@ export type Guess = {
   repo: string;                 // 'new': the folder to create, e.g. sites/recipe-scaler; 'folder': the topic folder, e.g. markets; '' for 'none'
   sure: boolean;                // named in the prompt, or a clear winner
   why: string;
+  /** What the answer rests on, for the log: named, link, folder, history, model 0.9, … */
+  basis?: string;
+  /** The picker model's confidence, when it was asked. */
+  conf?: number;
   alternatives: { repo: string; score: number }[];
   /** What to offer when not sure, as the submit form's repo values (markets/kalshi, folder:markets, none,
    *  new:sites/x), the guess itself first. */
@@ -72,18 +81,79 @@ const STOP = new Set(('a an the and or but for to of in on at by with from into 
   'app apps tool tools project site website page script thing something some which who will just also get help using use called ' +
   'named let lets so do does doing done one two all any every more most very really like').split(' '));
 
-/** Profile text of a repo checked out on this Mac; just its name when it isn't here. */
-export function profile(repo: string, root = PROJECTS): string {
+/** What a repo is, as the picker sees it. */
+export type Card = {
+  about: string;    // package description and the README's and CLAUDE.md's opening, as plain text
+  recent: string;   // the latest commit subjects
+  dirs: string[];   // top-level folders that say something (pages of a site, bots of a monorepo)
+  urls: string[];   // addresses its docs mention: host or host/first-segment, lower case, no www.
+  domain: string;   // the host it is served at (CNAME), '' if none
+};
+const EMPTY: Card = { about: '', recent: '', dirs: [], urls: [], domain: '' };
+
+const GENERIC = new Set(('src lib libs bin test tests e2e docs doc scripts script public dist build out node_modules assets data config ' +
+  'tools tool dev deploy static css js img images fonts vendor packages apps app web site server worker client api core examples ' +
+  'samples tmp temp cache logs output work reports research notes archive backup old scratch previews template templates').split(' '));
+const plain = (t: string) => t.replace(/```[\s\S]*?```/g, ' ').replace(/!\[[^\]]*\]\([^)]*\)|<[^>]+>/g, ' ').replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+  .replace(/[#*`>|_]+/g, ' ').replace(/\s+/g, ' ').trim();
+/** Letters and digits only: how names are compared ("job-tracker", "Job Tracker" and "jobtracker" are one name). */
+const norm = (x: string) => x.toLowerCase().replace(/[^a-z0-9]/g, '');
+
+// Sites everyone links to: a mention of one says nothing about whose project it is.
+const COMMON_HOSTS = /(^|\.)(github\.com|githubusercontent\.com|github\.io|x\.com|twitter\.com|youtube\.com|youtu\.be|google\.com|apple\.com|instagram\.com|reddit\.com|wikipedia\.org|cloudflare\.com|npmjs\.com|anthropic\.com|openai\.com|claude\.ai|chatgpt\.com|example\.com|tiktok\.com|linkedin\.com|facebook\.com|amazon\.com|supabase\.com|vercel\.com|ollama\.com|huggingface\.co|stackoverflow\.com|mozilla\.org|w3\.org)$/;
+const URL_RE = /(?<![\w.@-])((?:[a-z0-9-]+\.)+(?:com|org|net|io|dev|app|lol|xyz|ai|co|me|gg|edu|us|tv|fm|so|to|page|site|tech|club|fun|live|info))(?!\.?[\w-])(\/[^\s)\]}>"'`,]*)?/gi;
+/** Addresses in a text as host and first path segment. */
+export function urlsIn(text: string): { host: string; seg: string }[] {
+  const out: { host: string; seg: string }[] = [];
+  for (const m of text.matchAll(URL_RE)) {
+    const host = m[1].toLowerCase().replace(/^www\./, '');
+    if (COMMON_HOSTS.test(host)) continue;
+    const raw = (m[2] ?? '').split(/[/?#]/).filter(Boolean)[0]?.toLowerCase().replace(/[^a-z0-9]+$/, '') ?? '';
+    const seg = /^[\w.-]+$/.test(raw) && !raw.includes('.') ? raw : '';
+    if (!out.some((o) => o.host === host && o.seg === seg)) out.push({ host, seg });
+  }
+  return out;
+}
+
+/** The card of a repo checked out on this Mac; empty when it isn't here. */
+export function card(repo: string, root = PROJECTS): Card {
   const dir = join(root, repo);
+  if (!existsSync(dir)) return EMPTY;
   const head = (f: string, n: number) => { try { return readFileSync(join(dir, f), 'utf8').slice(0, n); } catch { return ''; } };
   let pkg = '';
-  try { const j = JSON.parse(head('package.json', 20000)); pkg = [j.name, j.description, ...(j.keywords ?? [])].filter(Boolean).join(' '); } catch {}
-  let commits = '';
+  try { const j = JSON.parse(head('package.json', 20000)); pkg = [j.description, ...(j.keywords ?? [])].filter(Boolean).join(' '); } catch {}
+  let recent = '';
   if (existsSync(join(dir, '.git'))) {
-    try { commits = execFileSync('git', ['-C', dir, 'log', '-20', '--format=%s'], { encoding: 'utf8', timeout: 5000 }); } catch {}
+    try { recent = execFileSync('git', ['-C', dir, 'log', '-8', '--format=%s'], { encoding: 'utf8', timeout: 5000 }).split('\n').filter(Boolean).map((l) => l.slice(0, 90)).join('; '); } catch {}
   }
-  const words = repo.replace(/[\/_-]/g, ' ');
-  return [`Project ${words}.`, pkg, head('README.md', 1500), head('CLAUDE.md', 1200), commits].filter(Boolean).join('\n').slice(0, 6000);
+  const readme = head('README.md', 3000), claude = head('CLAUDE.md', 2000);
+  let dirs: string[] = [];
+  try {
+    dirs = readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory() && !e.name.startsWith('.') && !e.name.startsWith('_'))
+      .map((e) => e.name.toLowerCase()).filter((n) => !GENERIC.has(n) && !/\.(egg-info|xcodeproj|xcworkspace)$/.test(n) && /^[\w.-]+$/.test(n)).sort().slice(0, 150);
+  } catch {}
+  const domain = head('CNAME', 200).trim().split(/\s+/)[0]?.toLowerCase().replace(/^www\./, '') ?? '';
+  // Every address its docs mention: a page built here and served from another repo's site is found that way.
+  const urls = [...new Set(urlsIn(`${head('README.md', 40000)}\n${head('CLAUDE.md', 20000)}\n${head('AGENTS.md', 20000)}`).map((u) => (u.seg ? `${u.host}/${u.seg}` : u.host)))].slice(0, 40);
+  return { about: [pkg, plain(readme).slice(0, 500), plain(claude).slice(0, 300)].filter(Boolean).join(' — ').slice(0, 900), recent: recent.slice(0, 500), dirs, urls, domain: /^[a-z0-9.-]+\.[a-z]{2,}$/.test(domain) ? domain : '' };
+}
+
+/** A card that came over the wire, cut to size. */
+export function cleanCard(c: any): Card {
+  const list = (x: any, n: number, len: number) => (Array.isArray(x) ? x : []).filter((v: any) => typeof v === 'string').slice(0, n).map((v: string) => v.slice(0, len).toLowerCase());
+  return { about: String(c?.about ?? '').slice(0, 900), recent: String(c?.recent ?? '').slice(0, 500), dirs: list(c?.dirs, 150, 60), urls: list(c?.urls, 40, 120), domain: String(c?.domain ?? '').slice(0, 120).toLowerCase() };
+}
+
+/** Text of a card for the embedding fallback. */
+export function profile(repo: string, root = PROJECTS, c: Card = card(repo, root)): string {
+  return [`Project ${repo.replace(/[\/_-]/g, ' ')}.`, c.about, c.dirs.length ? `Folders: ${c.dirs.join(', ')}.` : '', c.recent].filter(Boolean).join('\n').slice(0, 6000);
+}
+
+/** One line about a repo for the picker model: what it is, its folders, where it is live, recent work. */
+export function summary(repo: string, root = PROJECTS, c: Card = card(repo, root)): string {
+  const live = [...new Set([c.domain, ...c.urls].filter(Boolean))].slice(0, 6);
+  return [c.about.slice(0, 240) || '(no description)', c.dirs.length ? `folders: ${c.dirs.slice(0, 100).join(', ')}` : '', live.length ? `live: ${live.join(', ')}` : '', c.recent ? `recent: ${c.recent.slice(0, 170)}` : '']
+    .filter(Boolean).join(' | ');
 }
 
 /** The repo's last path segment as it might appear in a prompt: "edit-engine" → /\bedit[- ]?engine\b/. */
@@ -93,14 +163,19 @@ function mentionRe(repo: string): RegExp | null {
   return new RegExp(`\\b${base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/[-_]/g, '[-_ ]?')}s?\\b`, 'i');
 }
 
-/** A brain project label ("~/Desktop/projects/byegram", "ai/byegram", "website") → a known repo. */
+/** A brain project label ("~/Desktop/projects/byegram", "ai/byegram", "website", a worktree or a sub-folder of
+ *  one) → a known repo. */
 export function repoForProject(project: string, repos: string[]): string | null {
-  const p = project.toLowerCase().replace(/\/+$/, '');
+  const p = project.toLowerCase().replace(/\/+$/, '').replace(/\/\.claude(\/.*)?$/, '');
   const exact = repos.find((r) => p === r.toLowerCase() || p.endsWith('/' + r.toLowerCase()));
   if (exact) return exact;
-  const last = p.split('/').pop()!;
-  const hits = repos.filter((r) => r.split('/').pop()!.toLowerCase() === last);
-  return hits.length === 1 ? hits[0] : null;
+  const one = (name: string) => { const hits = repos.filter((r) => r.split('/').pop()!.toLowerCase() === name); return hits.length === 1 ? hits[0] : null; };
+  const segs = p.split('/');
+  const last = one(segs[segs.length - 1]);
+  if (last) return last;
+  // A folder inside a repo ("website/tracker", "~/Desktop/projects/lizard/solver"): the outermost segment that is one.
+  for (const s of segs.slice(0, -1)) { const r = one(s); if (r) return r; }
+  return null;
 }
 
 const TOPIC_WORDS: [string, RegExp][] = [
@@ -131,24 +206,104 @@ const CHANGE = /\b(build|make|create|add|fix|implement|refactor|deploy|rename|de
 const QUESTION = /^(what|who|whom|whose|when|where|why|how|which|is|are|was|were|do|does|did|can|could|should|would|will|explain|summari[sz]e|compare|tell me|give me|recommend|research|find out)\b|\?\s*$/i;
 const BUILD = /\b(build|make|create|write|add|fix|implement|refactor|deploy|code|script|app|site|website|repo|bug|feature|test)\b/i;
 
-type Related = (q: string) => Promise<{ project: string; score: number }[]>;
+type Related = (q: string) => Promise<{ project: string; score: number; title?: string }[]>;
 /** Asks a chat model; returns its reply text. */
 export type Ask = (system: string, user: string) => Promise<string>;
 
-/** One short line about a repo for the picker model: its description, the README's opening, or recent work. */
-export function summary(repo: string, root = PROJECTS): string {
-  const p = profile(repo, root).split('\n').slice(1).join(' ')
-    .replace(/!\[[^\]]*\]\([^)]*\)|<[^>]+>|[#*`>|_]+/g, ' ').replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/\s+/g, ' ').trim();
-  return p.slice(0, 260) || '(no description)';
+const PICK_SYSTEM = `You file one person's request into the right project folder on their Mac. Reply with JSON only:
+{"kind": "repo" | "folder" | "new" | "none", "repo": "<a listed path, or empty>", "new_topic": "<topic folder>", "new_name": "<short kebab-case name for a new project>", "alternatives": ["<other listed paths that could also be right, likeliest first, at most 3>"], "confidence": <0..1>, "why": "<under 15 words>"}
+How to choose:
+- They write short, with typos, and assume you know their projects. Match what they describe to the project that has it: its description, its folders and pages, its live address, its recent commits, and where their similar past chats happened. A page or feature lives in the project whose folder list has it: "getsports" on their site is the website project, not a new one.
+- "repo": work on, or a question about, one listed project. Most requests are this. Prefer a listed project over a new one whenever one plausibly has the thing.
+- "folder", with new_topic set to the topic folder: a review or question that spans several projects of one topic folder ("look over my trading" when there are markets/kalshi and markets/polymarket). Nothing is changed there.
+- "new", with new_topic and new_name: they ask to build something none of the listed projects has. Never for fixing or changing something that already exists: when it exists but you cannot tell where, give the likeliest listed project with a low confidence.
+- "none": needs none of their code: a general question, writing, a lookup, small talk, an email or calendar errand.
+- Signals, when given, are facts found in the request: trust them over a loose resemblance.
+- confidence: 0.9 when the signals and the description agree. Under 0.7 when two answers are plausible, or when the request does not say what it is about ("keep going", "fix this", "what's left"): then repo is the likeliest, usually where they worked last, and alternatives holds the others.
+Topic folders: ${'${TOPICS}'}.`;
+
+/** What the prompt itself says about where it belongs. */
+export type Signals = {
+  named: string[];                                        // repos whose name it uses
+  /** A folder only this repo has. strong: not an everyday word, and no other repo's docs point at that page.
+   *  claimed: repos whose docs mention the page's address (a page built there and served from this repo's site). */
+  folders: { repo: string; dir: string; strong: boolean; claimed: string[] }[];
+  /** A word of the prompt inside a folder's or repo's name ("sports" in getsports and in sports-trader): a hint only. */
+  weak: { repo: string; name: string; word: string }[];
+  links: { url: string; repos: string[] }[];              // a link, and the repos that serve it
+  also: string[];                                         // repos that have a folder with a named repo's name
+};
+
+let DICT: Set<string> | null = null;
+/** An everyday English word (so a folder called "charts" or "queue" says little on its own). */
+function everyday(w: string): boolean {
+  if (!DICT) { try { DICT = new Set(readFileSync('/usr/share/dict/words', 'utf8').toLowerCase().split('\n')); } catch { DICT = new Set(); } }
+  if (!DICT.size) return !/\d/.test(w);
+  return DICT.has(w) || (w.endsWith('s') && DICT.has(w.slice(0, -1))) || (w.endsWith('es') && DICT.has(w.slice(0, -2)));
 }
 
-const PICK_SYSTEM = `You route coding tasks to the right project folder. Reply with JSON only:
-{"kind": "repo" | "new" | "none", "repo": "<one of the listed paths, or empty>", "new_topic": "<topic folder if no listed project fits>", "new_name": "<short kebab-case folder name for a new project>", "confidence": <0..1>, "why": "<under 15 words>"}
-Pick a listed project only when the task is clearly about it (fixing, extending or using it). A question, review or advice about several listed projects in the same topic folder (say "look over my trading" when there are markets/kalshi and markets/polymarket) is kind "folder" with new_topic set to that folder: the agent reads them all and changes nothing. A new, unrelated thing to build and keep (an app, site, tool or script) is kind "new" with a new_topic and new_name. A question, research, advice, writing, a one-off lookup or calculation that needs none of the user's code is kind "none". When two answers are plausible, say so with a confidence under 0.7. Topic folders: ${'${TOPICS}'}.`;
+/** Names, folders and links in a text, against the repos' cards. */
+export function signals(text: string, repos: string[], cards: Map<string, Card>): Signals {
+  const live = repos.filter((r) => !r.startsWith('archive/'));
+  const words = text.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+  // One, two and three words run together: "gto solver" is gtosolver, "get sports" is getsports.
+  const grams = new Set<string>();
+  for (let i = 0; i < words.length; i++) for (let n = 1; n <= 3 && i + n <= words.length; n++) {
+    if (n === 1 && STOP.has(words[i])) continue;
+    grams.add(words.slice(i, i + n).join(''));
+  }
+  const base = new Map(live.map((r) => [r, norm(r.split('/').pop()!)]));
+  const named = namedIn(text, live);
+  for (const r of live) {
+    const b = base.get(r)!;
+    if (named.includes(r) || b.length < 6 || STOP.has(b) || !grams.has(b)) continue;
+    if (!named.some((o) => base.get(o)!.includes(b))) named.push(r); // not a name inside a longer one already found
+  }
+  const owners = new Map<string, Set<string>>();
+  for (const r of live) for (const d of cards.get(r)?.dirs ?? []) { const k = norm(d); if (!owners.has(k)) owners.set(k, new Set()); owners.get(k)!.add(r); }
+  const repoNames = new Set(base.values());
+  const folders: Signals['folders'] = [], also: string[] = [], soft: Signals['weak'] = [];
+  for (const [k, who] of owners) {
+    if (who.size !== 1 || !grams.has(k) || STOP.has(k) || k.length < 4 || (k.length < 5 && !/\d/.test(k))) continue;
+    const repo = [...who][0];
+    if (repoNames.has(k)) { if (named.some((n) => base.get(n) === k) && !named.includes(repo)) also.push(repo); continue; }
+    if (named.includes(repo)) continue;
+    if (named.some((n) => base.get(n)!.includes(k))) { also.push(repo); continue; } // part of a named repo's name ("tracker" in job-tracker)
+    const dir = cards.get(repo)!.dirs.find((d) => norm(d) === k)!, dom = cards.get(repo)!.domain;
+    const claimed = dom ? live.filter((r) => r !== repo && cards.get(r)?.urls.includes(`${dom}/${dir}`)) : [];
+    if (everyday(k) && !claimed.length) soft.push({ repo, name: dir, word: k }); // "friend", "charts": says little on its own
+    else folders.push({ repo, dir, strong: !everyday(k) && !claimed.length, claimed });
+  }
+  const links: Signals['links'] = [];
+  for (const u of urlsIn(text)) {
+    const owner = live.find((r) => cards.get(r)?.domain === u.host);
+    const seg = norm(u.seg);
+    const claims = live.filter((r) => r !== owner && ((u.seg && cards.get(r)?.urls.includes(`${u.host}/${u.seg}`)) || (seg && base.get(r) === seg && (owner || live.some((o) => cards.get(o)?.urls.some((x) => x.startsWith(u.host)))))));
+    const hostOnly = owner ? [] : live.filter((r) => cards.get(r)?.urls.includes(u.host));
+    const ownerHas = owner && (!seg || cards.get(owner)!.dirs.some((d) => norm(d) === seg));
+    const found = dedupe([...claims, ...(owner && (ownerHas || !claims.length) ? [owner] : []), ...(hostOnly.length <= 2 ? hostOnly : [])]);
+    if (found.length) links.push({ url: u.seg ? `${u.host}/${u.seg}` : u.host, repos: found });
+  }
+  const pointed = new Set([...named, ...folders.flatMap((f) => [f.repo, ...f.claimed]), ...links.flatMap((l) => l.repos)]);
+  const weak: Signals['weak'] = soft.filter((x) => !pointed.has(x.repo));
+  for (const w of new Set(words)) {
+    if (w.length < 5 || STOP.has(w) || GENERIC.has(w)) continue;
+    const inside = (n: string) => n !== w && n.length > w.length && (n.startsWith(w) || n.endsWith(w));
+    for (const r of live) {
+      if (pointed.has(r) || weak.some((x) => x.repo === r)) continue;
+      const name = inside(base.get(r)!) ? r.split('/').pop()! : cards.get(r)?.dirs.find((d) => inside(norm(d)));
+      if (name) weak.push({ repo: r, name, word: w });
+    }
+  }
+  return { named, folders, links, also: dedupe(also), weak: weak.slice(0, 8) };
+}
 
+/** The user's closest past chats, as votes for the projects they happened in. */
+type History = { repos: string[]; share: Map<string, number>; lines: string[]; past: { project: string; score: number }[] };
 
 export class Guesser {
   private vecs = new Map<string, { at: number; v: Float32Array }>();
+  private disk = new Map<string, { at: number; c: Card }>();
   private embed: Embedder;
   private related: Related | null;
   private root: string;
@@ -156,6 +311,12 @@ export class Guesser {
   private cache = new Map<string, Promise<Guess>>();
   /** Where the user put earlier requests (their answers and picks), newest first. */
   examples: () => Pick[] = () => [];
+  /** Projects worked in lately, latest first. */
+  recent: () => string[] = () => [];
+  /** Told when the picker model could not be asked or answered something unreadable. */
+  onError: (msg: string) => void = () => {};
+  /** A repo's card from elsewhere (the workers that have it checked out); null → read this Mac's disk. */
+  cardOf: ((repo: string) => Card | null) | null = null;
   constructor(embed: Embedder = ollamaEmbed, related: Related | null = null, root = PROJECTS, ask: Ask | null = null) {
     this.embed = embed; this.related = related; this.root = root; this.ask = ask;
   }
@@ -173,75 +334,150 @@ export class Guesser {
     return g;
   }
 
-  /** The picker model's choice, with the projects of the closest past chats as hints. Null when it can't answer. */
-  private async byModel(text: string, repos: string[], history: string[]): Promise<Guess | null> {
+  /** Every repo's card: the workers' where there is one, else this Mac's disk (read again when the repo changed). */
+  cards(repos: string[]): Map<string, Card> {
+    const out = new Map<string, Card>();
+    for (const r of repos) {
+      let c: Card | null = null;
+      try { c = this.cardOf?.(r) ?? null; } catch {}
+      if (!c) {
+        let at = 0;
+        try { at = statSync(join(this.root, r, '.git', 'index')).mtimeMs; } catch { at = Math.floor(Date.now() / 86400000); }
+        const have = this.disk.get(r);
+        if (have && have.at === at) c = have.c;
+        else { try { c = card(r, this.root); } catch { c = EMPTY; } this.disk.set(r, { at, c }); }
+      }
+      out.set(r, c);
+    }
+    return out;
+  }
+
+  private async history(text: string, repos: string[], cards: Map<string, Card> = this.cards(repos)): Promise<History> {
+    // A chat in a folder that is now a page of one repo (~/Desktop/ctc26 → the website's ctc26) counts for that repo.
+    const owners = new Map<string, string | null>();
+    for (const r of repos) if (!r.startsWith('archive/')) for (const d of cards.get(r)?.dirs ?? []) owners.set(d, owners.has(d) ? null : r);
+    const where = (project: string) => repoForProject(project, repos)
+      ?? project.toLowerCase().replace(/^.*?\/desktop\//, '').split('/').map((seg) => (seg.length >= 5 ? owners.get(seg) : null)).find((r) => !!r) ?? null;
+    let past: { project: string; score: number; title?: string }[] = [];
+    if (this.related) try { past = await this.related(text); } catch {}
+    const votes = new Map<string, number>(), lines: string[] = [];
+    let total = 0;
+    for (const h of past) {
+      const r = where(h.project);
+      if (!r || r.startsWith('archive/') || h.score < 0.6) continue;
+      votes.set(r, (votes.get(r) ?? 0) + h.score - 0.5); total += h.score - 0.5;
+      if (lines.length < 8) lines.push(`- ${h.score.toFixed(2)} ${r}${h.title ? `: ${JSON.stringify(h.title.replace(/\s+/g, ' ').slice(0, 110))}` : ''}`);
+    }
+    const ranked = [...votes].sort((a, b) => b[1] - a[1]);
+    return { repos: ranked.map(([r]) => r).slice(0, 5), share: new Map(ranked.map(([r, v]) => [r, v / (total || 1)])), lines, past };
+  }
+
+  /** The picker model's choice, shown the cards, the prompt's signals and the closest past chats. Null when it can't answer. */
+  private async byModel(text: string, repos: string[], cards: Map<string, Card>, sig: Signals, hist: History, typed = ''): Promise<Guess | null> {
     if (!this.ask) return null;
     const topics = topicsOf(repos);
-    const list = repos.filter((r) => !r.startsWith('archive/')).map((r) => `- ${r}: ${summary(r, this.root)}`).join('\n');
-    let ex: Pick[] = [];
+    const listed = repos.filter((r) => !r.startsWith('archive/'));
+    const list = listed.map((r) => `- ${r}: ${summary(r, this.root, cards.get(r) ?? EMPTY)}`).join('\n');
+    let ex: Pick[] = [], recent: string[] = [];
     try { ex = this.examples().slice(0, 20); } catch {}
-    const filed = ex.length ? `Where the user filed earlier requests (file alike):\n${ex.map((e) => `- ${JSON.stringify(e.prompt.slice(0, 160))} → ${e.target}`).join('\n')}\n\n` : '';
-    const user = `Projects:\n${list}\n\n${filed}${history.length ? `The user's past conversations closest to this task were in: ${history.join(', ')}.\n\n` : ''}Task: ${text.slice(0, 2000)}`;
+    try { recent = this.recent().filter((r) => listed.includes(r)).slice(0, 4); } catch {}
+    const facts = [
+      ...sig.named.map((r) => `- it names ${r}`),
+      ...sig.links.map((l) => `- it links ${l.url}, served from ${l.repos.join(' or ')}`),
+      ...sig.folders.map((f) => `- "${f.dir}" is a folder inside ${f.repo}${f.claimed.length ? `, and the docs of ${f.claimed.join(' and ')} point at that page (it may be built there)` : ''}`),
+      ...(sig.weak.length ? [`- weaker: ${sig.weak.map((x) => `"${x.word}" is part of ${x.name === x.repo.split('/').pop() ? x.repo : `${x.repo}'s folder ${x.name}`}`).join('; ')}`] : []),
+      ...sig.also.map((r) => `- ${r} also has a folder by that name`),
+    ];
+    const user = [
+      `Projects:\n${list}`,
+      ex.length ? `Where they filed earlier requests (file alike):\n${ex.map((e) => `- ${JSON.stringify(e.prompt.slice(0, 160))} → ${e.target}`).join('\n')}` : '',
+      facts.length ? `Signals in the request:\n${facts.join('\n')}` : '',
+      hist.lines.length ? `Their closest past chats (similarity, project, how it began):\n${hist.lines.join('\n')}` : '',
+      recent.length ? `Worked in lately, latest first: ${recent.join(', ')}` : '',
+      `Request: ${text.slice(0, 2000)}`,
+      typed ? `Asked which project this is for, they typed: ${JSON.stringify(typed.slice(0, 200))}. File it where that says.` : '',
+    ].filter(Boolean).join('\n\n');
     let j: any;
-    try {
-      const out = await this.ask(PICK_SYSTEM.replace('${TOPICS}', topics.join(', ')), user);
-      j = JSON.parse(out.slice(out.indexOf('{'), out.lastIndexOf('}') + 1));
-    } catch { return null; }
+    for (let tries = 0; !j && tries < 2; tries++) {
+      try {
+        const out = await this.ask(PICK_SYSTEM.replace('${TOPICS}', topics.join(', ')), user);
+        j = JSON.parse(out.slice(out.indexOf('{'), out.lastIndexOf('}') + 1));
+      } catch (e: any) { this.onError(`picker: ${e?.message ?? e}`); }
+    }
+    if (!j || typeof j !== 'object') return null;
     const conf = Math.max(0, Math.min(1, Number(j.confidence) || 0));
     const why = String(j.why ?? '').slice(0, 140);
-    const sure = conf >= 0.75;
-    // The rest of what to offer: the projects of the closest past chats, then no project.
-    const more = (first: string) => dedupe([first, ...history, 'none']).slice(0, 5);
-    if (j.kind === 'none') return { mode: 'none', repo: '', sure, why: why || 'nothing to keep in a project', alternatives: [], choices: dedupe(['none', ...history]).slice(0, 5) };
+    const det = detOf(sig);
+    const alts = (Array.isArray(j.alternatives) ? j.alternatives : []).filter((r: any) => typeof r === 'string' && listed.includes(r)).slice(0, 3) as string[];
+    // What else to offer: the model's other candidates, what the prompt points at, the closest past chats, recent work.
+    const weak = dedupe(sig.weak.map((x) => x.repo));
+    const more = (first: string) => dedupe([first, ...alts, ...det, ...sig.also, ...weak.slice(0, 2), ...hist.repos.slice(0, 3), ...recent.slice(0, 2), 'none']).slice(0, 6);
+    const basis = (...more_: string[]) => [`model ${conf.toFixed(2)}`, ...more_].join(', ');
+    if (j.kind === 'none') return { mode: 'none', repo: '', sure: conf >= 0.75 && !det.length, why: why || 'nothing to keep in a project', conf, basis: basis(), alternatives: [], choices: more('none') };
     if (j.kind === 'folder' && topics.includes(j.new_topic)) {
-      const inside = repos.filter((r) => r.startsWith(j.new_topic + '/'));
-      return { mode: 'folder', repo: j.new_topic, sure, why: why || `spans the ${j.new_topic} projects`, alternatives: [], choices: dedupe([`folder:${j.new_topic}`, ...inside, 'none']).slice(0, 6) };
+      const inside = listed.filter((r) => r.startsWith(j.new_topic + '/'));
+      return { mode: 'folder', repo: j.new_topic, sure: conf >= 0.75, why: why || `spans the ${j.new_topic} projects`, conf, basis: basis(), alternatives: [], choices: dedupe([`folder:${j.new_topic}`, ...inside, 'none']).slice(0, 6) };
     }
-    if (typeof j.repo === 'string' && repos.includes(j.repo)) {
-      return { mode: 'repo', repo: j.repo, sure, why: why || 'picked by the model', alternatives: [], choices: more(j.repo) };
+    // Too little to go on ("keep going", "fix this"): never sure, however confident the model sounds.
+    const said = text.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 2 && !STOP.has(w)).length;
+    const vague = !det.length && said <= 2;
+    if (j.kind !== 'new' && typeof j.repo === 'string' && listed.includes(j.repo)) {
+      // The model alone is not enough to run without asking: something else has to agree with it. The prompt
+      // points at the project, the closest past chats were mostly there, or the only folder a word of the prompt
+      // is part of is there. Without that, only a confident pick for a full request that nothing argues against.
+      const share = (r: string) => hist.share.get(r) ?? 0, top = hist.repos[0];
+      const firm = dedupe([...sig.named, ...sig.links.flatMap((l) => l.repos)]);
+      const against = det.length > 0 && !det.includes(j.repo);
+      const rivals = weak.filter((r) => r !== j.repo);
+      const elsewhere = !!top && top !== j.repo && share(top) >= 0.5 && share(j.repo) < 0.2;
+      const backing = firm.includes(j.repo) || (det.includes(j.repo) && !elsewhere) ? 'the prompt' : top === j.repo && share(top) >= 0.4 ? 'past chats'
+        : weak.includes(j.repo) && !rivals.length && !elsewhere && conf >= 0.85 ? 'a folder name' : '';
+      const sure = conf >= 0.75 && !against && !vague && (!!backing || (conf >= 0.9 && said > 4 && !rivals.length && !elsewhere));
+      return { mode: 'repo', repo: j.repo, sure, why: why || 'picked by the model', conf, basis: basis(...(backing ? [`backed by ${backing}`] : []), ...(against ? ['against the prompt'] : []), ...(rivals.length ? [`rivals ${rivals.join(' ')}`] : []), ...(elsewhere ? [`past chats in ${top}`] : [])),
+        alternatives: alts.map((repo) => ({ repo, score: 0 })), choices: more(j.repo) };
+    }
+    const last = recent[0] ?? hist.repos[0];
+    if (last && conf < 0.5 && !CHANGE.test(text)) {
+      return { mode: 'repo', repo: last, sure: false, why: 'it does not say what it is about; this is where you worked last', conf, basis: basis('vague'), alternatives: [], choices: more(last) };
     }
     const topic = topics.includes(j.new_topic) ? j.new_topic : newProject(text, repos).topic;
     const raw = String(j.new_name ?? '').toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 30);
     const taken = new Set(repos.map((r) => r.split('/').pop()));
     let name = raw || newProject(text, repos).repo.split('/')[1];
     for (let i = 2; taken.has(name); i++) name = `${name.replace(/-\d+$/, '')}-${i}`;
-    return { mode: 'new', repo: `${topic}/${name}`, sure, why: why || 'no listed project fits', alternatives: [], choices: more(`new:${topic}/${name}`) };
+    // A new project is only sure for something to build (not a question), with nothing pointing at an existing one.
+    return { mode: 'new', repo: `${topic}/${name}`, sure: conf >= 0.8 && !det.length && !weak.length && said >= 2 && (CHANGE.test(text) || !QUESTION.test(text)), why: why || 'no listed project fits', conf, basis: basis(), alternatives: [], choices: more(`new:${topic}/${name}`) };
   }
 
-  /** Repo profiles, re-embedded when the repo changed (or once a day for repos not on this Mac). */
-  private async profiles(repos: string[]): Promise<Map<string, Float32Array>> {
-    const stale: string[] = [];
+  /** Card texts, re-embedded when they change. */
+  private async profiles(repos: string[], cards: Map<string, Card>): Promise<Map<string, Float32Array>> {
+    const stale: [string, string][] = [];
     for (const r of repos) {
-      let at = 0;
-      try { at = statSync(join(this.root, r, '.git', 'index')).mtimeMs; } catch { at = Math.floor(Date.now() / 86400000); }
+      const text = profile(r, this.root, cards.get(r) ?? EMPTY), at = text.length * 1000003 + [...text.slice(0, 400)].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 1000003, 7);
       const have = this.vecs.get(r);
-      if (!have || have.at !== at) { stale.push(r); this.vecs.set(r, { at, v: have?.v ?? new Float32Array() }); }
+      if (!have || have.at !== at) { stale.push([r, text]); this.vecs.set(r, { at, v: have?.v ?? new Float32Array() }); }
     }
     for (let i = 0; i < stale.length; i += 16) {
       const batch = stale.slice(i, i + 16);
-      const out = await this.embed(batch.map((r) => `search_document: ${profile(r, this.root)}`));
-      batch.forEach((r, j) => { this.vecs.get(r)!.v = unit(out[j]); });
+      const out = await this.embed(batch.map(([, t]) => `search_document: ${t}`));
+      batch.forEach(([r], j) => { this.vecs.get(r)!.v = unit(out[j]); });
     }
     return new Map(repos.map((r) => [r, this.vecs.get(r)!.v]));
   }
 
   private async decide(prompt: string, repos: string[]): Promise<Guess> {
     const text = prompt.trim();
-    // 1. Named in the prompt. A name inside a longer one doesn't count ("qviewer" in "qviewer-app").
-    const named = namedIn(text, repos);
+    const cards = this.cards(repos);
+    const sig = signals(text, repos, cards);
+    const named = sig.named;
     const reading = READING.test(text) || (QUESTION.test(text) && !CHANGE.test(text));
-    if (named.length === 1) {
-      return { mode: 'repo', repo: named[0], sure: true, why: `the prompt names ${named[0].split('/').pop()}`, alternatives: [], choices: [named[0]] };
-    }
-    if (named.length > 1) {
-      const names = named.map((r) => r.split('/').pop()).join(', ');
+    // Several named projects of one topic folder, only to read: the whole folder.
+    if (named.length > 1 && !sig.links.length) {
       const tops = [...new Set(named.map((r) => r.split('/')[0]))];
-      // Several projects of one topic folder: the whole folder, sure when it only reads.
-      if (tops.length === 1) {
-        return { mode: 'folder', repo: tops[0], sure: reading && !CHANGE.test(text), why: `the prompt names ${names}, all in ${tops[0]}`,
+      if (tops.length === 1 && reading && !CHANGE.test(text)) {
+        return { mode: 'folder', repo: tops[0], sure: true, why: `the prompt names ${named.map((r) => r.split('/').pop()).join(', ')}, all in ${tops[0]}`,
           alternatives: named.map((repo) => ({ repo, score: 1 })), choices: dedupe([`folder:${tops[0]}`, ...named]).slice(0, 6) };
       }
-      return { mode: 'repo', repo: named[0], sure: false, why: `the prompt names ${names}, in different folders`, alternatives: named.slice(1).map((repo) => ({ repo, score: 1 })), choices: dedupe([...named, 'none']).slice(0, 6) };
     }
     // A topic folder named as a whole: "all my poker projects", "markets/".
     for (const t of topicsOf(repos)) {
@@ -250,39 +486,46 @@ export class Guesser {
       const inside = repos.filter((r) => r.startsWith(t + '/'));
       return { mode: 'folder', repo: t, sure: !CHANGE.test(text), why: `the prompt names the ${t} folder`, alternatives: [], choices: dedupe([`folder:${t}`, ...inside]).slice(0, 6) };
     }
-    // 2. The picker model, told which projects the closest past chats were in.
-    let past: { project: string; score: number }[] = [];
-    if (this.related) try { past = await this.related(text); } catch {}
-    const history = [...new Set(past.filter((h) => h.score >= 0.6).map((h) => repoForProject(h.project, repos)).filter((r): r is string => !!r))].slice(0, 5);
-    const picked = await this.byModel(text, repos, history);
+    const hist = await this.history(text, repos, cards);
+    // Everything the prompt points at is one project, and the user's past chats don't say otherwise: that one.
+    const det = detOf(sig);
+    const firm = named.length > 0 || sig.links.length > 0 || sig.folders.some((f) => f.strong);
+    if (det.length === 1 && firm) {
+      const top = hist.repos[0];
+      const elsewhere = top && top !== det[0] && (hist.share.get(top) ?? 0) >= 0.5 && (hist.share.get(det[0]) ?? 0) < 0.2;
+      if (!elsewhere || named.length) {
+        return { mode: 'repo', repo: det[0], sure: !elsewhere, why: whyOf(sig), basis: named.length ? 'named' : sig.links.length ? 'link' : 'folder', alternatives: sig.also.map((repo) => ({ repo, score: 0 })),
+          choices: dedupe([det[0], ...sig.also, ...(elsewhere ? hist.repos.slice(0, 2) : [])]) };
+      }
+    }
+    // The picker model, with the signals, the closest past chats and recent work.
+    const picked = await this.byModel(text, repos, cards, sig, hist);
     if (picked) return picked;
-    // 3. Fallback when the model can't be reached: a plain question needs no project; otherwise meaning and
-    // history on this Mac. Never sure.
-    if (QUESTION.test(text) && !BUILD.test(text)) return { mode: 'none', repo: '', sure: false, why: 'reads as a question', alternatives: [], choices: dedupe(['none', ...history]).slice(0, 5) };
+    // No model. What the prompt points at, unsure; a plain question needs no project; else meaning and history.
+    if (det.length) {
+      const tops = [...new Set(named.map((r) => r.split('/')[0]))];
+      if (named.length > 1 && tops.length === 1) {
+        return { mode: 'folder', repo: tops[0], sure: false, why: `the prompt names ${named.map((r) => r.split('/').pop()).join(', ')}, all in ${tops[0]}`,
+          alternatives: named.map((repo) => ({ repo, score: 1 })), choices: dedupe([`folder:${tops[0]}`, ...named]).slice(0, 6) };
+      }
+      return { mode: 'repo', repo: det[0], sure: false, why: whyOf(sig), alternatives: det.slice(1).map((repo) => ({ repo, score: 1 })), choices: dedupe([...det, ...sig.also, ...hist.repos.slice(0, 2), 'none']).slice(0, 6) };
+    }
+    if (QUESTION.test(text) && !BUILD.test(text)) return { mode: 'none', repo: '', sure: false, why: 'reads as a question', alternatives: [], choices: dedupe(['none', ...hist.repos]).slice(0, 5) };
     const scores = new Map<string, number>(repos.map((r) => [r, 0]));
-    let meaningTop = 0;
     try {
       const [q] = await this.embed([`search_query: ${text}`]);
       const qv = unit(q);
-      for (const [r, v] of await this.profiles(repos)) {
-        const s = dot(qv, v);
-        scores.set(r, s);
-        meaningTop = Math.max(meaningTop, s);
-      }
+      for (const [r, v] of await this.profiles(repos, cards)) scores.set(r, dot(qv, v));
     } catch { /* Ollama down: history alone */ }
     const votes = new Map<string, number>();
-    if (past.length) {
-      try {
-        let total = 0;
-        for (const h of past) {
-          const r = repoForProject(h.project, repos);
-          if (!r || h.score < 0.55) continue;
-          votes.set(r, (votes.get(r) ?? 0) + h.score);
-          total += h.score;
-        }
-        for (const [r, v] of votes) scores.set(r, (scores.get(r) ?? 0) + 0.12 * (v / total));
-      } catch {}
+    let total = 0;
+    for (const h of hist.past) {
+      const r = repoForProject(h.project, repos);
+      if (!r || h.score < 0.55) continue;
+      votes.set(r, (votes.get(r) ?? 0) + h.score);
+      total += h.score;
     }
+    for (const [r, v] of votes) scores.set(r, (scores.get(r) ?? 0) + 0.12 * (v / total));
     const ranked = [...scores].sort((a, b) => b[1] - a[1]);
     const [top, second] = ranked;
     const alternatives = ranked.slice(1, 4).map(([repo, score]) => ({ repo, score: round(score) }));
@@ -301,9 +544,33 @@ export class Guesser {
       choices: dedupe([top[0], ...alternatives.slice(0, 2).map((a) => a.repo), 'none']),
     };
   }
+
+  /** What the user typed when asked "which project": a name, a folder inside one, a link, or a description.
+   *  Null when it can't be told (the caller asks again; the guess the user turned down is not used). */
+  async resolveAnswer(answer: string, prompt: string, repos: string[]): Promise<string | null> {
+    const said = answer.trim();
+    if (!said) return null;
+    const direct = parseChoice(said, repos);
+    if (direct) return direct;
+    const cards = this.cards(repos);
+    const sig = signals(said, repos, cards);
+    const det = detOf(sig);
+    if (det.length === 1) return det[0];
+    const m = said.match(/^new[: ]+([a-z]+\/[a-z0-9][a-z0-9-]{0,39})$/i);
+    if (m) return `new:${m[1].toLowerCase()}`;
+    const g = await this.byModel(prompt.trim(), repos, cards, sig, await this.history(`${said}\n${prompt.trim()}`, repos, cards), said);
+    // A shaky reading of the answer is no answer: better to ask again.
+    if (!g || (g.conf ?? 0) < 0.6 || (g.mode === 'repo' && det.length > 1 && !det.includes(g.repo))) return null;
+    return target(g);
+  }
 }
 
 const dedupe = (xs: string[]) => [...new Set(xs.filter(Boolean))];
+/** The projects a prompt's own signals point at. */
+const detOf = (s: Signals) => dedupe([...s.named, ...s.links.flatMap((l) => l.repos), ...s.folders.flatMap((f) => [...f.claimed, f.repo])]);
+const whyOf = (s: Signals) => s.named.length ? `the prompt names ${s.named.map((r) => r.split('/').pop()).join(', ')}`
+  : s.links.length ? `${s.links[0].url} is served from ${s.links[0].repos[0]}`
+  : s.folders.length ? `${s.folders[0].dir} is a folder in ${s.folders[0].repo}` : '';
 
 /** Repos whose name the prompt uses, longest first, leaving out a name found only inside a longer one's match. */
 export function namedIn(text: string, repos: string[]): string[] {

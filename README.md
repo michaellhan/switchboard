@@ -96,6 +96,16 @@ The dashboard and the apps share one set of features:
   the button says so). The dashboard uses the browser's dictation, so the button is only there on https, and the
   browser may send the audio to its own speech service.
 - `/` in a message box lists saved prompts; `@` lists the project's files.
+- **Auto project**: leave the project on Auto and switchboard works out where the request belongs. It goes by a
+  project's name in the request, a link to a page a project serves (`michael-han.com/stat110`), the name of a folder
+  only one project has (`getsports` inside the website), and your closest past chats; when those agree it just runs.
+  Otherwise a small model reads a card for every project (what it is, its folders and pages, where it is live, recent
+  commits; each Mac sends the cards for the repos it has) and its pick runs without asking only when something else
+  agrees with it. When it isn't sure it asks "Which project is this for?" with the likely ones to tap; you can also
+  type a name, a page or a link, and an answer it can't place is asked again rather than run on the guess you turned
+  down. Your answers are remembered and shown to the model next time.
+  `node bin/guess-eval.ts` measures the guess against your own past requests (the first message of each past
+  conversation, labelled with the project it happened in) and the hand-labelled cases in `test/guess-cases.json`.
 - Changes shows the task's diff, file by file, and stays after the task is merged.
 - The agent's to-do list sits above the reply box while it works. A finished task shows its time and tokens.
 - Search the task list, pin, rename, archive, delete, run again, or edit and run as a new task (the ⋯ menu).

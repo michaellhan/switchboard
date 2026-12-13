@@ -317,12 +317,22 @@
       "local/sb-gemma4:12b"
     ],
     "repo_picker": {
-      "_doc": "Picks the project when a task's repo is left on Auto: this source's chat model reads the prompt and a one-line summary of each repo (plus the projects of the closest past chats). Spend counts toward that source's monthly cap. Without it, or when it fails, a local guess is used.",
+      "_doc": "Picks the project when a task's repo is left on Auto and the request itself doesn't settle it (a project's name, a link to its page, a folder only it has): this source's chat model reads the request, a card for each repo (what it is, its folders, where it is live, recent commits), the closest past chats and where earlier requests were filed. fallback: asked in order when the source can't answer (out of credit, no key, an outage). Spend counts toward the shared monthly cap. With no source answering, a local guess is used and the user is asked.",
       "source": "ou",
       "model": "glm-5.3-flash-uncensored",
       "usd_per_mtok": [
         0.11,
         0.45
+      ],
+      "fallback": [
+        {
+          "source": "openrouter",
+          "model": "z-ai/glm-5.3-flash",
+          "usd_per_mtok": [
+            0.074,
+            0.24
+          ]
+        }
       ]
     }
   }

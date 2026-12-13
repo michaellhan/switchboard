@@ -21,6 +21,7 @@ import { extras, codexArgs, codexEnv, codexHome, readKey, listModels, allowed, t
 import { readLinks, linkNote, type LinkFile } from './links.ts';
 import { Follower, Outbox, showPictures, renderShots, shrinkPic, uploadFile, showRules } from './follow.ts';
 import { checkRunner } from './features/automation-check.ts';
+import { card, type Card } from './guess.ts';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const HOME = homedir();
@@ -103,7 +104,10 @@ function freeMemPct(): number {
 
 const CODEX_BIN = process.env.SB_CODEX_BIN ?? (onPath('codex') || !existsSync(BUNDLED_CODEX) ? 'codex' : BUNDLED_CODEX);
 
-let caps = { vendors: [] as string[], repos: [] as string[], xcode: false, at: 0, models: {} as Record<string, string[]>, connectors: [] as string[] };
+let caps = { vendors: [] as string[], repos: [] as string[], xcode: false, at: 0, models: {} as Record<string, string[]>, connectors: [] as string[], cards: {} as Record<string, Card> };
+// What each repo here is (its README's opening, folders, live address), for the daemon's project guess: sent after
+// every refresh, since the daemon's own Mac may not have the repo.
+let cardsSent = -1;
 async function refreshCaps() {
   const vendors = await vendorsAvailable();
   // The app-server restarts when its flags change, so they are only looked at again while nothing runs.
@@ -116,7 +120,9 @@ async function refreshCaps() {
     const r = await run('claude', ['mcp', 'list'], 90000);
     if (r.code === 0) connectors = parseConnectors(r.out);
   } else connectors = [];
-  caps = { vendors, repos: listRepos(), xcode: existsSync('/Applications/Xcode.app'), at: now(), models, connectors };
+  const repos = listRepos(), cards: Record<string, Card> = {};
+  for (const r of repos) { try { cards[r] = card(r, PROJECTS); } catch {} }
+  caps = { vendors, repos, xcode: existsSync('/Applications/Xcode.app'), at: now(), models, connectors, cards };
   sweepAttachments();
 }
 
@@ -1062,7 +1068,9 @@ async function tick() {
     host: HOST, vendors: caps.vendors, repos: caps.repos, xcode: caps.xcode, running: [...running.keys()], models: caps.models,
     load: Number(load.toFixed(2)), freeMemPct: mem, room, maxRunning: lim.max_running, head: gitHead().slice(0, 7),
     apiKey: !!process.env.ANTHROPIC_API_KEY, connectors: caps.connectors,
+    ...(cardsSent !== caps.at ? { cards: caps.cards } : {}),
   });
+  if (res) cardsSent = caps.at;
   for (const d of res?.discard ?? []) if (!running.has(Number(d.id))) await discardTask(d);
   for (const q of res?.side ?? []) { sideBusy++; sideLine = sideLine.then(() => sideChat(q)).catch((e) => console.error(`side chat: ${e.message}`)).finally(() => { sideBusy--; }); }
   if (res?.task && res?.plan) {

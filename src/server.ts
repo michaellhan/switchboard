@@ -18,7 +18,7 @@ import { modelWarnings } from './models.ts';
 import { Costs } from './costs.ts';
 import { extras, isExtra, planExtra, uncensored, uncensoredFor, readKey, type UncSettings } from './extra.ts';
 import { Guesser, resolveTarget, target as guessTarget } from './guess.ts';
-import { wherePicks } from './features/where.ts';
+import { wherePicks, storedCard, whereHooks } from './features/where.ts';
 import { asMode, asKind, pickTools, splitAtts, MODES, type Att } from './session.ts';
 import { shapeEvent, exportLine } from './follow.ts';
 import { Brain } from './brain/db.ts';
@@ -275,26 +275,58 @@ const guesser = new Guesser(undefined, async (q) => {
   return related(brainRO, q, { limit: 25 });
 }, undefined, askPicker);
 guesser.examples = () => wherePicks(store.db);
+// Cards for repos the workers have (this Mac may not), and where the latest tasks ran.
+guesser.cardOf = (repo) => storedCard(store.db, repo);
+guesser.recent = () => [...new Set((store.db.prepare("SELECT repo FROM tasks WHERE parent IS NULL AND repo != '' AND repo_mode IN ('pick','guess') ORDER BY id DESC LIMIT 12").all() as any[]).map((r) => String(r.repo)))];
+whereHooks.resolve = (answer, prompt, repos) => guesser.resolveAnswer(answer, prompt, repos);
+guesser.onError = (m) => console.error(m);
 
+// The picker is asked at its source; when that source can't answer (no credit, no key, an outage) the next one in
+// repo_picker.fallback is asked instead, and a source that failed is left alone for a while (10 minutes after a
+// refusal such as "no credit", 1 minute after anything else) so a guess never waits on it twice.
+// max_tokens is generous because these models think before they answer: with too little, the thinking uses it all
+// and the reply comes back empty (about 1 call in 10 at 1500).
+const pickerDown = new Map<string, { until: number; why: string }>();
 async function askPicker(system: string, user: string): Promise<string> {
   const cfg = loadCfg();
   const pc = cfg.extra?.repo_picker;
-  const e = pc && extras(cfg)[pc.source];
-  if (!e) throw new Error('no repo picker configured');
-  if (e.monthly_cap_usd != null && hostedSpent(cfg) >= e.monthly_cap_usd) throw new Error('monthly budget used up');
-  const key = readKey(e);
-  if (!key) throw new Error(`no API key for ${e.name}`);
-  const r = await fetch(`${e.base_url.replace(/\/$/, '')}/chat/completions`, {
-    method: 'POST', signal: AbortSignal.timeout(45_000),
-    headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
-    body: JSON.stringify({ model: pc.model, temperature: 0, max_tokens: 1500, messages: [{ role: 'system', content: system }, { role: 'user', content: user }] }),
-  });
-  if (!r.ok) throw new Error(`picker ${r.status}`);
-  const j: any = await r.json();
-  const [pin, pout] = pc.usd_per_mtok ?? [0, 0];
-  const usd = ((j.usage?.prompt_tokens ?? 0) * pin + (j.usage?.completion_tokens ?? 0) * pout) / 1e6;
-  if (usd > 0) store.db.prepare('INSERT INTO spend (at, vendor, usd, note) VALUES (?,?,?,?)').run(now(), pc.source, usd, 'repo picker');
-  return j.choices?.[0]?.message?.content ?? '';
+  if (!pc) throw new Error('no repo picker configured');
+  const chain: { source: string; model: string; usd_per_mtok?: [number, number] }[] = [pc, ...(Array.isArray(pc.fallback) ? pc.fallback : [])];
+  if (hostedSpent(cfg) >= Math.min(...Object.values(extras(cfg)).map((e) => e.monthly_cap_usd ?? Infinity))) throw new Error('monthly budget used up');
+  const errors: string[] = [];
+  for (const c of chain) {
+    const e = extras(cfg)[c.source];
+    if (!e) { errors.push(`${c.source}: not configured`); continue; }
+    const down = pickerDown.get(c.source);
+    if (down && down.until > now()) { errors.push(`${e.name}: ${down.why}`); continue; }
+    const key = readKey(e);
+    if (e.key_file && !key) { errors.push(`${e.name}: no API key`); continue; }
+    try {
+      const r = await fetch(`${e.base_url.replace(/\/$/, '')}/chat/completions`, {
+        method: 'POST', signal: AbortSignal.timeout(30_000),
+        headers: { ...(key ? { authorization: `Bearer ${key}` } : {}), 'content-type': 'application/json' },
+        body: JSON.stringify({ model: c.model, temperature: 0, max_tokens: 4000, messages: [{ role: 'system', content: system }, { role: 'user', content: user }] }),
+      });
+      if (!r.ok) {
+        const refused = [401, 402, 403, 429].includes(r.status);
+        const why = r.status === 402 ? 'out of credit' : `answered ${r.status}`;
+        if (!down) console.error(`repo picker: ${e.name} ${why}${chain.length > 1 ? '; using the next source' : ''}`);
+        pickerDown.set(c.source, { until: now() + (refused ? 600 : 60), why });
+        errors.push(`${e.name}: ${why}`);
+        continue;
+      }
+      pickerDown.delete(c.source);
+      const j: any = await r.json();
+      const [pin, pout] = c.usd_per_mtok ?? [0, 0];
+      const usd = ((j.usage?.prompt_tokens ?? 0) * pin + (j.usage?.completion_tokens ?? 0) * pout) / 1e6;
+      if (usd > 0) store.db.prepare('INSERT INTO spend (at, vendor, usd, note) VALUES (?,?,?,?)').run(now(), c.source, usd, 'repo picker');
+      return j.choices?.[0]?.message?.content ?? '';
+    } catch (err: any) {
+      pickerDown.set(c.source, { until: now() + 60, why: 'did not answer' });
+      errors.push(`${e.name}: ${err?.name === 'TimeoutError' ? 'timed out' : err?.message ?? err}`);
+    }
+  }
+  throw new Error(errors.join('; ') || 'no repo picker configured');
 }
 
 function knownRepos(): string[] {
@@ -401,7 +433,7 @@ async function submitTask(b: any, t: number): Promise<Task> {
   const known = knownRepos();
   if (repo === '' || repo === 'auto') {
     const g = await guesser.guess(prompt, known);
-    repo = g.repo; repoMode = g.mode === 'new' ? 'new' : g.mode === 'none' ? 'none' : g.mode === 'folder' ? 'folder' : 'guess'; repoWhy = g.why;
+    repo = g.repo; repoMode = g.mode === 'new' ? 'new' : g.mode === 'none' ? 'none' : g.mode === 'folder' ? 'folder' : 'guess'; repoWhy = g.basis ? `${g.why} [${g.basis}]` : g.why;
     // Not sure: ask before it runs. A race, a split or a step of one goes with the guess (they start at once).
     if (!g.sure && g.choices.length > 1 && b.ask !== false && !b.race && !b.split && !b._multi && !b.parent) {
       repoMode = 'ask';
