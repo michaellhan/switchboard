@@ -20,6 +20,7 @@ struct QuotaView: View {
                     .buttonStyle(QuietButton())
                     .disabled(refreshing)
                 }
+                InsightQuotaLinks()
                 if let s = store.state {
                     LazyVGrid(columns: columns, alignment: .leading, spacing: 12) {
                         ForEach(["claude", "codex", "agy"], id: \.self) { id in

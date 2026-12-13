@@ -3,11 +3,15 @@ import SwiftUI
 /// What the main pane shows.
 enum Route: Hashable {
     case compose, task(Int), quota, settings
+    /// Usage history and project memory (Insight.swift).
+    case insight(InsightPage)
 
     static var start: Route {
         switch UserDefaults.standard.string(forKey: "startRoute") {
         case "quota": .quota
         case "settings": .settings
+        case "usage": .insight(.usage)
+        case "memory": .insight(.memory(nil))
         default: .compose
         }
     }
@@ -70,6 +74,7 @@ struct RootView: View {
         }
         .background(Theme.bg)
         .tint(Theme.text)
+        .environment(\.openRoute, OpenRoute(go: go))
         .onAppear { if !store.configured { go(.settings) } }
         // Poll while the app is running; the daemon is on the local tailnet, so this is cheap. Behind other
         // apps it carries on at a slower pace: that is how a notification knows a task finished. An iPhone
@@ -101,6 +106,7 @@ struct RootView: View {
         case .task(let id): TaskDetailView(id: id, go: go).id(id)
         case .quota: QuotaView()
         case .settings: SettingsView()
+        case .insight(let page): InsightPane(page: page)
         }
     }
 }
