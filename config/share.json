@@ -1,0 +1,14 @@
+{
+  "_doc": "Share links: where a task's read-only page goes when you press Share. mode is dry (write the page to a folder on this Mac, publish nothing), git (commit it to the site's repo and push; the site's own deploy puts it up) or worker (hand it to the Cloudflare Worker in deploy/share-worker, which can truly delete). See docs/SPEC.md, Share links.",
+  "mode": "dry",
+  "base_url": "https://www.michael-han.com",
+  "path": "s",
+  "git": {
+    "remote": "https://github.com/michaellhan/michaellhan.github.io.git",
+    "branch": "main"
+  },
+  "worker": {
+    "endpoint": "https://www.michael-han.com/s",
+    "token_file": "~/.switchboard/share-token"
+  }
+}
