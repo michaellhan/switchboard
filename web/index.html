@@ -916,11 +916,12 @@ const dur = (s) => s < 60 ? `${Math.max(0, Math.round(s))}s` : s < 3600 ? `${Mat
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 const FINE = matchMedia('(pointer: fine)');
 
-// The markdown agents write: fenced code, lists, headings, tables, bold, inline code and links. Everything is
+// The markdown agents write: fenced code, lists, headings, tables, bold, italics, inline code and links. Everything is
 // escaped first, so nothing an agent prints can become markup.
 function inline(s) {
   return s.split('`').map((p, i) => i % 2 ? `<code>${esc(p)}</code>` : esc(p)
     .replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>')
+    .replace(/(^|[^*\w])\*([^*\s](?:[^*\n]*[^*\s])?)\*(?![*\w])/g, '$1<em>$2</em>')
     .replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>')).join('');
 }
 function prose(src) {
