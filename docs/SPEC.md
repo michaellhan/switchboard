@@ -87,6 +87,18 @@ Tasks (all need the `x-sb-token` header when `SB_TOKEN` is set, reads included):
   `~/.switchboard/attach/<task>/` and tells the agent the path, as reference material, not instructions. It logs one
   `info` line per link and posts `POST /api/links {task, links: [{url, ok, title, host, kind, bytes, note}]}`;
   `GET /api/links?task=<id>` returns `{links}` for the chips under the user's messages.
+- `GET /api/tasks/:id/live?v=&wait=`: the message being written right now, `{v, seq, text, thinking, base, last}`. With
+  `v` (the last answer's) and `wait` (seconds, 25 at most) the request is held until something changes. `base` is the
+  log line the message comes after: a client shows `text` as the last message until a `text` line with a higher id is
+  in the log. It lives in memory only; the worker sends it with `POST /api/tasks/:id/partial {seq, text, thinking, end}`
+  a few times a second. A daemon or worker without it behaves as before.
+- Log line kinds `thinking` (the model's reasoning; the task's events carry `text` and `secs`) and `picture` (carries
+  `attachments`). Reasoning is left out of the Markdown export; pictures are links in it.
+- Pictures from the agent: the worker gives each task `~/.switchboard/outbox/<task>/` (writable from the agent's
+  sandbox, outside the worktree), uploads what the agent saves there (10 a turn, 10 MB each, large or HEIC ones
+  converted to JPEG) and logs them with `POST /api/tasks/:id/pictures {ids}`, which makes the uploads the task's.
+  A file `NAME.shot` there (a local HTML file's full path, optionally `WIDTHxHEIGHT` on a second line) is rendered by
+  the worker into `NAME.png` with `bin/sb-shot.mjs --offline`, for agents whose sandbox can't run a browser.
 - `GET/POST /api/prompts {name, text}`, `POST /api/prompts/:id/delete`: saved prompts, typed as `/name`
 - `GET /api/files?repo=&q=`: the repo's tracked files matching what was typed after `@`
 - `POST /api/approvals/:id/decide {decision: allow|deny}`

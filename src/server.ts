@@ -19,6 +19,7 @@ import { Costs } from './costs.ts';
 import { extras, isExtra, planExtra, uncensored, uncensoredFor, readKey, type UncSettings } from './extra.ts';
 import { Guesser } from './guess.ts';
 import { asMode, asKind, pickTools, splitAtts, MODES, type Att } from './session.ts';
+import { shapeEvent, exportLine } from './follow.ts';
 import { Brain } from './brain/db.ts';
 import { related } from './brain/embed.ts';
 import type { Snapshot } from './pace.ts';
@@ -353,7 +354,7 @@ function repoFiles(repo: string): Promise<string[]> {
   }));
 }
 /** A task's conversation as Markdown: what was asked, what the agent said and did, and how it ended. */
-function exportMarkdown(task: Task): string {
+function exportMarkdown(task: Task, origin = ''): string {
   const out = [`# ${task.title ?? task.prompt.split('\n')[0]}`, '',
     `Task #${task.id} · ${task.repo || 'no repo'} · ${task.status}${task.vendor ? ` · ${task.vendor}/${task.model ?? ''}` : ''} · ${new Date(task.createdAt * 1000).toISOString().slice(0, 16).replace('T', ' ')} UTC`, '',
     '## You', '', task.prompt, ...task.attachments.map((a) => `\n_Attached: ${a.name}_`), ''];
@@ -362,6 +363,8 @@ function exportMarkdown(task: Task): string {
   for (const e of tasks.events(task.id, 0, 5000) as any[]) {
     if (e.kind === 'tool' || e.kind === 'step') { steps.push(e.text); continue; }
     if (['route', 'status', 'info', 'approval'].includes(e.kind)) continue;
+    const shown = exportLine(e, origin); // reasoning stays out; pictures are links
+    if (shown !== undefined) { if (shown) { flush(); out.push(shown, ''); } continue; }
     flush();
     const x = splitAtts(e.text);
     if (e.kind === 'user') out.push('## You', '', x.text, ...x.attachments.map((a) => `\n_Attached: ${a.name}_`), '');
@@ -485,7 +488,7 @@ async function handleTasks(req: IncomingMessage, res: ServerResponse, p: string,
     if (req.method === 'GET' && !action) {
       const after = Number(url.searchParams.get('after') ?? 0);
       const approvals = store.db.prepare('SELECT * FROM approvals WHERE task_id=? ORDER BY id').all(id);
-      const events = (tasks.events(id, after) as any[]).map((e) => { if (e.kind !== 'user') return e; const x = splitAtts(e.text); return x.attachments.length ? { ...e, ...x } : e; });
+      const events = (tasks.events(id, after) as any[]).map((e) => { if (e.kind !== 'user') return shapeEvent(e); const x = splitAtts(e.text); return x.attachments.length ? { ...e, ...x } : e; });
       send(res, 200, { task, events, approvals, messages: tasks.messages(id), todos: tasks.todos(id) });
       return true;
     }
@@ -496,7 +499,7 @@ async function handleTasks(req: IncomingMessage, res: ServerResponse, p: string,
         : { stat: null, files: [], text: '', truncated: false, at: 0 });
       return true;
     }
-    if (req.method === 'GET' && action === 'export') { send(res, 200, exportMarkdown(task), 'text/markdown; charset=utf-8'); return true; }
+    if (req.method === 'GET' && action === 'export') { send(res, 200, exportMarkdown(task, req.headers.host ? `http://${req.headers.host}` : ''), 'text/markdown; charset=utf-8'); return true; }
     if (req.method !== 'POST') return false;
     if (action === 'rename') {
       const title = String((await json()).title ?? '').trim().slice(0, 200);

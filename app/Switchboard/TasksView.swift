@@ -353,6 +353,8 @@ struct TaskDetailView: View {
     let id: Int
     let go: (Route) -> Void
     @StateObject private var actions = TaskActions()
+    /// The answer as it is being written (Follow.swift).
+    @StateObject private var feed = LiveFeed()
     @State private var task: TaskItem?
     @State private var events: [TaskEvent] = []
     @State private var messages: [SessionMessage] = []
@@ -481,6 +483,8 @@ struct TaskDetailView: View {
         }
         #endif
         .onChange(of: approvals) { rebuild() }
+        .onChange(of: feed.now) { rebuild() }
+        .task(id: "\(id) \(live)") { await feed.follow(id, live: live, store: store, seen: { events.last?.id ?? 0 }, reload: { await load() }) }
         // A running task is followed more closely than a finished one.
         .task(id: id) {
             while !Task.isCancelled {
@@ -708,6 +712,8 @@ struct TaskDetailView: View {
                 Markdown(text: text).equatable()
             }
             .contextMenu { CopyButton(text: text) }
+        case .shown(let text, let files):
+            ShownPictures(text: text, files: files)
         case .problem(let text):
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Image(systemName: "exclamationmark.triangle").font(.system(size: 12))
@@ -825,10 +831,12 @@ struct TaskDetailView: View {
     /// transcript follows them unless it has been scrolled away from its end.
     private func rebuild() {
         guard let t = task else { return }
-        let next = Transcript.blocks(t, events: events, approvals: approvals) { Names.vendor($0, store.state) }
+        let next = feed.apply(Transcript.blocks(t, events: events, approvals: approvals) { Names.vendor($0, store.state) }, events: events, task: t)
         guard next != blocks else { return }
         let follow = !ready || away == 0
-        withAnimation(ready && !still ? .timingCurve(0.2, 0.8, 0.2, 1, duration: 0.24) : nil) { blocks = next }
+        // A message that only grew (it is being written) is not a new block: nothing eases in.
+        let grew = next.map(\.id) == blocks.map(\.id)
+        withAnimation(ready && !still && !grew ? .timingCurve(0.2, 0.8, 0.2, 1, duration: 0.24) : nil) { blocks = next }
         ready = true
         if follow { chase += 1 }
     }

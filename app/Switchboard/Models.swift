@@ -330,10 +330,12 @@ struct TaskEvent: Decodable, Identifiable {
     let at: Double
     let kind: String
     let text: String
-    /// Files sent with a message (on `user` events).
+    /// Files sent with a message (on `user` events), or pictures the agent shows (on `picture` events).
     let attachments: [Attachment]
+    /// How long the model reasoned (on `thinking` events).
+    let secs: Double
 
-    enum CodingKeys: String, CodingKey { case id, at, kind, text, attachments }
+    enum CodingKeys: String, CodingKey { case id, at, kind, text, attachments, secs }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -342,6 +344,7 @@ struct TaskEvent: Decodable, Identifiable {
         kind = try c.decode(String.self, forKey: .kind)
         text = try c.decode(String.self, forKey: .text)
         attachments = (try? c.decodeIfPresent([Attachment].self, forKey: .attachments)) ?? []
+        secs = (try? c.decodeIfPresent(Double.self, forKey: .secs)) ?? 0
     }
 }
 

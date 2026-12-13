@@ -5,7 +5,7 @@ import Foundation
 
 /// One thing the agent did, on one line: "$ npm test", "Edit src/a.ts", "Gmail · search threads in:inbox".
 struct Step: Identifiable, Equatable {
-    enum Kind { case cmd, edit, look, tool, note, ask }
+    enum Kind { case cmd, edit, look, tool, note, ask, think }
     enum Icon { case term, edit, look, tool, dot }
 
     let id: Int
@@ -21,6 +21,8 @@ struct Step: Identifiable, Equatable {
     var at: Double?
     /// The entry as logged, for the tooltip.
     var full = ""
+    /// How long the model reasoned, for a `think` step (its text is the reasoning).
+    var secs: Double = 0
 
     private static let shell = #/\$ ([\s\S]*?)(?: → exit (\S+))?/#
     private static let argument = #/"(?:command|file_path|path|pattern|query|url|description|prompt)":"((?:[^"\\]|\\.)*)/#
@@ -42,6 +44,11 @@ struct Step: Identifiable, Equatable {
             kind = .note
             text = Names.status[s] ?? s
             at = e.at
+            return
+        case "thinking":
+            kind = .think
+            text = s
+            secs = e.secs
             return
         case "tool", "step":
             break
@@ -117,6 +124,9 @@ struct Work: Equatable {
             lead = (n(.cmd) > 0 ? "Ran" : n(.edit) > 0 ? "Made" : n(.look) > 0 ? "Did" : "Took") + " "
             strong = did.joined(separator: " · ")
             took = rows[rows.count - 1].at - rows[0].at
+        } else if steps.allSatisfy({ $0.kind == .think }) {
+            lead = "Thought for "
+            strong = When.took(steps.reduce(0) { $0 + $1.secs })
         } else if let m = route.prefixMatch(of: Self.picked) {
             lead = "Picked up by "
             strong = name(String(m.2))
@@ -127,7 +137,7 @@ struct Work: Equatable {
         } else if let status = rows.last(where: { $0.kind == "status" }) {
             lead = Names.status[status.text] ?? status.text
         } else {
-            let line = rows[rows.count - 1].text.prefix { !$0.isNewline }
+            let line = (rows.last { $0.kind != "thinking" } ?? rows[rows.count - 1]).text.prefix { !$0.isNewline } // never the reasoning: it stays folded
             lead = line.prefix(1).uppercased() + line.dropFirst()
         }
     }
@@ -142,6 +152,8 @@ struct Block: Identifiable, Equatable {
         /// The agent's prose. `who` puts its name above: the first thing it says after the user spoke.
         case said(String, who: Bool)
         case problem(String)
+        /// Pictures the agent saved for the user to see, with a caption if it gave one.
+        case shown(String, files: [Attachment])
         case card(title: String, text: String)
         case approval(Approval)
         /// A finished plan, waiting for a go-ahead.
@@ -161,7 +173,7 @@ enum Transcript {
     ]
     /// What the agent did, and switchboard's own housekeeping. Each folds into a line, and the two fold apart,
     /// so a note is never buried under steps.
-    private static let steps: Set<String> = ["tool", "step", "approval"]
+    private static let steps: Set<String> = ["tool", "step", "approval", "thinking"]
     private static let notes: Set<String> = ["info", "route", "status"]
 
     static func blocks(_ t: TaskItem, events: [TaskEvent], approvals: [Approval], name: (String) -> String) -> [Block] {
@@ -198,6 +210,8 @@ enum Transcript {
             case "review":
                 out.append(Block(id: "e\(e.id)", kind: .card(title: "Second opinion", text: e.text)))
                 afterProse = false
+            case "picture":
+                if !e.attachments.isEmpty { out.append(Block(id: "e\(e.id)", kind: .shown(e.text, files: e.attachments))) }
             default:
                 out.append(Block(id: "e\(e.id)", kind: .said(e.text, who: !afterProse && t.vendor != nil)))
                 afterProse = true

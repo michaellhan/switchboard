@@ -222,6 +222,8 @@ struct StepRow: View {
             }
             .font(.system(size: 13))
             .foregroundStyle(Theme.warn)
+        case .think:
+            ThoughtRow(step: step)
         default:
             HStack(spacing: 8) {
                 Image(systemName: symbol).font(.system(size: step.icon == .dot ? 4 : 11)).frame(width: 14, height: 14)

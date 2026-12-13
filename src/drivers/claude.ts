@@ -6,23 +6,27 @@ import { createInterface } from 'node:readline';
 import type { Driver, RunOpts, RunResult } from './types.ts';
 import { RATE_LIMIT_RE, SHOWN } from './types.ts';
 import { parseRateLimitEvent } from '../readers/claude.ts';
+import { withSecs } from '../follow.ts';
 
 // ask mode: Bash runs inside Claude Code's sandbox (writes limited to the worktree, network off) and is
 // auto-approved there; edits inside the worktree are auto-accepted; anything else asks the phone.
 // auto mode: the same sandbox, but Claude Code's own classifier decides instead of the phone.
 // bypass mode: no sandbox and no prompts. plan mode (and reviewers): read-only.
 const SANDBOX = { sandbox: { enabled: true, autoAllowBashIfSandboxed: true } };
+// The task's outbox is outside the worktree: sandboxed commands may write there too.
+const sandboxFor = (o: RunOpts) => (o.writeDirs?.length ? { sandbox: { ...SANDBOX.sandbox, filesystem: { allowWrite: o.writeDirs } } } : SANDBOX);
 
 export function claudeArgs(o: RunOpts): string[] {
   const a = ['-p', '--output-format', 'stream-json', '--input-format', 'stream-json', '--verbose', '--model', o.model];
   const mode = o.readOnly ? 'plan' : o.mode ?? 'ask';
   if (mode === 'plan') a.push('--permission-mode', 'plan', '--permission-prompts', 'none');
   else if (mode === 'bypass') a.push('--dangerously-skip-permissions');
-  else a.push('--permission-mode', mode === 'auto' ? 'auto' : 'acceptEdits', '--settings', JSON.stringify(SANDBOX),
+  else a.push('--permission-mode', mode === 'auto' ? 'auto' : 'acceptEdits', '--settings', JSON.stringify(sandboxFor(o)),
     '--permission-prompt-tool', 'stdio', '--permission-prompts', 'host');
   if (o.tools?.allow.length) a.push('--allowedTools', o.tools.allow.join(','));
   if (o.tools?.deny.length) a.push('--disallowedTools', o.tools.deny.join(','));
   for (const d of o.addDirs ?? []) a.push('--add-dir', d);
+  if (o.onPartial) a.push('--include-partial-messages'); // text and reasoning as they are written (stream_event lines)
   if (o.schema) a.push('--json-schema', JSON.stringify(o.schema));
   if (o.sessionId) { a.push('--resume', o.sessionId); if (o.fork) a.push('--fork-session'); }
   if (o.billing === 'api') {
@@ -48,6 +52,34 @@ export function claudeTodos(input: any): { text: string; status: string }[] | nu
   return input.todos.filter((t: any) => t && typeof t.content === 'string').map((t: any) => ({ text: t.content, status: t.status === 'completed' || t.status === 'in_progress' ? t.status : 'pending' }));
 }
 
+/** Follows the stream_event lines of --include-partial-messages: reports the text or reasoning being written,
+ *  whole so far, and times each reasoning block. A subagent's words are left out: they are not the answer. */
+export function claudePartials(o: Pick<RunOpts, 'onPartial'>, now: () => number = Date.now) {
+  let kind: 'text' | 'thinking' | null = null, buf = '', t0 = 0;
+  const took: number[] = [];
+  return {
+    event(d: any) {
+      if (d.parent_tool_use_id) return;
+      const ev = d.event ?? {};
+      if (ev.type === 'content_block_start') {
+        const t = ev.content_block?.type;
+        kind = t === 'text' || t === 'thinking' ? t : null;
+        buf = String((kind === 'text' ? ev.content_block.text : kind === 'thinking' ? ev.content_block.thinking : '') ?? '');
+        if (kind === 'thinking') { t0 = now(); o.onPartial?.('thinking', buf || '…'); }
+        else if (kind === 'text' && buf) o.onPartial?.('text', buf);
+      } else if (ev.type === 'content_block_delta' && kind) {
+        const add = kind === 'text' ? (ev.delta?.type === 'text_delta' ? ev.delta.text : '') : (ev.delta?.type === 'thinking_delta' ? ev.delta.thinking : '');
+        if (add) { buf += add; o.onPartial?.(kind, buf); }
+      } else if (ev.type === 'content_block_stop') {
+        if (kind === 'thinking') { took.push((now() - t0) / 1000); o.onPartial?.('thinking', ''); }
+        kind = null; buf = '';
+      }
+    },
+    /** Seconds the next finished reasoning block took; 0 when it wasn't seen being written. */
+    secs: () => took.shift() ?? 0,
+  };
+}
+
 export const claudeDriver = (bin = 'claude'): Driver => ({
   vendor: 'claude',
   run: (o) => new Promise<RunResult>((resolve) => {
@@ -63,6 +95,7 @@ export const claudeDriver = (bin = 'claude'): Driver => ({
     const timer = setTimeout(() => { p.kill('SIGINT'); setTimeout(() => p.kill('SIGKILL'), 10000); }, o.timeoutMs);
     o.signal?.addEventListener('abort', () => { p.kill('SIGINT'); setTimeout(() => p.kill('SIGKILL'), 10000); });
     const write = (obj: any) => { try { p.stdin.write(JSON.stringify(obj) + '\n'); } catch {} };
+    const parts = claudePartials(o);
 
     p.stderr.on('data', (d) => { stderr = (stderr + d).slice(-4000); });
     createInterface({ input: p.stdout }).on('line', async (line) => {
@@ -73,9 +106,13 @@ export const claudeDriver = (bin = 'claude'): Driver => ({
         case 'assistant':
           for (const c of d.message?.content ?? []) {
             if (c.type === 'text' && c.text) o.onEvent('text', c.text);
+            else if (c.type === 'thinking') { if (!d.parent_tool_use_id) { const secs = parts.secs(), said = String(c.thinking ?? '').trim(); if (said || secs >= 5) o.onEvent('thinking', withSecs(said, secs)); } }
             else if (c.type === 'tool_use' && c.name === 'TodoWrite' && claudeTodos(c.input)) o.onEvent('todo', JSON.stringify(claudeTodos(c.input)));
             else if (c.type === 'tool_use') o.onEvent('tool', `${c.name} ${JSON.stringify(c.input).slice(0, 400)}`);
           }
+          break;
+        case 'stream_event':
+          parts.event(d);
           break;
         case 'rate_limit_event': {
           const snaps = parseRateLimitEvent(d, Math.floor(Date.now() / 1000));
