@@ -8,7 +8,8 @@ import { fileURLToPath } from 'node:url';
 import { claudeDriver } from './drivers/claude.ts';
 import { codexDriver } from './drivers/codex.ts';
 import { agyDriver } from './drivers/agy.ts';
-import { SHOWN, type Driver, type RunOpts, type RunResult, type SentFile } from './drivers/types.ts';
+import { SHOWN, NO_ONE, type Driver, type RunOpts, type RunResult, type SentFile, type Asked } from './drivers/types.ts';
+import { asEffort, nearestEffort, agyModel, parseQuestionBlock, stripQuestionBlock, answerMessage, noAnswer, questionRules, type Question } from './control.ts';
 import { CodexClient } from './readers/codex.ts';
 import * as G from './git.ts';
 import { REVIEW_SCHEMA, reviewPrompt, cleanReview, fixPrompt, type Review } from './review.ts';
@@ -105,6 +106,8 @@ const CODEX_BIN = process.env.SB_CODEX_BIN ?? (onPath('codex') || !existsSync(BU
 let caps = { vendors: [] as string[], repos: [] as string[], xcode: false, at: 0, models: {} as Record<string, string[]>, connectors: [] as string[] };
 async function refreshCaps() {
   const vendors = await vendorsAvailable();
+  // The app-server restarts when its flags change, so they are only looked at again while nothing runs.
+  if (vendors.includes('codex') && (!caps.at || running.size === 0)) { const a = await codexAskArgs(); codexAsks = a.length > 0; codexClient.configure(a, {}); }
   const models = await offeredModels(vendors);
   if (!process.env.SB_VENDORS) await addExtras(vendors, models);
   // The claude.ai connectors (Gmail, Google Calendar, …) this Mac's Claude Code has. A failed check keeps the last list.
@@ -186,9 +189,33 @@ async function offeredModels(vendors: string[]): Promise<Record<string, string[]
       const res = await codexClient.request('model/list', {}, 30000);
       const ids = (res?.data ?? []).map((m: any) => m.id ?? m.model).filter(Boolean);
       if (ids.length) out.codex = ids;
+      for (const m of res?.data ?? []) CODEX_EFFORTS[m.id ?? m.model] = (m.supportedReasoningEfforts ?? []).map((e: any) => e?.reasoningEffort ?? e).filter((e: any) => typeof e === 'string');
     } catch {}
   }
   return out;
+}
+
+// Codex's request_user_input tool (a question the user answers by tapping) is behind a feature flag outside its
+// own plan mode. It is turned on for the app-server when this Codex knows the flag: an unknown one stops it.
+// SB_CODEX_ASK=0 leaves it off, and Codex asks with a ```question block like the vendors that have no such tool.
+const ASK_FLAG = 'default_mode_request_user_input';
+async function codexAskArgs(): Promise<string[]> {
+  if (process.env.SB_CODEX_ASK === '0') return [];
+  const r = await run(CODEX_BIN, ['features', 'list'], 20000);
+  return r.code === 0 && r.out.split('\n').some((l) => l.trim().split(/\s+/)[0] === ASK_FLAG) ? ['--enable', ASK_FLAG] : [];
+}
+let codexAsks = false;
+/** The question tool of its own that an agent has in a run, where switchboard can answer it. */
+const askTool = (vendor: string, mode: Mode) => (vendor === 'claude' ? (mode === 'ask' || mode === 'auto' ? 'AskUserQuestion' : null) : vendor === 'codex' && codexAsks ? 'request_user_input' : null);
+/** The reasoning efforts each Codex model takes, from its model list. */
+const CODEX_EFFORTS: Record<string, string[]> = {};
+/** The effort as a vendor takes it: Codex gets the nearest level its model supports, Antigravity the same model
+ *  at that level (its ids end in the level), Claude the level as it is. */
+function tuned(vendor: string, o: RunOpts): RunOpts {
+  if (!o.effort) return o;
+  if (vendor === 'agy') return { ...o, model: agyModel(o.model, asEffort(o.effort), caps.models.agy ?? []), effort: null };
+  if (vendor === 'codex') return { ...o, effort: nearestEffort(asEffort(o.effort), CODEX_EFFORTS[o.model]) };
+  return o;
 }
 
 // --- drivers -----------------------------------------------------------------
@@ -199,7 +226,7 @@ const withModels = (vendor: string, d: Driver): Driver => ({
   run: (o) => {
     const m = resolveModel(o.model, caps.models[vendor] ?? []);
     if (m && m !== o.model) o.onEvent?.('info', `${vendor} has no model "${o.model}"; using ${m}`);
-    return d.run(m ? { ...o, model: m } : o);
+    return d.run(tuned(vendor, m ? { ...o, model: m } : o));
   },
 });
 const DRIVERS: Record<string, Driver> = { claude: claudeDriver(), codex: withModels('codex', codexDriver(codexClient)), agy: withModels('agy', agyDriver()) };
@@ -220,12 +247,13 @@ const withSpend = (vendor: string, d: Driver): Driver => ({
 
 /** One agent run for a task, with its time, tokens and money added to the task's totals. */
 async function meter(r: Run, vendor: string, o: RunOpts): Promise<RunResult> {
-  const t0 = Date.now();
+  const t0 = Date.now(), w0 = r.waitedMs;
   r.box.turn();
   const res = await DRIVERS[vendor].run(o);
   r.follow.stop();
   await r.show(true); // the pictures this turn left in the outbox
-  api('POST', `/api/tasks/${r.t.id}/usage`, { secs: (Date.now() - t0) / 1000, tokensIn: res.tokens?.in ?? 0, tokensOut: res.tokens?.out ?? 0, usd: res.paidUsd ?? res.costUsd ?? 0 }).catch(() => {});
+  // Time spent waiting for the user to answer a question isn't the agent's.
+  api('POST', `/api/tasks/${r.t.id}/usage`, { secs: Math.max(0, Date.now() - t0 - (r.waitedMs - w0)) / 1000, tokensIn: res.tokens?.in ?? 0, tokensOut: res.tokens?.out ?? 0, usd: res.paidUsd ?? res.costUsd ?? 0 }).catch(() => {});
   return res;
 }
 
@@ -238,6 +266,9 @@ for (const id of Object.keys(extras(routingCfg()))) DRIVERS[id] = withSpend(id, 
 
 // --- task execution --------------------------------------------------------
 const running = new Map<number, Promise<void>>();
+/** Tasks waiting for the user to answer a question (and how many questions): they hold no slot meanwhile. */
+const asking = new Map<number, number>();
+const ASK_TIMEOUT_S = Number(process.env.SB_ASK_TIMEOUT_S ?? 12 * 3600);
 
 /** Said to an agent whose turn was stopped for a message: without it Claude reads the stopped tool call as refused. */
 const CUT_OFF = '(Your last step was cut off so this message could reach you. Nothing was declined. Take the message into account, redo the step that was cut off if you still need it, and carry on with the task.)';
@@ -262,9 +293,15 @@ class Run {
   follow: Follower;
   shows: Promise<void> = Promise.resolve();
   showing = false;
+  /** The reasoning effort for the next turn (null: the vendor's default), and the model the user picked for it. */
+  effort: string | null;
+  pin: { vendor: string; model: string } | null = null;
+  /** How long this run has waited for the user to answer questions. */
+  waitedMs = 0;
   constructor(t: Task) {
     this.t = t;
     this.mode = asMode(t.mode);
+    this.effort = t.effort ?? null;
     this.box = new Outbox(join(OUTBOX, String(t.id)));
     this.follow = new Follower({ post: (p) => api('POST', `/api/tasks/${t.id}/partial`, p), drain: () => this.drain(), from: Date.now() });
     this.timer = setInterval(() => { this.flush(); if (!this.showing) this.show(); }, 2000);
@@ -290,7 +327,47 @@ class Run {
     const dir = join(ATTACH, String(this.t.id));
     return { mode: this.mode, tools: vendor === 'claude' ? toolRules(this.t.tools ?? [], caps.connectors, this.mode) : undefined,
       addDirs: vendor === 'claude' ? [...(existsSync(dir) ? [dir] : []), this.box.dir] : undefined,
-      writeDirs: [this.box.dir], onPartial: (k: 'text' | 'thinking', x: string) => this.follow.partial(k, x) };
+      writeDirs: [this.box.dir], onPartial: (k: 'text' | 'thinking', x: string) => this.follow.partial(k, x),
+      effort: this.effort, ask: (qs: Question[]) => this.ask(vendor, qs) };
+  }
+  /** Put an agent's question to the user and wait for the answer, as long as it takes up to 12 hours. orMessage:
+   *  a message the user sends instead ends the wait (the agent's turn is over, so the message is the reply). */
+  async ask(vendor: string, qs: Question[], signal: AbortSignal = this.ac.signal, orMessage = false): Promise<Asked & { message?: boolean }> {
+    let id = 0;
+    try {
+      const made = await api('POST', '/api/questions', { taskId: this.t.id, vendor, questions: qs });
+      if (made.cancelled) return { note: 'The task was stopped.' };
+      id = made.id;
+    } catch (e: any) {
+      this.ev('error', `couldn't put the question to you: ${e.message}`);
+      return { note: NO_ONE };
+    }
+    this.ev('info', `asked you: ${qs.map((q) => q.question).join(' / ')}`.slice(0, 600));
+    asking.set(this.t.id, (asking.get(this.t.id) ?? 0) + 1);
+    const from = Date.now(), deadline = from + ASK_TIMEOUT_S * 1000;
+    try {
+      while (Date.now() < deadline && !signal.aborted && !(orMessage && this.queue.length)) {
+        await new Promise((r) => setTimeout(r, 2000));
+        const q = await api('GET', `/api/questions/${id}`).catch(() => null);
+        if (q?.state === 'answered' && q.answers) return { answers: q.answers };
+        if (q?.state === 'expired' || q?.cancelled) return { note: 'The question was withdrawn.' };
+      }
+      // Nobody answered: the question stops waiting (unless the answer came in this very moment).
+      const end = await api('POST', `/api/questions/${id}/expire`).catch(() => null);
+      if (end?.state === 'answered') {
+        const q = await api('GET', `/api/questions/${id}`).catch(() => null);
+        if (q?.answers) return { answers: q.answers };
+      }
+    } finally {
+      const n = (asking.get(this.t.id) ?? 1) - 1;
+      if (n > 0) asking.set(this.t.id, n); else asking.delete(this.t.id);
+      this.waitedMs += Date.now() - from;
+    }
+    if (signal.aborted) return { note: 'The turn was stopped before the user answered.' };
+    if (orMessage && this.queue.length) return { note: '', message: true };
+    const hours = Math.max(1, Math.round(ASK_TIMEOUT_S / 3600));
+    this.ev('info', `no answer to the question within ${hours} hour${hours === 1 ? '' : 's'}`);
+    return { note: noAnswer(this.mode, hours) };
   }
   /** The user's attached files, brought to this Mac. One that can't be fetched is said so and left out. */
   async fetch(atts: Att[]): Promise<SentFile[]> {
@@ -342,6 +419,9 @@ class Run {
         this.mode = asMode(r.mode);
         if (this.turn) this.interrupt(say(`(The user changed the permission mode to ${this.mode}. Carry on from where you were.)`));
       }
+      // A new model or effort takes hold with the next turn.
+      if (r && 'effort' in r) this.effort = r.effort ?? null;
+      if (r && 'pin' in r) this.pin = r.pin ?? null;
     }
     catch { this.log.unshift(...batch); }
     this.flushing = false;
@@ -409,7 +489,7 @@ function logFollowups(r: Run, plan: Plan) {
  *  sent "now" steers or interrupts the turn; queued ones run as the next turn in the same session. */
 async function converse(r: Run, o: { vendor: string; model: string; billing: string; cwd: string; prompt: string; files?: SentFile[]; rules: string; session: string | null; budgetUsd: number; timeoutMs: number }): Promise<RunResult> {
   const first = [o.prompt, fileNote(o.files ?? [])].filter(Boolean).join('\n\n');
-  let prompt = first, files = o.files ?? [], session = o.session;
+  let prompt = first, files = o.files ?? [], session = o.session, asks = 0;
   r.accepting = true;
   try {
     for (;;) {
@@ -419,11 +499,15 @@ async function converse(r: Run, o: { vendor: string; model: string; billing: str
       if (r.ac.signal.aborted) ac.abort();
       r.redirect = null;
       r.turn = { abort: stop };
-      const rules = [r.mode === 'plan' ? '' : o.rules, r.mode === 'plan' ? '' : showRules(r.box.dir, ROOT), MODE_RULES[r.mode]].filter(Boolean).join('\n\n');
+      const rules = [r.mode === 'plan' ? '' : o.rules, r.mode === 'plan' ? '' : showRules(r.box.dir, ROOT), questionRules(askTool(o.vendor, r.mode)), MODE_RULES[r.mode]].filter(Boolean).join('\n\n');
+      // The model for this turn: the one the user picked since the run began, else the plan's.
+      const model = r.pin?.vendor === o.vendor ? r.pin.model : o.model;
+      if (model !== r.t.model && o.vendor === r.t.vendor) await r.set({ model });
       const res = await meter(r, o.vendor, {
-        cwd: o.cwd, prompt: `${prompt}\n\n${rules}`, files, model: o.model, billing: o.billing as any, sessionId: session, timeoutMs: o.timeoutMs,
+        cwd: o.cwd, prompt: `${prompt}\n\n${rules}`, files, model, billing: o.billing as any, sessionId: session, timeoutMs: o.timeoutMs,
         budgetUsd: o.budgetUsd, signal: ac.signal, ...r.opts(o.vendor),
-        onEvent: (k, x) => r.ev(k, x),
+        ask: (qs) => r.ask(o.vendor, qs, ac.signal),
+        onEvent: (k, x) => { const y = k === 'text' ? stripQuestionBlock(x) : x; if (y) r.ev(k, y); },
         approve: (s, d) => r.approve(o.vendor, s, d),
         onQuota: (snaps) => { api('POST', '/api/quota/snapshots', { snaps }).catch(() => {}); },
         onControl: (c) => { if (r.turn) r.turn.steer = c.steer; },
@@ -438,6 +522,25 @@ async function converse(r: Run, o: { vendor: string; model: string; billing: str
         const d: Say = r.redirect;
         prompt = session ? `${CUT_OFF}\n\n${told(d)}` : `${first}\n\n${told(d)}`;
         files = session ? d.files : [...(o.files ?? []), ...d.files];
+        continue;
+      }
+      // An agent without a question tool ends its turn with a ```question block. The user answers it like any
+      // other question, and the answer is the next message in the same session.
+      const asked = res.ok && asks < 8 ? parseQuestionBlock(res.text) : null;
+      if (asked) {
+        asks++;
+        const got = await r.ask(o.vendor, asked.questions, r.ac.signal, true);
+        if (r.ac.signal.aborted) return out;
+        files = [];
+        if ('answers' in got) prompt = answerMessage(asked.questions, got.answers);
+        else if (got.message) {
+          const next = r.queue.splice(0);
+          for (const x of next) r.ev('user', withAtts(x.text, x.atts));
+          prompt = `(The user replied to your question with a message.)\n\n${next.map(told).join('\n\n')}`;
+          files = next.flatMap((x) => x.files);
+        } else prompt = got.note;
+        // With no session to carry on in, the agent is told again what it was doing.
+        if (!session) prompt = `${first}\n\nYou asked the user:\n${asked.questions.map((q) => q.question).join('\n')}\n\n${prompt}`;
         continue;
       }
       if (!res.ok || !r.queue.length) return out;
@@ -820,7 +923,7 @@ async function tick() {
   const lim = limits();
   const load = loadavg()[0] / cpus().length;
   const mem = freeMemPct();
-  const room = running.size < lim.max_running && load < lim.max_load_per_core && mem >= lim.min_free_mem_pct;
+  const room = running.size - asking.size < lim.max_running && load < lim.max_load_per_core && mem >= lim.min_free_mem_pct;
   const res = await api('POST', '/api/worker/heartbeat', {
     host: HOST, vendors: caps.vendors, repos: caps.repos, xcode: caps.xcode, running: [...running.keys()], models: caps.models,
     load: Number(load.toFixed(2)), freeMemPct: mem, room, maxRunning: lim.max_running, head: gitHead().slice(0, 7),

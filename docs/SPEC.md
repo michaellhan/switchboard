@@ -126,6 +126,20 @@ Tasks (all need the `x-sb-token` header when `SB_TOKEN` is set, reads included):
   `GET /api/devices` (tokens shortened), `GET /api/push/status` → `{configured, why, devices, activities, lastError, ...}`,
   `POST /api/push/test {token?}` sends a test to that device, or to all. Live Activities: `POST /api/devices/activity
   {taskId, token, env?}` registers an activity's push token for a task, `POST /api/devices/activity/end {taskId}` ends it.
+- Model and effort: `POST /api/tasks` also takes `model` (for a subscription it must be one that vendor offers, and it
+  pins the task to that vendor; a model alone is enough) and `effort` (`low|medium|high|max`, left out for the vendor's
+  default). `GET /api/models` lists `{efforts, vendors:[{id, name, models:[{id, role?}], efforts, listed, extra}]}`.
+  `POST /api/tasks/:id/model {model?, effort?}` changes either for the next turn (`null`, `""` or `"auto"` clears it).
+  A task carries `vendorPin`, `modelPin` and `effort`. Claude gets `--model` and `--effort`; Codex gets `model` and the
+  nearest `effort` it supports on `turn/start`; Antigravity has no effort flag, so a model's `-low/-medium/-high`
+  variant is used when it offers one. A model pin only applies to its own vendor.
+- Questions an agent asks: `GET /api/tasks` and `GET /api/tasks/:id` carry `questions` (the pending ones:
+  `{id, task_id, vendor, questions:[{header, question, options:[{label, description}], multi}]}`).
+  `GET /api/questions` lists the pending ones (`?task=N`: all of a task's), `GET /api/questions/:id` reads one,
+  `POST /api/questions/:id/answer {answers:[{picked:[label…], other}]}` answers it (one entry per question; a single
+  question may send `{picked, other}` alone; 409 once it is no longer pending). The answer is logged as a `qa` event
+  ("Q: …" and "A: …" lines). A question expires when its task ends or is cancelled. Worker side:
+  `POST /api/questions {taskId, vendor, questions}` and `POST /api/questions/:id/expire`.
 - Worker side: `POST /api/worker/heartbeat` (returns a task and plan when the host has room),
   `/api/tasks/:id/{events,update,reroute,diff,usage}`, `POST /api/approvals`, `GET /api/approvals/:id`,
   `POST /api/quota/{snapshots,mark-limited}`, `POST /api/spend`
@@ -147,6 +161,14 @@ since 1970; `step` is the to-do the agent is on, else the status in plain words)
 the step changes, and an `end` event when the task is over. Other features call `push(ctx, {title, body, taskId?,
 category?, data?})`. The feature also serves `/sw.js`, the dashboard's service worker: it makes the dashboard installable
 on https and answers a page load with a notice when the daemon can't be reached; it caches nothing.
+How an agent asks (worker): Codex through its `request_user_input` tool (app-server request
+`item/tool/requestUserInput`; the worker starts the app-server with `--enable default_mode_request_user_input` when
+`codex features list` has that feature, `SB_CODEX_ASK=0` turns it off); Claude through `AskUserQuestion` on the
+permission channel in ask and auto modes; everything else (Claude in plan and bypass modes, Antigravity, extra
+sources) by ending the turn with a fenced `question` block of JSON, which the worker turns into a question and
+answers with the next message of the same session. A task waiting on an answer holds no worker slot and its run
+timer is paused. After `SB_ASK_TIMEOUT_S` (12 hours) without an answer the agent is told to go on with its best
+judgement (plan, ask, auto) or to stop and say what it needs decided (bypass).
 
 ## Tasks (phase 2–3)
 

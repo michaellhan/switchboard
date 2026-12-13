@@ -164,9 +164,10 @@ struct Sidebar: View {
                 .padding(9)
         }
         if let d = store.tasks {
-            if !d.approvals.isEmpty {
+            if !d.approvals.isEmpty || !d.questions.isEmpty {
                 SectionLabel("Needs you").sectionSpacing()
                 ForEach(d.approvals) { ApprovalCard(approval: $0).padding(.bottom, 6) }
+                ForEach(d.questions) { QuestionCard(ask: $0).padding(.bottom, 6) }
             }
             if store.listLoaded {
                 let all = store.listed
@@ -222,10 +223,11 @@ struct Sidebar: View {
     private func row(_ t: TaskItem, now: Double) -> some View {
         Button { go(.task(t.id)) } label: {
             HStack(alignment: .top, spacing: 9) {
-                Lamp(color: Tint.task(t), live: t.isLive && t.status != "queued").padding(.top, 5)
+                let needs = store.needsYou(t.id)
+                Lamp(color: needs ? Theme.warn : Tint.task(t), live: needs || (t.isLive && t.status != "queued")).padding(.top, 5)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(t.title).font(.callout).foregroundStyle(Theme.text).lineLimit(1)
-                    Text("\(Names.status[t.status] ?? t.status) · \(t.repo.isEmpty ? "no repo" : t.repo) · \(When.ago(t.updatedAt, now: now))")
+                    Text("\(needs ? "Needs you" : Names.status[t.status] ?? t.status) · \(t.repo.isEmpty ? "no repo" : t.repo) · \(When.ago(t.updatedAt, now: now))")
                         .font(.caption)
                         .foregroundStyle(Theme.muted)
                         .lineLimit(1)
@@ -391,6 +393,8 @@ struct TaskDetailView: View {
     private var sideOpen: Bool { panel == .side }
 
     private var approvals: [Approval] { (store.tasks?.approvals ?? []).filter { $0.task_id == id } }
+    /// An agent's question for this task is waiting for an answer.
+    private var asking: Bool { store.questions.contains { $0.task_id == id } }
     private var side: [SessionMessage] { messages.filter { $0.kind == "side" } }
     private var waiting: [SessionMessage] { messages.filter { $0.kind != "side" && $0.state == "pending" } }
     private var live: Bool { task?.isLive ?? false }
@@ -487,6 +491,7 @@ struct TaskDetailView: View {
         .onChange(of: approvals) { rebuild() }
         .onChange(of: feed.now) { rebuild() }
         .task(id: "\(id) \(live)") { await feed.follow(id, live: live, store: store, seen: { events.last?.id ?? 0 }, reload: { await load() }) }
+        .onChange(of: asking) { rebuild() }
         // A running task is followed more closely than a finished one.
         .task(id: id) {
             while !Task.isCancelled {
@@ -683,7 +688,7 @@ struct TaskDetailView: View {
             out += dot + AttributedString(Names.vendor(v, store.state)) + model
         }
         // What it has used so far: "12m · 48k tokens · $0.12".
-        var bits = t.usage?.bits ?? []
+        var bits = (t.effort.map { ["\($0) effort"] } ?? []) + (t.usage?.bits ?? [])
         bits.append(t.repo.isEmpty ? "no repo" : t.repo)
         if let h = t.host { bits.append(h) }
         if let b = t.branch { bits.append(b) }
@@ -734,6 +739,8 @@ struct TaskDetailView: View {
             .contextMenu { CopyButton(text: text) }
         case .approval(let approval):
             ApprovalCard(approval: approval)
+        case .asked(let text):
+            QAPair(text: text)
         case .next:
             HStack(spacing: 12) {
                 Text("That's the plan. Nothing has been changed yet.")
@@ -751,7 +758,7 @@ struct TaskDetailView: View {
                     Elapsed(since: since)
                 } else {
                     Lamp(color: Theme.warn, live: true)
-                    Text("Waiting for your OK").foregroundStyle(Theme.muted)
+                    Text(approvals.isEmpty && asking ? "Waiting for your answer" : "Waiting for your OK").foregroundStyle(Theme.muted)
                 }
             }
             .font(.system(size: 13))
@@ -834,7 +841,7 @@ struct TaskDetailView: View {
     /// transcript follows them unless it has been scrolled away from its end.
     private func rebuild() {
         guard let t = task else { return }
-        let next = feed.apply(Transcript.blocks(t, events: events, approvals: approvals) { Names.vendor($0, store.state) }, events: events, task: t)
+        let next = feed.apply(Transcript.blocks(t, events: events, approvals: approvals, asking: asking) { Names.vendor($0, store.state) }, events: events, task: t)
         guard next != blocks else { return }
         let follow = !ready || away == 0
         // A message that only grew (it is being written) is not a new block: nothing eases in.

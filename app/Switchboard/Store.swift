@@ -239,7 +239,7 @@ final class Store: ObservableObject {
     /// `tools` is "auto" (the daemon reads the prompt), "none", or a list of connector names. Returns the new
     /// task's id when the daemon says it.
     @discardableResult
-    func submit(repo: String, prompt: String, cls: String, vendor: String, model: String?, uncensored: Bool = false, mode: String = "ask",
+    func submit(repo: String, prompt: String, cls: String, vendor: String, model: String?, effort: String? = nil, uncensored: Bool = false, mode: String = "ask",
                 tools: Any = "auto", attachments: [Int] = []) async throws -> Int? {
         var body: [String: Any] = ["repo": repo, "prompt": prompt, "mode": mode, "tools": tools]
         if !cls.isEmpty { body["class"] = cls }
@@ -251,6 +251,7 @@ final class Store: ObservableObject {
             if let model { body["model"] = model }
         }
         if !attachments.isEmpty { body["attachments"] = attachments }
+        if let effort { body["effort"] = effort }
         let made = Self.taskId(try await raw("/api/tasks", method: "POST", body: body))
         if let made { Surfaces.shared.started(made) }
         await refresh()

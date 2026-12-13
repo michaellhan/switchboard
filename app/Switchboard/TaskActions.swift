@@ -173,6 +173,8 @@ extension Transcript {
                 if !line.isEmpty, work.steps.count > 1 || work.steps[0].kind != .think { out += ["_" + line + "_", ""] } // reasoning stays out
             case .shown(_, let files):
                 out += files.map { "_Picture: \($0.name)_" } + [""]
+            case .asked(let text):
+                out += ["### Question", "", text.replacingOccurrences(of: "\n", with: "  \n"), ""]
             case .approval, .next, .live:
                 break
             }

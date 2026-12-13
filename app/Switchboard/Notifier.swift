@@ -24,6 +24,7 @@ final class Notifier: NSObject, ObservableObject, UNUserNotificationCenterDelega
     private static let key = "notify"
     private var statuses: [Int: String] = [:]
     private var approvals: Set<Int> = []
+    private var questions: Set<Int> = []
     private var primed = false
 
     private var allowed: Bool { status == .authorized || status == .provisional }
@@ -77,6 +78,7 @@ final class Notifier: NSObject, ObservableObject, UNUserNotificationCenterDelega
     func reset() {
         statuses = [:]
         approvals = []
+        questions = []
         primed = false
     }
 
@@ -93,6 +95,7 @@ final class Notifier: NSObject, ObservableObject, UNUserNotificationCenterDelega
         defer {
             for t in resp.tasks { statuses[t.id] = t.status }
             approvals = Set(resp.approvals.map(\.id))
+            questions = Set(resp.questions.map(\.id))
             primed = true
         }
         // When the daemon pushes to this device it has already said so: once is enough.
@@ -105,6 +108,9 @@ final class Notifier: NSObject, ObservableObject, UNUserNotificationCenterDelega
         }
         for a in resp.approvals where !approvals.contains(a.id) {
             post(id: "approval-\(a.id)", title: "\(Names.vendor(a.vendor, state)) needs your OK", body: String(a.summary.prefix(240)), task: a.task_id, approval: a.id)
+        }
+        for q in resp.questions where !questions.contains(q.id) {
+            post(id: "question-\(q.id)", title: "\(q.vendor.isEmpty ? "The agent" : Names.vendor(q.vendor, state)) has a question", body: String((q.questions.first?.question ?? "").prefix(240)), task: q.task_id)
         }
     }
 

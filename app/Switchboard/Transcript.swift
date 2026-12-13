@@ -156,9 +156,11 @@ struct Block: Identifiable, Equatable {
         case shown(String, files: [Attachment])
         case card(title: String, text: String)
         case approval(Approval)
+        /// A question the agent asked and the answer it got: "Q: …" and "A: …" lines.
+        case asked(String)
         /// A finished plan, waiting for a go-ahead.
         case next
-        /// The task is running. `doing` is nil while it waits for an approval.
+        /// The task is running. `doing` is nil while it waits for an approval or an answer.
         case live(doing: String?, since: Double)
     }
 
@@ -176,7 +178,7 @@ enum Transcript {
     private static let steps: Set<String> = ["tool", "step", "approval", "thinking"]
     private static let notes: Set<String> = ["info", "route", "status"]
 
-    static func blocks(_ t: TaskItem, events: [TaskEvent], approvals: [Approval], name: (String) -> String) -> [Block] {
+    static func blocks(_ t: TaskItem, events: [TaskEvent], approvals: [Approval], asking: Bool = false, name: (String) -> String) -> [Block] {
         var out = [bubble("p", t.prompt, t.attachments)]
         var group: [TaskEvent] = [], groupDid = false
         var afterProse = false, said = ""
@@ -212,6 +214,9 @@ enum Transcript {
                 afterProse = false
             case "picture":
                 if !e.attachments.isEmpty { out.append(Block(id: "e\(e.id)", kind: .shown(e.text, files: e.attachments))) }
+            case "qa":
+                out.append(Block(id: "e\(e.id)", kind: .asked(e.text)))
+                afterProse = false
             default:
                 out.append(Block(id: "e\(e.id)", kind: .said(e.text, who: !afterProse && t.vendor != nil)))
                 afterProse = true
@@ -226,7 +231,7 @@ enum Transcript {
         if t.planned { out.append(Block(id: "next", kind: .next)) }
         if t.isLive {
             let since = events.last { $0.kind == "status" || $0.kind == "user" }?.at ?? t.createdAt
-            out.append(Block(id: "live", kind: .live(doing: approvals.isEmpty ? doing[t.status] ?? "Working" : nil, since: since)))
+            out.append(Block(id: "live", kind: .live(doing: approvals.isEmpty && !asking ? doing[t.status] ?? "Working" : nil, since: since)))
         }
         return out
     }

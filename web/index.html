@@ -16,6 +16,7 @@
 <link rel="stylesheet" href="/web/input.css">
 <link rel="stylesheet" href="/web/automation.css">
 <title>Switchboard</title>
+<link rel="stylesheet" href="/web/control.css">
 <style>
   /* Same look as the Mac and iPhone apps (app/Switchboard/Theme.swift): warm neutral surfaces, ink buttons,
      and colour only for the vendors' lines and for status lamps. */
@@ -673,7 +674,7 @@ function preview() {
       e.cap != null ? `Paid per token: $${e.spent.toFixed(2)} of $${e.cap} used this month.` : 'Runs on your own Mac, one task at a time.'} Reviewed before it merges.</p>`;
     return;
   }
-  if (pin) { $('result').innerHTML = `<div class="patch">${jack({ vendor: pin, model: 'picked by you' })}</div>`; return; }
+  if (pin) { $('result').innerHTML = `<div class="patch">${jack({ vendor: pin, model: mdl || 'picked by you' })}</div>`; return; }
   if (!task) { $('result').innerHTML = HINT; return; }
   previewTimer = setTimeout(async () => {
     try {
@@ -776,7 +777,7 @@ $('ask').onsubmit = async (e) => {
   try {
     const t = await api('/api/tasks', { method: 'POST', body: JSON.stringify({
       repo, prompt: text, class: $('cls').value || undefined, ...(uncAuto() ? { uncensored: true } : { vendor: chosen()[0] || undefined, model: chosen()[1] }),
-      mode: $('mode').value, tools: toolsValue(), attachments: attIds('new') }) });
+      effort: window.ctlEffort ? ctlEffort() : undefined, mode: $('mode').value, tools: toolsValue(), attachments: attIds('new') }) });
     clearAtts('new');
     $('task').value = ''; $('newname').value = ''; $('repo').value = ''; $('newname').hidden = true;
     preview();
@@ -804,13 +805,15 @@ const approvalCard = (a) => `<div class="card approval">
   ${a.detail ? `<pre>${esc(a.detail)}</pre>` : ''}
   <div class="actions"><button class="ink" onclick="decide(${a.id},'allow')">Allow</button><button class="quiet bad" onclick="decide(${a.id},'deny')">Deny</button></div></div>`;
 
+// A task that waits on the user: an approval to give, or a question to answer (web/control.js draws those).
+const needsYou = (id) => [...((lastTasks || {}).approvals || []), ...((lastTasks || {}).questions || [])].some((a) => a.task_id === id);
 const titleOf = (t) => t.title || t.prompt.split('\n')[0];
 let listQ = '', showArchived = false, listLimit = 60, listOrder = [];
 function drawList() {
   const d = lastTasks;
   if (!d) return;
-  const row = (t) => `<a class="row${t.id === open ? ' on' : ''}${t.archived ? ' gone' : ''}" href="#task/${t.id}">${taskLamp(t)}<span><b>${esc(titleOf(t))}</b>
-    <small>${STATUS[t.status] || esc(t.status)} · ${t.repo ? esc(t.repo) : "no repo"} · ${ago(t.updatedAt, d.now)}${t.archived ? ' · archived' : ''}</small></span>${
+  const row = (t) => `<a class="row${t.id === open ? ' on' : ''}${t.archived ? ' gone' : ''}" href="#task/${t.id}">${needsYou(t.id) ? lamp('var(--warn)', true) : taskLamp(t)}<span><b>${esc(titleOf(t))}</b>
+    <small>${needsYou(t.id) ? 'Needs you' : STATUS[t.status] || esc(t.status)} · ${t.repo ? esc(t.repo) : "no repo"} · ${ago(t.updatedAt, d.now)}${t.archived ? ' · archived' : ''}</small></span>${
     t.pinned ? '<svg class="ic pinm" aria-label="Pinned"><use href="#i-pin"/></svg>' : ''}<button type="button" class="ghost dots" aria-label="Task actions" onclick="taskMenu(event, ${t.id})">${ICON('more')}</button></a>`;
   const pinned = d.tasks.filter((t) => t.pinned), others = d.tasks.filter((t) => !t.pinned);
   const live = others.filter((t) => LIVE.includes(t.status)), rest = others.filter((t) => !LIVE.includes(t.status));
@@ -1019,6 +1022,7 @@ function blocks(t, live, approvals) {
     flush();
     if (e.kind === 'user') { out.push(bubble('e' + e.id, e.text, e.attachments)); last = 'you'; }
     else if (e.kind === 'error' || e.kind === 'limit') { out.push({ k: 'e' + e.id, cls: 'err', html: `${ICON('warn')}<span>${esc(e.text)}</span>` }); last = 'err'; }
+    else if (e.kind === 'qa') { out.push({ k: 'e' + e.id, cls: '', html: window.qaPair ? qaPair(e.text) : `<div class="st note">${esc(e.text)}</div>` }); last = 'card'; }
     else if (e.kind === 'review') { out.push({ k: 'e' + e.id, cls: '', html: `<div class="card"><div class="label">Second opinion</div><div class="msg">${md(e.text)}</div></div>` }); last = 'card'; }
     else { raw.set('e' + e.id, e.text); out.push({ k: 'e' + e.id, cls: 'msg', html: who() + md(e.text) + copyBtn('e' + e.id) }); last = 'msg'; said = e.text.trim(); }
   }
@@ -1056,7 +1060,7 @@ function usageBits(u) {
 }
 function drawHead(t, messages) {
   const title = titleOf(t), side = messages.filter((m) => m.kind === 'side'), ds = t.diffStat;
-  const bits = [t.repo ? esc(t.repo) : (t.repoMode === 'none' ? 'no repo' : ''), t.host && esc(t.host), t.branch && esc(t.branch), t.mode !== 'ask' && MODE_NAME[t.mode],
+  const bits = [t.effort && `${esc(t.effort)} effort`, t.repo ? esc(t.repo) : (t.repoMode === 'none' ? 'no repo' : ''), t.host && esc(t.host), t.branch && esc(t.branch), t.mode !== 'ask' && MODE_NAME[t.mode],
     (t.tools || []).length && `uses ${esc(t.tools.map((c) => c.replace(/^Google /, '')).join(', '))}`, ...usageBits(t.usage), `#${t.id}`].filter(Boolean);
   setHTML($('thead'), `<a class="ghost backb" href="#" aria-label="Back to tasks">${ICON('back')}</a><div class="tt"><h1 title="${esc(title)}">${esc(title)}</h1>
     <div class="tsub">${taskLamp(t)}<b>${STATUS[t.status] || esc(t.status)}</b>${t.vendor ? `<span class="sep">·</span><span>${name(t.vendor)} <code>${esc(t.model || '')}</code></span>` : ''}${bits.map((b) => `<span class="sep">·</span><span>${b}</span>`).join('')}</div></div>
@@ -1662,5 +1666,6 @@ setInterval(() => { if (!document.hidden && open && openLive) loadDetail(); }, 1
 <script src="/web/input.js"></script>
 <script src="/web/follow.js"></script>
 <script src="/web/automation.js"></script>
+<script src="/web/control.js"></script>
 </body>
 </html>

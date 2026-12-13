@@ -118,6 +118,12 @@ The dashboard and the apps share one set of features:
   - a **watcher** checks a web address, or runs a command in a project on a worker (its tests by default), and
     starts a fix task with what it found (`{{evidence}}`) when the check breaks: one task per outage, 3 a day at
     most, an hour apart at least.
+- Pick the model and the effort: "Who runs it" opens a second chip with that vendor's models (Auto leaves it to
+  switchboard), and Effort goes from low to max (Auto is the vendor's default). Picking a model pins the task to its
+  vendor. The reply box has the same two chips for the next turn.
+- When the agent needs a decision it asks: a card under "Needs you" and above the reply box, with a few options to
+  tap, "Something else" to type an answer, and Send when there is more than one thing to pick. The agent carries on
+  with your answer; the question and the answer stay in the conversation.
 - Dashboard keys: ⌘K or `/` search, `c` new task, `j`/`k` next and previous task, Esc closes.
 - Push to the iPhone: with notifications on in the app's Settings, the phone hears that a task finished, failed, opened a
   PR or was put on hold, and when an agent needs an OK, even with Switchboard closed. Allow or Deny right on the

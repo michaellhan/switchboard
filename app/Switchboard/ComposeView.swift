@@ -13,6 +13,9 @@ struct ComposeView: View {
     @State private var cls = ""
     @State private var vendor = ""
     @State private var model = ""
+    /// How hard it thinks: "" = the vendor's own default.
+    @State private var effort = ""
+    @ObservedObject private var catalog = Catalog.shared
     @State private var prompt = ""
     @State private var busy = false
     @State private var problem: String?
@@ -44,7 +47,9 @@ struct ComposeView: View {
     }
     /// What the task runs on: the Uncensored pick, or the menus' choice ("" = the router decides).
     private var runVendor: String { uncOn ? uncChoice?.vendor ?? "" : vendor }
-    private var runModel: String? { uncOn ? uncChoice?.model : (extra == nil ? nil : model) }
+    private var runModel: String? { uncOn ? uncChoice?.model : (extra == nil && model.isEmpty ? nil : model) }
+    /// The efforts the picked vendor offers; none for the extra sources and the Uncensored switch.
+    private var efforts: [String] { uncOn ? [] : catalog.efforts(for: vendor) }
 
     private var extra: ExtraSource? { store.state?.extra?[vendor] }
     private var runExtra: ExtraSource? { store.state?.extra?[runVendor] }
@@ -123,7 +128,11 @@ struct ComposeView: View {
         #endif
         .draft($prompt, key: Drafts.new)
         .onChange(of: prompt) { suggest.update(prompt, repo: mentionRepo, store: store) }
-        .onChange(of: vendor) { model = extra?.ordered.first ?? "" }
+        .onChange(of: vendor) {
+            model = extra?.ordered.first ?? ""
+            if !efforts.contains(effort) { effort = "" }
+        }
+        .task { await catalog.load(store) }
         .onChange(of: repo) { if repo == "new", newName.isEmpty, let g = guess, g.mode == "new" { newName = g.repo } }
         // Auto: ask the daemon which project it's for. The Run lands where this says (the daemon keeps the answer).
         .task(id: "guess|\(trimmed)") {
@@ -213,7 +222,10 @@ struct ComposeView: View {
                                 menu("cpu", model.isEmpty ? "Choose model" : model, selection: $model) {
                                     ForEach(extra.ordered, id: \.self) { Text($0).tag($0) }
                                 }
+                            } else if let v = catalog.vendor(vendor), !v.models.isEmpty {
+                                ModelChip(vendor: v, model: $model)
                             }
+                            if !efforts.isEmpty { EffortChip(efforts: efforts, effort: $effort) }
                         }
                         menu(Modes.icon[mode] ?? "hand.raised", Modes.label[mode] ?? mode, tint: mode == "bypass" ? Theme.warn : Theme.text, selection: $savedMode) {
                             ForEach(Modes.all, id: \.self) { Text(Modes.label[$0] ?? $0).tag($0) }
@@ -319,7 +331,7 @@ struct ComposeView: View {
                     .foregroundStyle(Theme.muted)
             }
         } else if !vendor.isEmpty {
-            PatchLine(pick: Pick(vendor: vendor, model: "picked by you", billing: nil))
+            PatchLine(pick: Pick(vendor: vendor, model: model.isEmpty ? "picked by you" : model, billing: nil))
         } else if let plan {
             VStack(alignment: .leading, spacing: 6) {
                 PatchLine(pick: plan.pick, reviewer: plan.reviewer)
@@ -345,7 +357,7 @@ struct ComposeView: View {
             let picked: Any
             if let pick = toolsPick { picked = pick.isEmpty ? "none" as Any : pick as Any } else { picked = "auto" }
             let made = try await store.submit(repo: repo == "new" ? "new:" + newClean : repo, prompt: trimmed, cls: cls, vendor: runVendor, model: runModel,
-                                              uncensored: uncAuto, mode: mode, tools: picked, attachments: uploads.ids)
+                                              effort: efforts.contains(effort) ? effort : nil, uncensored: uncAuto, mode: mode, tools: picked, attachments: uploads.ids)
             prompt = ""
             Drafts.set("", for: Drafts.new)
             uploads.clear()

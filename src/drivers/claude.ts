@@ -7,6 +7,8 @@ import type { Driver, RunOpts, RunResult } from './types.ts';
 import { RATE_LIMIT_RE, SHOWN } from './types.ts';
 import { parseRateLimitEvent } from '../readers/claude.ts';
 import { withSecs } from '../follow.ts';
+import { NO_ONE } from './types.ts';
+import { fromClaude, claudeAnswers } from '../control.ts';
 
 // ask mode: Bash runs inside Claude Code's sandbox (writes limited to the worktree, network off) and is
 // auto-approved there; edits inside the worktree are auto-accepted; anything else asks the phone.
@@ -19,12 +21,16 @@ const sandboxFor = (o: RunOpts) => (o.writeDirs?.length ? { sandbox: { ...SANDBO
 export function claudeArgs(o: RunOpts): string[] {
   const a = ['-p', '--output-format', 'stream-json', '--input-format', 'stream-json', '--verbose', '--model', o.model];
   const mode = o.readOnly ? 'plan' : o.mode ?? 'ask';
+  if (o.effort) a.push('--effort', o.effort);
   if (mode === 'plan') a.push('--permission-mode', 'plan', '--permission-prompts', 'none');
   else if (mode === 'bypass') a.push('--dangerously-skip-permissions');
   else a.push('--permission-mode', mode === 'auto' ? 'auto' : 'acceptEdits', '--settings', JSON.stringify(sandboxFor(o)),
     '--permission-prompt-tool', 'stdio', '--permission-prompts', 'host');
   if (o.tools?.allow.length) a.push('--allowedTools', o.tools.allow.join(','));
-  if (o.tools?.deny.length) a.push('--disallowedTools', o.tools.deny.join(','));
+  // AskUserQuestion is answered through the permission channel, which only ask and auto mode have. Elsewhere
+  // (and where there is nobody to ask) the tool is hidden, and the agent asks with a ```question block instead.
+  const deny = [...(o.tools?.deny ?? []), ...(o.ask && (mode === 'ask' || mode === 'auto') ? [] : ['AskUserQuestion'])];
+  if (deny.length) a.push('--disallowedTools', deny.join(','));
   for (const d of o.addDirs ?? []) a.push('--add-dir', d);
   if (o.onPartial) a.push('--include-partial-messages'); // text and reasoning as they are written (stream_event lines)
   if (o.schema) a.push('--json-schema', JSON.stringify(o.schema));
@@ -92,10 +98,13 @@ export const claudeDriver = (bin = 'claude'): Driver => ({
     let stderr = '';
     let done = false;
     const finish = (r: RunResult) => { if (done) return; done = true; clearTimeout(timer); try { p.stdin.end(); } catch {} resolve(r); };
-    const timer = setTimeout(() => { p.kill('SIGINT'); setTimeout(() => p.kill('SIGKILL'), 10000); }, o.timeoutMs);
+    const arm = () => setTimeout(() => { p.kill('SIGINT'); setTimeout(() => p.kill('SIGKILL'), 10000); }, o.timeoutMs);
+    let timer = arm();
     o.signal?.addEventListener('abort', () => { p.kill('SIGINT'); setTimeout(() => p.kill('SIGKILL'), 10000); });
     const write = (obj: any) => { try { p.stdin.write(JSON.stringify(obj) + '\n'); } catch {} };
     const parts = claudePartials(o);
+    // The run's clock stops while the user is thinking about a question.
+    const waitFor = async <T>(fn: () => Promise<T>): Promise<T> => { clearTimeout(timer); try { return await fn(); } finally { clearTimeout(timer); if (!done) timer = arm(); } };
 
     p.stderr.on('data', (d) => { stderr = (stderr + d).slice(-4000); });
     createInterface({ input: p.stdout }).on('line', async (line) => {
@@ -124,6 +133,18 @@ export const claudeDriver = (bin = 'claude'): Driver => ({
           const r = d.request ?? {};
           if (r.subtype !== 'can_use_tool') {
             write({ type: 'control_response', response: { subtype: 'success', request_id: d.request_id, response: {} } });
+            break;
+          }
+          if (r.tool_name === 'AskUserQuestion') {
+            const qs = fromClaude(r.input);
+            const got = o.ask && qs ? await waitFor(() => o.ask!(qs)).catch(() => ({ note: NO_ONE })) : { note: NO_ONE };
+            write({
+              type: 'control_response',
+              response: {
+                subtype: 'success', request_id: d.request_id,
+                response: 'answers' in got ? { behavior: 'allow', updatedInput: { ...(r.input ?? {}), answers: claudeAnswers(r.input, qs!, got.answers) } } : { behavior: 'deny', message: got.note },
+              },
+            });
             break;
           }
           const summary = `${r.display_name ?? r.tool_name}: ${r.description ?? ''}`.trim();

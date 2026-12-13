@@ -8,6 +8,7 @@ import { pushFeature } from './push.ts';
 import { input } from './input.ts';
 import { follow } from './follow.ts';
 import { automation } from './automation.ts';
+import { control } from './control.ts';
 
 /** What the daemon hands a feature. */
 export interface Ctx {
@@ -55,6 +56,7 @@ export const FEATURES: Feature[] = [
   input,
   follow,
   automation,
+  control,
 ];
 
 /** Run a hook on every feature; one feature's failure never stops the daemon or the others. */
