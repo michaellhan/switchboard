@@ -4,6 +4,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { DatabaseSync } from 'node:sqlite';
 import type { Tasks, Task } from '../tasks.ts';
 import type { Store } from '../store.ts';
+import { automation } from './automation.ts';
 
 /** What the daemon hands a feature. */
 export interface Ctx {
@@ -42,9 +43,12 @@ export interface Feature {
   onStatus?(ctx: Ctx, task: Task, from: string): void;
   /** An agent asked for an approval. */
   onApproval?(ctx: Ctx, approval: { id: number; taskId: number; summary: string }, task: Task): void;
+  /** A worker checked in: `body` is what it sent, `reply` what it gets back (a feature may add to it). */
+  onHeartbeat?(ctx: Ctx, body: any, reply: Record<string, any>): void;
 }
 
 export const FEATURES: Feature[] = [
+  automation,
 ];
 
 /** Run a hook on every feature; one feature's failure never stops the daemon or the others. */

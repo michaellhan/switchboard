@@ -6,6 +6,7 @@
 <meta name="theme-color" content="#eeeeea" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#0a0a09" media="(prefers-color-scheme: dark)">
 <link rel="manifest" href="/manifest.webmanifest">
+<link rel="stylesheet" href="/web/automation.css">
 <title>Switchboard</title>
 <style>
   /* Same look as the Mac and iPhone apps (app/Switchboard/Theme.swift): warm neutral surfaces, ink buttons,
@@ -1641,5 +1642,6 @@ setInterval(() => { if (!document.hidden) loadTasks(); }, 4000);
 // A running task is followed more closely than the list.
 setInterval(() => { if (!document.hidden && open && openLive) loadDetail(); }, 1500);
 </script>
+<script src="/web/automation.js"></script>
 </body>
 </html>
