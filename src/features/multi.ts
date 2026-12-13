@@ -281,9 +281,21 @@ const kids = (ctx: Ctx, parent: number): Child[] => (ctx.db.prepare('SELECT * FR
 const childOf = (ctx: Ctx, task: number): Child | null => { const r = ctx.db.prepare('SELECT * FROM multi_children WHERE task=?').get(task); return r ? child(r) : null; };
 const saveChild = (ctx: Ctx, c: Child) => ctx.db.prepare('UPDATE multi_children SET data=? WHERE task=?').run(JSON.stringify(c.data ?? {}), c.task);
 
+/** A new task can get the id of a deleted one (SQLite hands the highest id out again): nothing kept for the old
+ *  one may stick to it. Work the old one left on a Mac is still removed. */
+function forget(ctx: Ctx, id: number) {
+  const h = ctx.db.prepare('SELECT * FROM multi_hold WHERE task=?').get(id) as any;
+  if (h && h.state !== 'discarded' && h.host && h.repo && h.branch) ctx.db.prepare('INSERT OR REPLACE INTO multi_discards (task, host, repo, branch, at) VALUES (?,?,?,?,?)').run(id, h.host, h.repo, h.branch, ctx.now());
+  ctx.db.prepare('DELETE FROM multi_hold WHERE task=?').run(id);
+  ctx.db.prepare('DELETE FROM multi_groups WHERE parent=?').run(id);
+  ctx.db.prepare('DELETE FROM multi_children WHERE task=? OR parent=?').run(id, id);
+}
+
 // --- hold: stop before merging, then finish or discard ---
-export const holdState = (ctx: Ctx, task: number): 'hold' | 'finish' | null => ((ctx.db.prepare('SELECT state FROM multi_hold WHERE task=?').get(task) as any)?.state ?? null);
-function setHold(ctx: Ctx, task: number, state: 'hold' | 'finish' | null) {
+// hold: it stops before merging. finish: it was sent on to merge. discarded: its branch and worktree are (being) removed.
+type Hold = 'hold' | 'finish' | 'discarded';
+export const holdState = (ctx: Ctx, task: number): Hold | null => ((ctx.db.prepare('SELECT state FROM multi_hold WHERE task=?').get(task) as any)?.state ?? null);
+function setHold(ctx: Ctx, task: number, state: Hold | null) {
   if (!state) { ctx.db.prepare('DELETE FROM multi_hold WHERE task=?').run(task); return; }
   ctx.db.prepare('INSERT INTO multi_hold (task, state) VALUES (?,?) ON CONFLICT(task) DO UPDATE SET state=excluded.state').run(task, state);
 }
@@ -319,7 +331,7 @@ function discardTask(ctx: Ctx, id: number, why: string, mark = true) {
     note(ctx, id, why);
   }
   if (t.branch && t.host && t.repo) ctx.db.prepare('INSERT OR REPLACE INTO multi_discards (task, host, repo, branch, at) VALUES (?,?,?,?,?)').run(id, t.host, t.repo, t.branch, ctx.now());
-  setHold(ctx, id, null);
+  if (holdState(ctx, id)) setHold(ctx, id, 'discarded');
 }
 
 // =============================================================================
@@ -430,7 +442,11 @@ function lead(ctx: Ctx, g: Group, cs: Child[]): Task | null {
 
 const verdictWords = (g: Group) => {
   const v = g.data.verdict;
-  return v ? [v.why && `Why: ${v.why}`, v.risk && `Worth knowing: ${v.risk}`].filter(Boolean).join('\n\n') : '';
+  if (!v) return '';
+  // When the user overruled the judge, its reasons are for the other attempt: said as such.
+  const overruled = g.data.by === 'you' && ['finishing', 'done'].includes(g.phase) && v.winner !== g.data.chosen;
+  const why = !v.why ? '' : overruled ? `${v.winner === 'neither' ? 'The judge found neither attempt good enough' : 'The judge preferred the other attempt'}: ${v.why}` : `Why: ${v.why}`;
+  return [why, v.risk && !overruled && `Worth knowing: ${v.risk}`].filter(Boolean).join('\n\n');
 };
 const byWords = (g: Group) => (g.data.by === 'you' ? 'you chose it' : g.data.by === 'default' ? 'it was the only attempt that could be used' : `the judge${g.data.verdict?.judge ? ` (${who(g.data.verdict.judge.vendor)})` : ''} picked it`);
 
@@ -515,6 +531,7 @@ const phrase = (s: Seen, name: string) => (s.state === 'ready' ? (s.tests === 'f
 /** An attempt the user could still pick: ready now, or it was ready before it was set aside. */
 function usable(ctx: Ctx, c: Child | null): { ok: boolean; why: string } {
   if (!c) return { ok: false, why: 'that attempt does not exist' };
+  if (holdState(ctx, c.task) === 'discarded') return { ok: false, why: 'its work was discarded' };
   const s = look(ctx, c.task);
   if (s.state === 'ready') return { ok: true, why: '' };
   if (s.task && c.data.readyOnce && ['cancelled', 'failed', 'held'].includes(s.task.status) && s.task.branch) {
@@ -612,7 +629,7 @@ async function race(ctx: Ctx, g: Group) {
     if (t && (['merging', 'deploying'].includes(t.status) || s.state === 'done' || s.state === 'empty')) closeWindow(ctx, g, cs);
     if (g.phase === 'done' || s.state === 'working') return;
     if (s.state === 'done' || s.state === 'empty') { g.phase = 'done'; setHold(ctx, t!.id, null); return; }
-    return hold(ctx, g, `${who(t?.vendor)}'s attempt was chosen but could not be finished: ${s.why}. Press Retry to try again, or use the other attempt.`);
+    return hold(ctx, g, `${who(t?.vendor)}'s attempt was chosen but could not be finished: ${s.why}. Press Retry to try again${usable(ctx, contender(cs, other(g.data.chosen))).ok ? ', or use the other attempt' : ''}.`);
   }
   if (g.phase === 'held' || g.phase === 'cancelled') {
     // An attempt set going again by hand (its own Retry, or a message to it): the race is back on.
@@ -811,6 +828,13 @@ async function retry(ctx: Ctx, g: Group) {
     ctx.tasks.update(id, { status: 'queued', result: null, url: null }, ctx.now());
     note(ctx, id, 'retry requested');
   };
+  if (g.phase === 'done') {
+    // Finished: Retry runs the change itself again, as it would on any finished task. Nothing is raced or split anew.
+    const l = lead(ctx, g, cs);
+    if (!l) { note(ctx, g.parent, 'nothing to run again: no change came out of this'); return; }
+    if (!WORKING.includes(l.status)) { again(l.id, false); ctx.tasks.addEvent(l.id, 'status', 'queued', ctx.now()); }
+    return;
+  }
   g.data.why = null;
   if (g.kind === 'race') {
     const l = g.phase === 'held' && g.data.chosen ? lead(ctx, g, cs) : null;
@@ -869,7 +893,7 @@ function row(ctx: Ctx, id: number | null) {
   const s = look(ctx, id);
   return { task: t?.id ?? null, status: t?.status ?? null, state: id ? s.state : 'waiting', vendor: t?.vendor ?? t?.vendorPin ?? null, model: t?.model ?? null, host: t?.host ?? null,
     diffStat: t?.diffStat ?? null, usage: t?.usage ?? null, why: s.state === 'gone' || s.state === 'empty' ? s.why : '',
-    discarded: t?.status === 'cancelled' && /^Discarded/.test(t.result ?? '') };
+    discarded: !!t && holdState(ctx, t.id) === 'discarded' };
 }
 const para = (s: string, n = 600) => { const p = s.trim().split(/\n\s*\n/)[0].replace(/\s+/g, ' '); return p.length > n ? `${p.slice(0, n - 1)}…` : p; };
 
@@ -919,6 +943,7 @@ export const multi: Feature = {
   init,
 
   onSubmit(ctx, task, b) {
+    forget(ctx, task.id);
     // A child of ours: recorded the moment it exists, before any worker can be handed it.
     const m = b._multi;
     if (m && task.parent && getGroup(ctx, task.parent)) {
@@ -948,7 +973,10 @@ export const multi: Feature = {
   onStatus(ctx, task, from) {
     if (from === '') return;
     // Where a held task's work lives, so it can still be cleaned up if the task is deleted.
-    if (holdState(ctx, task.id)) ctx.db.prepare('UPDATE multi_hold SET host=?, repo=?, branch=? WHERE task=?').run(task.host, task.repo, task.branch, task.id);
+    const h = holdState(ctx, task.id);
+    if (h) ctx.db.prepare('UPDATE multi_hold SET host=?, repo=?, branch=? WHERE task=?').run(task.host, task.repo, task.branch, task.id);
+    // Discarded work set going again by hand starts over, and stops before merging as it did the first time.
+    if (h === 'discarded' && task.status === 'queued') { setHold(ctx, task.id, 'hold'); ctx.db.prepare('DELETE FROM multi_discards WHERE task=?').run(task.id); }
     if (task.parent) { advance(ctx, task.parent).catch((e) => console.error('multi:', e)); return; }
     const g = getGroup(ctx, task.id);
     if (!g || g.phase === 'single') {
@@ -968,6 +996,9 @@ export const multi: Feature = {
   },
 
   onPlan(ctx, task, d, more) {
+    // Old work under this task's number was sent for removal with this very heartbeat (see onHeartbeat); once the
+    // task runs, a late removal would hit its own new work.
+    ctx.db.prepare('DELETE FROM multi_discards WHERE task=?').run(task.id);
     const h = holdState(ctx, task.id);
     if (h === 'hold') more.hold = true;
     if (h === 'finish') more.finish = true;
@@ -977,7 +1008,8 @@ export const multi: Feature = {
   },
 
   onHeartbeat(ctx, host) {
-    const rows = ctx.db.prepare('SELECT task AS id, repo, branch FROM multi_discards WHERE host=? ORDER BY at LIMIT 5').all(host) as any[];
+    // Work to remove on this Mac; a task about to start comes first, so its place is clean before it runs.
+    const rows = ctx.db.prepare("SELECT task AS id, repo, branch FROM multi_discards WHERE host=? ORDER BY (task IN (SELECT id FROM tasks WHERE status='queued')) DESC, at LIMIT 10").all(host) as any[];
     return rows.length ? { discard: rows.map((r) => ({ id: r.id, repo: r.repo, branch: r.branch })) } : undefined;
   },
 
@@ -988,8 +1020,8 @@ export const multi: Feature = {
       advance(ctx, r.parent).catch((e) => console.error('multi:', e));
     }
     // Groups whose parent was deleted, and held work whose task is gone: tidy up, here and on the Macs.
-    for (const r of ctx.db.prepare('SELECT h.task, h.host, h.repo, h.branch FROM multi_hold h LEFT JOIN tasks t ON t.id=h.task WHERE t.id IS NULL').all() as any[]) {
-      if (r.host && r.repo && r.branch) ctx.db.prepare('INSERT OR REPLACE INTO multi_discards (task, host, repo, branch, at) VALUES (?,?,?,?,?)').run(r.task, r.host, r.repo, r.branch, now);
+    for (const r of ctx.db.prepare('SELECT h.task, h.state, h.host, h.repo, h.branch FROM multi_hold h LEFT JOIN tasks t ON t.id=h.task WHERE t.id IS NULL').all() as any[]) {
+      if (r.state !== 'discarded' && r.host && r.repo && r.branch) ctx.db.prepare('INSERT OR REPLACE INTO multi_discards (task, host, repo, branch, at) VALUES (?,?,?,?,?)').run(r.task, r.host, r.repo, r.branch, now);
       ctx.db.prepare('DELETE FROM multi_hold WHERE task=?').run(r.task);
     }
     ctx.db.exec('DELETE FROM multi_groups WHERE parent NOT IN (SELECT id FROM tasks)');
@@ -1013,6 +1045,7 @@ export const multi: Feature = {
       if (!t) { ctx.send(res, 404, { error: 'no such task' }); return true; }
       if (t.parent) throw bad('This task is one step of a race or a split: decide on its parent task.');
       if (!holdState(ctx, id)) throw bad('This task was not asked to stop before merging.');
+      if (holdState(ctx, id) === 'discarded') throw bad('This task\'s work was already discarded.');
       if (hm[2] === 'finish') {
         if (t.status !== 'done_local' || holdState(ctx, id) !== 'hold') throw bad(`This task is ${t.status.replace(/_/g, ' ')}: there is nothing waiting to be merged.`);
         finishTask(ctx, id, 'go-ahead given: going on to review, merge and deploy');

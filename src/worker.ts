@@ -575,7 +575,7 @@ async function runTask(t: Task, plan: Plan) {
 
     if (r.ac.signal.aborted) { await r.done({}); return; }
     // 4. Commit.
-    await r.set({ status: 'merging', review: review ? JSON.stringify(review) : null });
+    if (!plan.hold) await r.set({ status: 'merging', review: review ? JSON.stringify(review) : null });
     changed = await G.changedFiles(wt);
     // A short follow-up ("go ahead") says little: the commit is named for the task then.
     const title = (open.ask.trim().length >= 25 ? open.ask : t.prompt).trim().split('\n')[0].slice(0, 70);
@@ -646,6 +646,7 @@ async function runTask(t: Task, plan: Plan) {
             ? { status: 'deployed', result: `merged into ${base} as ${sha} and deployed (${dep.note})`, url: sha }
             : { status: 'deploy_failed', result: `merged into ${base} as ${sha}, but the deploy failed: ${dep.note}`, url: sha });
         await G.removeWorktree(repo, wt, branch, true);
+        if (plan.finish) await G.git(repo, 'push', '-q', 'origin', '--delete', branch); // the copy pushed while it waited for the go-ahead
         return;
       }
       why = merged.why;
@@ -707,8 +708,9 @@ async function mergeAndPush(r: Run, wt: string, base: string, vendor: string, mo
 }
 
 // A split task's integration: bring each part's branch into the worktree, in order. A conflict goes to the agent
-// once. Returns why it stopped, or '' when every part is in.
-async function mergeParts(r: Run, wt: string, parts: { branch: string; title: string }[], origin: boolean, plan: Plan, timeoutMs: number): Promise<string> {
+// once (`resolve` stands in for the agent in tests). Returns why it stopped, or '' when every part is in.
+export async function mergeParts(r: Run, wt: string, parts: { branch: string; title: string }[], origin: boolean, plan: Plan, timeoutMs: number,
+  resolve?: (files: string, title: string) => Promise<boolean>): Promise<string> {
   for (const p of parts) {
     if (!/^[\w./-]+$/.test(p.branch)) return `bad branch name for part "${p.title}"`;
     if (origin) await G.git(wt, 'fetch', '-q', 'origin', `+refs/heads/${p.branch}:refs/remotes/origin/${p.branch}`);
@@ -720,13 +722,13 @@ async function mergeParts(r: Run, wt: string, parts: { branch: string; title: st
     const files = (await G.git(wt, 'diff', '--name-only', '--diff-filter=U')).out.trim();
     if (!files) { await G.git(wt, 'merge', '--abort'); return `couldn't merge part "${p.title}": ${(m.err || m.out).trim().slice(0, 300)}`; }
     r.ev('info', `part "${p.title}" conflicts with the parts before it in:\n${files}\nasking ${plan.vendor} to resolve it`);
-    const fix = await meter(r, plan.vendor, {
+    const fixed = resolve ? await resolve(files, p.title) : (await meter(r, plan.vendor, {
       cwd: wt, model: plan.model, billing: plan.billing as any, timeoutMs, budgetUsd: plan.budgetUsd, signal: r.ac.signal,
       prompt: `This task was split into parts that were built separately. Merging the part "${p.title}" into the parts before it left conflicts in:\n${files}\n\nResolve every conflict, keeping both sides' intent. Remove all conflict markers. Do not commit; switchboard will.\n\n${TASK_RULES}`,
       ...r.opts(plan.vendor), onEvent: (k, x) => r.ev(k, x), approve: (s, d) => r.approve(plan.vendor, s, d),
-    });
+    })).ok;
     const markers = (await G.git(wt, 'grep', '-l', '-E', '^(<<<<<<<|>>>>>>>) ', '--', ...files.split('\n').filter(Boolean))).out.trim();
-    if (!fix.ok || markers) { await G.git(wt, 'merge', '--abort'); return `could not resolve the conflicts between part "${p.title}" and the parts before it${markers ? ` (markers left in ${markers})` : ''}`; }
+    if (!fixed || markers) { await G.git(wt, 'merge', '--abort'); return `could not resolve the conflicts between part "${p.title}" and the parts before it${markers ? ` (markers left in ${markers})` : ''}`; }
     await G.diffText(wt, 'HEAD', 1);
     const c = await G.git(wt, '-c', 'commit.gpgsign=false', 'commit', '-q', '--no-edit');
     if (c.code !== 0) return `merge commit failed for part "${p.title}": ${c.err.trim().slice(0, 300)}`;

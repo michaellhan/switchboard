@@ -2,11 +2,14 @@
 // (no agent, no worker, no git).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { readFileSync, mkdtempSync, rmSync, writeFileSync, existsSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store } from '../src/store.ts';
 import { Tasks, type Task } from '../src/tasks.ts';
+import { mergeParts } from '../src/worker.ts';
+import * as G from '../src/git.ts';
 import { multi, settled, view, holdState, jsonObjects, parseVerdict, parsePlan, overlap, suggestSplit, pickContenders, pickJudge, spare, judgePrompt, partPrompt } from '../src/features/multi.ts';
 
 const cfg = JSON.parse(readFileSync(new URL('../config/routing.json', import.meta.url), 'utf8'));
@@ -806,4 +809,139 @@ test('multi: the routes answer for parents, children and strangers', async () =>
   assert.equal((await w.call('GET', '/api/multi/suggest?task=fix+a+typo')).body.split, false);
   assert.equal((await w.call('GET', '/api/other')).code, 404);
   w.done();
+});
+
+test('multi: Retry on a finished race runs the merged change again, not the race', async () => {
+  const w = world();
+  const { p, a, b, judge } = await raced(w);
+  await w.take(judge(), 'agy');
+  await w.upd(judge(), { status: 'answered', result: verdict('B') });
+  // The user overrules the judge: its reasons are then reported as being for the other attempt.
+  await w.call('POST', `/api/multi/${p}/use`, { slot: 'A' });
+  await w.take(a);
+  await w.upd(a, { status: 'merging' });
+  await w.upd(a, { status: 'merged', result: 'merged into main as abc', url: 'abc' });
+  assert.match(w.get(p).result!, /It won because you chose it\.\n\nThe judge preferred the other attempt: B keeps your choice/);
+  w.tasks.update(p, { status: 'queued', result: null, url: null }, 9000);
+  multi.onStatus!(w.ctx, w.get(p), 'merged');
+  await settled();
+  assert.equal(view(w.ctx, p).phase, 'done');
+  assert.equal(w.get(a).status, 'queued');
+  assert.equal(w.get(b).status, 'cancelled'); // the discarded attempt stays discarded
+  assert.equal(w.kids(p, 'judge').length, 1);
+  assert.equal(w.get(p).status, 'running');
+  assert.deepEqual(await w.take(a), {});
+  w.done();
+});
+
+test('multi: a new task that gets a deleted task\'s number inherits nothing from it', async () => {
+  const w = world();
+  const { p, a, b } = await raced(w, { a: 'failed', b: 'failed' }); // held, both attempts kept on their Mac
+  w.tasks.remove(p);
+  // SQLite hands the same numbers out again.
+  const n = await w.submit({});
+  assert.equal(n.id, p);
+  assert.equal(n.group, null);
+  assert.equal(view(w.ctx, n.id), null);
+  const s = await w.submit({ split: true });
+  assert.equal(s.id, a);
+  assert.equal(view(w.ctx, s.id).kind, 'split');
+  const pl = w.kids(s.id, 'planner')[0].task;
+  assert.equal(pl, b);
+  assert.equal(holdState(w.ctx, pl), null); // the old attempt's hold does not pass to the planner
+  // The old attempts' branches are still cleaned up, before the new tasks with those numbers start.
+  const hb = multi.onHeartbeat!(w.ctx, 'mac', {}) as any;
+  assert.deepEqual(hb.discard.map((d: any) => d.id).sort(), [a, b].sort());
+  assert.deepEqual(await w.take(pl), {});
+  assert.deepEqual((multi.onHeartbeat!(w.ctx, 'mac', {}) as any).discard.map((d: any) => d.id), [a]); // not sent again once it runs
+  w.done();
+});
+
+// ---------------------------------------------------------------------------
+// The worker's side, on a real (throwaway) git repo, with no agent.
+// ---------------------------------------------------------------------------
+function tinyRepo() {
+  const dir = mkdtempSync(join(tmpdir(), 'sb-multi-git-'));
+  const git = (cwd: string, ...a: string[]) => execFileSync('git', a, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  const repo = join(dir, 'repo');
+  git(dir, 'init', '-q', '-b', 'main', 'repo');
+  for (const [k, v] of [['user.name', 'Test'], ['user.email', 'test@example.invalid'], ['commit.gpgsign', 'false']]) git(repo, 'config', k, v);
+  writeFileSync(join(repo, 'shared.txt'), 'one\n');
+  git(repo, 'add', '-A'); git(repo, 'commit', '-q', '-m', 'start');
+  /** A branch off main with these files, as a part would leave it. */
+  const branch = (name: string, files: Record<string, string>) => {
+    git(repo, 'checkout', '-q', '-b', name, 'main');
+    for (const [f, text] of Object.entries(files)) writeFileSync(join(repo, f), text);
+    git(repo, 'add', '-A'); git(repo, 'commit', '-q', '-m', name); git(repo, 'checkout', '-q', 'main');
+  };
+  return { dir, repo, git, branch, done: () => rmSync(dir, { recursive: true, force: true }) };
+}
+const fakeRun = () => { const log: string[] = []; return { log, r: { ev: (_k: string, x: string) => { log.push(x); } } as any }; };
+const PLAN_ = { vendor: 'codex', model: 'm', billing: 'subscription', budgetUsd: 0 } as any;
+
+test('multi worker: the integration merges the part branches in order, and says why when it cannot', async () => {
+  const t = tinyRepo();
+  t.branch('sb/task-11', { 'api.txt': 'endpoint\n' });
+  t.branch('sb/task-12', { 'page.txt': 'page\n' });
+  const wt = join(t.dir, 'wt');
+  t.git(t.repo, 'worktree', 'add', '-q', '-b', 'sb/task-20', wt, 'main');
+  const { r, log } = fakeRun();
+  const parts = [{ branch: 'sb/task-11', title: 'Endpoint' }, { branch: 'sb/task-12', title: 'Page' }];
+  assert.equal(await mergeParts(r, wt, parts, false, PLAN_, 1000), '');
+  assert.ok(existsSync(join(wt, 'api.txt')) && existsSync(join(wt, 'page.txt')));
+  assert.deepEqual(log, ['merged part: Endpoint', 'merged part: Page']);
+  assert.equal(t.git(wt, 'status', '--porcelain').trim(), '');
+  assert.equal(t.git(wt, 'rev-list', '--count', 'main..HEAD').trim(), '3'); // two parts and one merge commit
+  // Again (a retry of the integration): nothing left to merge, no error.
+  assert.equal(await mergeParts(r, wt, parts, false, PLAN_, 1000), '');
+  // A part whose branch is nowhere to be found holds the integration, with the reason in words.
+  assert.match(await mergeParts(r, wt, [{ branch: 'sb/task-99', title: 'Help' }], false, PLAN_, 1000), /the work of part "Help" \(sb\/task-99\) is not on .* no remote to fetch it from/);
+  assert.match(await mergeParts(r, wt, [{ branch: 'x; rm -rf', title: 'Bad' }], false, PLAN_, 1000), /bad branch name/);
+  t.done();
+});
+
+test('multi worker: parts that collide go to the agent once; unresolved, the merge is undone', async () => {
+  const t = tinyRepo();
+  t.branch('sb/task-11', { 'shared.txt': 'one\nfrom part one\n' });
+  t.branch('sb/task-12', { 'shared.txt': 'one\nfrom part two\n' });
+  const wt = join(t.dir, 'wt');
+  t.git(t.repo, 'worktree', 'add', '-q', '-b', 'sb/task-20', wt, 'main');
+  const parts = [{ branch: 'sb/task-11', title: 'One' }, { branch: 'sb/task-12', title: 'Two' }];
+  // The agent leaves the markers in: the merge is aborted and the worktree is clean again, with part one kept.
+  const bad = fakeRun();
+  const why = await mergeParts(bad.r, wt, parts, false, PLAN_, 1000, async () => true);
+  assert.match(why, /could not resolve the conflicts between part "Two" and the parts before it \(markers left in shared\.txt\)/);
+  assert.equal(t.git(wt, 'status', '--porcelain').trim(), '');
+  assert.equal(readFileSync(join(wt, 'shared.txt'), 'utf8'), 'one\nfrom part one\n');
+  assert.match(bad.log.join('\n'), /part "Two" conflicts with the parts before it in:\nshared\.txt/);
+  // The agent resolves it: committed as a merge, both sides kept.
+  const good = fakeRun();
+  let asked = '';
+  const ok = await mergeParts(good.r, wt, parts, false, PLAN_, 1000, async (files) => { asked = files; writeFileSync(join(wt, 'shared.txt'), 'one\nfrom part one\nfrom part two\n'); return true; });
+  assert.equal(ok, '');
+  assert.equal(asked, 'shared.txt');
+  assert.equal(t.git(wt, 'status', '--porcelain').trim(), '');
+  assert.equal(t.git(wt, 'show', 'HEAD:shared.txt'), 'one\nfrom part one\nfrom part two\n');
+  assert.equal(good.log.at(-1), 'merged part: Two (conflicts resolved)');
+  t.done();
+});
+
+test('multi worker: work that stopped before merging on one Mac can be finished on the other', async () => {
+  const t = tinyRepo();
+  const origin = join(t.dir, 'origin.git');
+  t.git(t.dir, 'clone', '-q', '--bare', t.repo, origin);
+  t.git(t.repo, 'remote', 'add', 'origin', origin);
+  // Mac one: the held task's branch, pushed as the worker does when it stops before merging.
+  t.branch('sb/task-7', { 'feature.txt': 'held work\n' });
+  t.git(t.repo, 'push', '-q', 'origin', 'sb/task-7:refs/heads/sb/task-7', '--force');
+  // Mac two: its own clone, which has never seen the branch. The steps runTask takes for a "finish" plan.
+  const other = join(t.dir, 'other');
+  t.git(t.dir, 'clone', '-q', origin, other);
+  const wt = join(t.dir, 'wt-other');
+  await G.git(other, 'fetch', '-q', 'origin', 'sb/task-7:sb/task-7');
+  await G.makeWorktree(other, wt, 'sb/task-7', 'main', true);
+  assert.equal(readFileSync(join(wt, 'feature.txt'), 'utf8'), 'held work\n');
+  assert.equal(t.git(wt, 'rev-parse', '--abbrev-ref', 'HEAD').trim(), 'sb/task-7');
+  assert.equal(t.git(wt, 'rev-list', '--count', 'origin/main..HEAD').trim(), '1');
+  t.done();
 });
