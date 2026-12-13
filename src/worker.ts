@@ -347,7 +347,11 @@ const SCRATCH_RULES = [
   'Answer or do what is asked, then finish with the answer itself (or a short summary and the file names), written for the user.',
 ].join('\n');
 
-type Plan = { vendor: string; model: string; billing: string; reviewer?: any; budgetUsd: number; followup?: string[]; followupFiles?: Att[]; sameSession?: boolean };
+type Plan = { vendor: string; model: string; billing: string; reviewer?: any; budgetUsd: number; followup?: string[]; followupFiles?: Att[]; sameSession?: boolean;
+  /** hold: stop once the work is committed and tested, before review and merge (a race's contender, a split's part).
+   *  finish: the work is already on the task's branch; go straight to review, merge and deploy.
+   *  merge: branches of a split's parts to bring into the worktree, in order, before the agent starts. */
+  hold?: boolean; finish?: boolean; merge?: { branch: string; title: string }[] };
 
 /** The files that go with a run's first prompt: the task's own on a fresh session, plus whatever came with the follow-ups. */
 function firstFiles(r: Run, t: Task, plan: Plan, session: string | null): Promise<SentFile[]> {
@@ -463,9 +467,17 @@ async function runTask(t: Task, plan: Plan) {
     const origin = await G.hasOrigin(repo);
     const base = await G.baseBranch(repo, rule.base ?? null);
     const startRef = origin ? `origin/${base}` : base;
+    // Finishing a task that stopped before merging on the other Mac: its branch comes from the remote.
+    if (plan.finish && origin && !existsSync(join(wt, '.git'))) await G.git(repo, 'fetch', '-q', 'origin', `${branch}:${branch}`);
     await G.makeWorktree(repo, wt, branch, base, origin);
     await r.set({ branch });
     r.ev('info', `worktree ${wt} on ${branch} from ${startRef}; ${plan.vendor}/${plan.model} on ${HOST}`);
+    if (plan.merge?.length) {
+      const stuck = await mergeParts(r, wt, plan.merge, origin, plan, timeoutMs);
+      if (stuck) { await r.done({ status: 'held', result: stuck }); return; }
+    }
+    // Finish with nothing new from the user: the agent's work is already committed, so no turn is needed.
+    const finishOnly = !!plan.finish && !(plan.followup ?? []).length;
 
     // 1. Implement, handing off to the next vendor if this one hits its limit.
     let vendor = plan.vendor, model = plan.model, billing = plan.billing;
@@ -473,9 +485,9 @@ async function runTask(t: Task, plan: Plan) {
     let prompt = open.prompt;
     logFollowups(r, plan);
     let files = await firstFiles(r, t, plan, session);
-    let res: RunResult | null = null;
+    let res: RunResult | null = finishOnly ? { ok: true, rateLimited: false, text: '', sessionId: session, costUsd: 0 } : null;
     const tried: string[] = [];
-    for (let attempt = 0; attempt < 3; attempt++) {
+    for (let attempt = 0; attempt < (finishOnly ? 0 : 3); attempt++) {
       res = await converse(r, { vendor, model, billing, cwd: wt, prompt, files, rules: TASK_RULES, session, budgetUsd: plan.budgetUsd, timeoutMs });
       if (r.ac.signal.aborted) break;
       await r.set({ sessionId: res.sessionId, attempts: (t.attempts ?? 0) + 1 });
@@ -493,7 +505,7 @@ async function runTask(t: Task, plan: Plan) {
     }
     if (r.ac.signal.aborted) { await r.done({}); return; }
     if (!res || !res.ok) { await r.done({ status: 'failed', result: res?.error ?? 'no result' }); return; }
-    r.ev('result', res.text.slice(0, 4000));
+    if (!finishOnly) r.ev('result', res.text.slice(0, 4000));
 
     // Plan mode ends with the plan; "go ahead" (in another mode) carries on in the same session.
     if (r.mode === 'plan') {
@@ -526,6 +538,7 @@ async function runTask(t: Task, plan: Plan) {
     let tests = await runTests();
     let review: Review | null = null;
     const reviewOnce = async () => {
+      if (plan.hold) return null; // the review comes when (and if) this work is finished
       const rv = plan.reviewer;
       if (!rv || !caps.vendors.includes(rv.vendor) || rv.vendor === vendor) { r.ev('info', 'no second-vendor reviewer available on this machine; skipping review'); return null; }
       const d = await G.diffText(wt, startRef);
@@ -577,6 +590,17 @@ async function runTask(t: Task, plan: Plan) {
       if (c.code !== 0) throw new Error(`commit failed: ${c.err || c.out}`);
     }
 
+    // Stop here when asked to (hold): the work stays on its branch, pushed so the other Mac can reach it,
+    // until the daemon sends this task back to finish or tells this Mac to discard it.
+    if (plan.hold) {
+      if (origin) {
+        const push = await G.git(wt, 'push', '-q', '-u', 'origin', `HEAD:refs/heads/${branch}`, '--force');
+        if (push.code !== 0) r.ev('info', `couldn't push ${branch} (it stays on ${HOST}): ${push.err.trim().slice(0, 300)}`);
+      }
+      await r.done({ status: 'done_local', result: `Ready on branch ${branch} (${tests.ran ? `tests ${tests.ok ? 'passed' : 'failed'}` : 'no tests'}). Not merged: waiting for the go-ahead.`, url: null });
+      return;
+    }
+
     // 5. Merge and deploy by default; a PR is the last resort.
     const high = (review?.findings ?? []).filter((f) => f.severity === 'high');
     const testsBlock = tests.ran && !tests.ok;
@@ -591,6 +615,11 @@ async function runTask(t: Task, plan: Plan) {
       return;
     }
     if (!why) {
+      // Say "merging" before anything reaches main: a stop (or a race's "use the other one") either lands before
+      // this and is honoured, or comes after it and is told it is too late.
+      await r.flush();
+      const go = await api('POST', `/api/tasks/${t.id}/update`, { status: 'merging' }).catch(() => null);
+      if (go?.cancelled || r.ac.signal.aborted) { r.ac.abort(); await r.done({}); return; }
       const merged = await mergeAndPush(r, wt, base, vendor, model, billing as string, res.sessionId, timeoutMs, plan.budgetUsd, testCmd);
       if (merged.ok) {
         const sha = merged.sha;
@@ -675,6 +704,48 @@ async function mergeAndPush(r: Run, wt: string, base: string, vendor: string, mo
     r.ev('info', `push to ${base} rejected, retrying: ${p.err.trim()}`);
   }
   return { ok: false, why: `${base} kept moving; push rejected 3 times` };
+}
+
+// A split task's integration: bring each part's branch into the worktree, in order. A conflict goes to the agent
+// once. Returns why it stopped, or '' when every part is in.
+async function mergeParts(r: Run, wt: string, parts: { branch: string; title: string }[], origin: boolean, plan: Plan, timeoutMs: number): Promise<string> {
+  for (const p of parts) {
+    if (!/^[\w./-]+$/.test(p.branch)) return `bad branch name for part "${p.title}"`;
+    if (origin) await G.git(wt, 'fetch', '-q', 'origin', `+refs/heads/${p.branch}:refs/remotes/origin/${p.branch}`);
+    let ref = '';
+    for (const c of [p.branch, `origin/${p.branch}`]) if (!ref && (await G.git(wt, 'rev-parse', '--verify', '-q', `${c}^{commit}`)).code === 0) ref = c;
+    if (!ref) return `the work of part "${p.title}" (${p.branch}) is not on ${HOST}${origin ? ' or on the remote' : ', and this project has no remote to fetch it from'}`;
+    const m = await G.git(wt, '-c', 'commit.gpgsign=false', 'merge', '--no-edit', '-q', ref);
+    if (m.code === 0) { r.ev('info', `merged part: ${p.title}`); continue; }
+    const files = (await G.git(wt, 'diff', '--name-only', '--diff-filter=U')).out.trim();
+    if (!files) { await G.git(wt, 'merge', '--abort'); return `couldn't merge part "${p.title}": ${(m.err || m.out).trim().slice(0, 300)}`; }
+    r.ev('info', `part "${p.title}" conflicts with the parts before it in:\n${files}\nasking ${plan.vendor} to resolve it`);
+    const fix = await meter(r, plan.vendor, {
+      cwd: wt, model: plan.model, billing: plan.billing as any, timeoutMs, budgetUsd: plan.budgetUsd, signal: r.ac.signal,
+      prompt: `This task was split into parts that were built separately. Merging the part "${p.title}" into the parts before it left conflicts in:\n${files}\n\nResolve every conflict, keeping both sides' intent. Remove all conflict markers. Do not commit; switchboard will.\n\n${TASK_RULES}`,
+      ...r.opts(plan.vendor), onEvent: (k, x) => r.ev(k, x), approve: (s, d) => r.approve(plan.vendor, s, d),
+    });
+    const markers = (await G.git(wt, 'grep', '-l', '-E', '^(<<<<<<<|>>>>>>>) ', '--', ...files.split('\n').filter(Boolean))).out.trim();
+    if (!fix.ok || markers) { await G.git(wt, 'merge', '--abort'); return `could not resolve the conflicts between part "${p.title}" and the parts before it${markers ? ` (markers left in ${markers})` : ''}`; }
+    await G.diffText(wt, 'HEAD', 1);
+    const c = await G.git(wt, '-c', 'commit.gpgsign=false', 'commit', '-q', '--no-edit');
+    if (c.code !== 0) return `merge commit failed for part "${p.title}": ${c.err.trim().slice(0, 300)}`;
+    r.ev('info', `merged part: ${p.title} (conflicts resolved)`);
+  }
+  return '';
+}
+
+// A task that stopped before merging and was not chosen: its worktree and branch go, here and on the remote.
+async function discardTask(d: { id: number; repo: string; branch: string }) {
+  try {
+    if (!/^sb\/task-\d+$/.test(String(d.branch)) || !/^[\w.-]+(\/[\w.-]+)?$/.test(String(d.repo))) throw new Error('bad discard request');
+    const repo = join(PROJECTS, d.repo);
+    if (existsSync(join(repo, '.git'))) {
+      await G.removeWorktree(repo, join(WT, String(d.id)), d.branch, true);
+      if (await G.hasOrigin(repo)) await G.git(repo, 'push', '-q', 'origin', '--delete', d.branch);
+    }
+  } catch (e: any) { console.error(`discard ${d.id}: ${e.message}`); }
+  await api('POST', '/api/hold/discarded', { id: d.id }).catch(() => {});
 }
 
 // Local-only files deploy scripts need (env files, secrets) live in the main checkout, never in git.
@@ -776,6 +847,7 @@ async function tick() {
     load: Number(load.toFixed(2)), freeMemPct: mem, room, maxRunning: lim.max_running, head: gitHead().slice(0, 7),
     apiKey: !!process.env.ANTHROPIC_API_KEY, connectors: caps.connectors,
   });
+  for (const d of res?.discard ?? []) if (!running.has(Number(d.id))) await discardTask(d);
   for (const q of res?.side ?? []) { sideBusy++; sideLine = sideLine.then(() => sideChat(q)).catch((e) => console.error(`side chat: ${e.message}`)).finally(() => { sideBusy--; }); }
   if (res?.task && res?.plan) {
     const t: Task = res.task;

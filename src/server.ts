@@ -218,6 +218,7 @@ function heartbeat(b: any) {
     if (tasks.sendSide(message.id)) side.push({ id: message.id, text: message.text, task, earlier: tasks.messages(task.id).filter((x) => x.kind === 'side' && x.state === 'done').length });
   }
   const extra = side.length ? { side } : {};
+  each((f) => Object.assign(extra, f.onHeartbeat?.(ctx, host, b) ?? {}));
   if (!b.room) return extra;
   const repos = new Set<string>(b.repos ?? []);
   for (const q of tasks.queued()) {
@@ -234,6 +235,8 @@ function heartbeat(b: any) {
       continue;
     }
     const cfg = loadCfg();
+    const more: Record<string, unknown> = {};
+    each((f) => f.onPlan?.(ctx, q, d, more, b));
     if (!tasks.claim(q.id, host, { vendor: d.pick.vendor, model: d.pick.model, billing: d.pick.billing, result: null }, t)) continue;
     // What the user sent since it last ran becomes this turn's prompt. Its session lives on the Mac that ran it.
     const sent = tasks.takeMessages(q.id);
@@ -244,7 +247,7 @@ function heartbeat(b: any) {
     return {
       ...extra,
       task: tasks.get(q.id),
-      plan: { ...d.pick, reviewer: d.reviewer, budgetUsd: d.budgetUsd ?? Math.min(5, overflowLeft(cfg)), followup, followupFiles, sameSession },
+      plan: { ...d.pick, reviewer: d.reviewer, budgetUsd: d.budgetUsd ?? Math.min(5, overflowLeft(cfg)), followup, followupFiles, sameSession, ...more },
     };
   }
   return extra;
@@ -412,13 +415,14 @@ async function submitTask(b: any, t: number): Promise<Task> {
   const tools = pin && pin !== 'claude' && !Array.isArray(b.tools) ? [] : pickTools(b.tools, prompt, connectors());
   if (tools.length && pin && pin !== 'claude') throw bad(`${tools.join(', ')} only work${tools.length > 1 ? '' : 's'} with Claude: set "Who runs it" to Auto or Claude`);
   const attachments = tasks.freeUploads(b.attachments);
-  const task = tasks.create({ repo, repoMode, prompt: prompt.slice(0, 20000), taskClass: cls, vendorPin: pin, modelPin, mode, tools, attachments }, t);
+  const task = tasks.create({ repo, repoMode, prompt: prompt.slice(0, 20000), taskClass: cls, vendorPin: pin, modelPin, mode, tools, attachments, parent: Number.isInteger(b.parent) ? b.parent : null }, t);
   const where = repoMode === 'none' ? 'no repo' : repoMode === 'new' ? `new project ${repo}` : repo;
   if (uncNote) tasks.addEvent(task.id, 'info', uncNote, t);
   if (repoWhy) tasks.addEvent(task.id, 'info', `${repoMode === 'new' ? 'no existing project fits' : repoMode === 'none' ? 'no repo needed' : `picked ${repo}`}: ${repoWhy}`, t);
   tasks.addEvent(task.id, 'info', `submitted: ${where}, class ${cls}${pin ? `, pinned to ${pin}${modelPin ? ` · ${modelPin}` : ''}` : ''}${mode !== 'ask' ? `, ${mode} mode` : ''}${tools.length ? `, with ${tools.join(', ')}` : ''}${attachments.length ? `, ${attachments.length} file${attachments.length > 1 ? 's' : ''} attached` : ''}`, t);
   each((f) => f.onStatus?.(ctx, task, ''));
-  return task;
+  each((f) => f.onSubmit?.(ctx, task, b));
+  return tasks.get(task.id) ?? task;
 }
 
 const STATUSES = new Set(['running', 'testing', 'reviewing', 'merging', 'deploying', 'deployed', 'deploy_failed', 'merged', 'pr_open', 'done_local', 'answered', 'no_changes', 'held', 'failed']);
@@ -523,7 +527,8 @@ async function handleTasks(req: IncomingMessage, res: ServerResponse, p: string,
       const copy = tasks.create({ repo: task.repo, repoMode: task.repoMode, prompt, taskClass: task.taskClass, vendorPin: task.vendorPin, modelPin: task.modelPin,
         mode: task.mode, tools: task.tools, attachments: copyUploads(task.attachments, t) }, t);
       tasks.addEvent(copy.id, 'info', `submitted: a new run of #${id}`, t);
-      send(res, 200, copy);
+      each((f) => f.onSubmit?.(ctx, copy, { fork: id }));
+      send(res, 200, tasks.get(copy.id) ?? copy);
       return true;
     }
     // From the worker: the change so far, and what an agent's run used.
@@ -533,6 +538,7 @@ async function handleTasks(req: IncomingMessage, res: ServerResponse, p: string,
       if (ACTIVE.includes(task.status) || task.status === 'queued') { send(res, 409, { error: `task is ${task.status}` }); return true; }
       tasks.update(id, { status: 'queued', result: null, url: null }, t);
       tasks.addEvent(id, 'info', 'retry requested', t);
+      each((f) => f.onStatus?.(ctx, tasks.get(id)!, task.status));
       send(res, 200, tasks.get(id));
       return true;
     }
@@ -552,6 +558,7 @@ async function handleTasks(req: IncomingMessage, res: ServerResponse, p: string,
       if (!ACTIVE.includes(task.status) && task.status !== 'queued') {
         tasks.update(id, { status: 'queued', result: null }, t);
         tasks.addEvent(id, 'status', 'queued', t);
+        each((f) => f.onStatus?.(ctx, tasks.get(id)!, task.status));
       }
       send(res, 200, { message, task: tasks.get(id) });
       return true;
@@ -601,7 +608,7 @@ async function handleTasks(req: IncomingMessage, res: ServerResponse, p: string,
       if (patch.status && patch.status !== task.status) tasks.addEvent(id, 'status', patch.status, t);
       if (FINAL.includes(patch.status) && !FINAL.includes(task.status)) {
         costs.finish(id, vendorsUsed(id, patch.vendor ?? task.vendor), t);
-        if (tasks.waiting(id) === 0) notify(`switchboard #${id}: ${String(patch.status).replace(/_/g, ' ')}`, (task.title ?? task.prompt.split('\n')[0]).slice(0, 200));
+        if (tasks.waiting(id) === 0 && !task.parent) notify(`switchboard #${id}: ${String(patch.status).replace(/_/g, ' ')}`, (task.title ?? task.prompt.split('\n')[0]).slice(0, 200));
       }
       // Messages that arrived too late for this run are a follow-up: it goes straight back in the queue.
       if (FINAL.includes(patch.status) && tasks.waiting(id) > 0) {
