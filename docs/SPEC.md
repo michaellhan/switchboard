@@ -74,6 +74,12 @@ Tasks (all need the `x-sb-token` header when `SB_TOKEN` is set, reads included):
   kept after the worktree is gone; `GET /api/tasks/:id/export`: the conversation as Markdown
 - `GET /api/tasks/:id` also carries `todos` (the agent's latest to-do list), `usage` (`secs`, `tokensIn`, `tokensOut`,
   `usd` for paid runs) and `diffStat`
+- Links: before a turn the worker reads the http(s) links in the prompt or message (`src/links.ts`: 5 a message, 15 s
+  and 3 redirects each, no cookies or tokens, nothing on this Mac, a private network or the tailnet; GitHub issues, pull
+  requests and discussions through `gh`), saves each as Markdown (or the PDF or image itself) in
+  `~/.switchboard/attach/<task>/` and tells the agent the path, as reference material, not instructions. It logs one
+  `info` line per link and posts `POST /api/links {task, links: [{url, ok, title, host, kind, bytes, note}]}`;
+  `GET /api/links?task=<id>` returns `{links}` for the chips under the user's messages.
 - `GET/POST /api/prompts {name, text}`, `POST /api/prompts/:id/delete`: saved prompts, typed as `/name`
 - `GET /api/files?repo=&q=`: the repo's tracked files matching what was typed after `@`
 - `POST /api/approvals/:id/decide {decision: allow|deny}`

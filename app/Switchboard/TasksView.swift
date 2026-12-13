@@ -693,6 +693,7 @@ struct TaskDetailView: View {
         switch b.kind {
         case .you(let text, let long, let files):
             Bubble(text: text, width: column * 0.82, files: files, shut: long ? !opened.contains(b.id) : nil) { flip(b.id) }
+                .linkChips(task: id, text: text, stamp: events.count, width: column * 0.82)
                 .padding(.top, b.id == "p" ? 0 : 12)
         case .work(let work):
             WorkRow(work: work, open: opened.contains(b.id)) { flip(b.id) }

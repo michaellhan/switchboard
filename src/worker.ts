@@ -17,6 +17,7 @@ import { toolRules, parseConnectors, asMode, opening, attachNote, withAtts, MODE
 import { repoRule } from './repos.ts';
 import { resolveModel } from './models.ts';
 import { extras, codexArgs, codexEnv, codexHome, readKey, listModels, allowed, type Price } from './extra.ts';
+import { readLinks, linkNote, type LinkFile } from './links.ts';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const HOME = homedir();
@@ -145,8 +146,10 @@ function sweepAttachments() {
 type Say = { text: string; files: SentFile[]; atts: Att[] };
 const say = (text: string, files: SentFile[] = [], atts: Att[] = []): Say => ({ text, files, atts });
 const both = (a: Say | null, b: Say): Say => (a ? { text: `${a.text}\n\n${b.text}`, files: [...a.files, ...b.files], atts: [...a.atts, ...b.atts] } : b);
+/** Where a message's files are: the ones the user attached, then the pages its links were read into (src/links.ts). */
+const fileNote = (files: SentFile[]) => [attachNote(files.filter((f) => !(f as LinkFile).url)), linkNote(files)].filter(Boolean).join('\n\n');
 /** What the agent reads for it: the words, then where the files are. */
-const told = (x: Say) => [x.text, attachNote(x.files)].filter(Boolean).join('\n\n');
+const told = (x: Say) => [x.text, fileNote(x.files)].filter(Boolean).join('\n\n');
 
 // Extra model sources this Mac can run now: the hosted API when its key file is present, local Ollama when it
 // has a chat model. Their model ids and prices come from the provider's own list.
@@ -271,6 +274,16 @@ class Run {
     }
     return out;
   }
+  /** Links already read in this run, so one named twice is read once. */
+  linked = new Map<string, LinkFile | null>();
+  /** The pages the user's words link to, read before the agent's turn and saved beside the attachments; one quiet line each. */
+  async links(text: string): Promise<SentFile[]> {
+    const got = await readLinks(text, join(ATTACH, String(this.t.id)), this.linked).catch(() => null);
+    if (!got) return [];
+    for (const line of got.log) this.ev('info', line);
+    if (got.records.length) api('POST', '/api/links', { task: this.t.id, links: got.records }).catch(() => {});
+    return got.files;
+  }
   /** Stop the turn in progress and give the agent this instead. */
   interrupt(x: Say) {
     this.redirect = both(this.redirect, x);
@@ -279,7 +292,7 @@ class Run {
   /** A message from the user: "now" steers the running turn (or interrupts it), anything else waits its turn. */
   async take(m: { kind: string; text: string; files?: Att[] }) {
     const atts = m.files ?? [];
-    const x = say(m.text, await this.fetch(atts), atts);
+    const x = say(m.text, [...await this.fetch(atts), ...await this.links(m.text)], atts);
     if (m.kind !== 'now' || !this.turn) { this.queue.push(x); return; }
     if (!this.turn.steer) { this.ev('user', withAtts(m.text, atts)); this.interrupt(x); return; }
     this.turn.steer(told(x), x.files).then((ok) => {
@@ -350,8 +363,10 @@ const SCRATCH_RULES = [
 type Plan = { vendor: string; model: string; billing: string; reviewer?: any; budgetUsd: number; followup?: string[]; followupFiles?: Att[]; sameSession?: boolean };
 
 /** The files that go with a run's first prompt: the task's own on a fresh session, plus whatever came with the follow-ups. */
-function firstFiles(r: Run, t: Task, plan: Plan, session: string | null): Promise<SentFile[]> {
-  return r.fetch([...(t.attempts > 0 && session ? [] : t.attachments ?? []), ...(plan.followupFiles ?? [])]);
+async function firstFiles(r: Run, t: Task, plan: Plan, session: string | null): Promise<SentFile[]> {
+  const again = t.attempts > 0 && !!session; // the session already has the first prompt's files and links
+  return [...await r.fetch([...(again ? [] : t.attachments ?? []), ...(plan.followupFiles ?? [])]),
+    ...await r.links([...(again ? [] : [t.prompt]), ...(plan.followup ?? [])].join('\n\n'))];
 }
 /** The follow-ups this run starts with, as lines in the log; their files show on the last one. */
 function logFollowups(r: Run, plan: Plan) {
@@ -362,7 +377,7 @@ function logFollowups(r: Run, plan: Plan) {
 /** The agent's turns for one run: the first prompt, then whatever the user sends while it works. A message
  *  sent "now" steers or interrupts the turn; queued ones run as the next turn in the same session. */
 async function converse(r: Run, o: { vendor: string; model: string; billing: string; cwd: string; prompt: string; files?: SentFile[]; rules: string; session: string | null; budgetUsd: number; timeoutMs: number }): Promise<RunResult> {
-  const first = [o.prompt, attachNote(o.files ?? [])].filter(Boolean).join('\n\n');
+  const first = [o.prompt, fileNote(o.files ?? [])].filter(Boolean).join('\n\n');
   let prompt = first, files = o.files ?? [], session = o.session;
   r.accepting = true;
   try {
@@ -488,7 +503,7 @@ async function runTask(t: Task, plan: Plan) {
       const d = await G.diffText(wt, startRef, 20000);
       prompt = `${open.prompt.includes(t.prompt) ? open.prompt : `${t.prompt}\n\n${open.prompt}`}\n\nAnother agent (${vendor}) started this task and stopped at its usage limit. Its work so far is already in this worktree:\n\n${d.text || '(no changes yet)'}\n\nContinue from here.`;
       vendor = next.pick.vendor; model = next.pick.model; billing = next.pick.billing; session = null;
-      files = await r.fetch([...(t.attachments ?? []), ...(plan.followupFiles ?? [])]); // the next agent starts fresh, so it gets them all
+      files = [...await r.fetch([...(t.attachments ?? []), ...(plan.followupFiles ?? [])]), ...await r.links([t.prompt, ...(plan.followup ?? [])].join('\n\n'))]; // the next agent starts fresh, so it gets them all
       await r.set({ vendor, model, billing });
     }
     if (r.ac.signal.aborted) { await r.done({}); return; }

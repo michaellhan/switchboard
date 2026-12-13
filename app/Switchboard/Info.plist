@@ -44,6 +44,10 @@
 	<string>Switchboard uses the camera when you take a photo to send with a task.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Switchboard talks to the Mac that runs your switchboard daemon.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Switchboard listens to the microphone while you dictate a task or a message. The audio stays on this device and isn't saved.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Switchboard turns what you dictate into text on this device.</string>
 	<key>UILaunchScreen</key>
 	<dict/>
 	<key>UISupportedInterfaceOrientations</key>

@@ -335,6 +335,7 @@ struct ReplyBox: View {
                     #endif
                 HStack(spacing: 2) {
                     AttachButton(uploads: uploads)
+                    MicButton(text: $draft)
                     PromptsChip(text: $draft)
                     modeChip
                     Spacer(minLength: 8)
