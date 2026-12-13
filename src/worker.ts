@@ -212,14 +212,19 @@ const withSpend = (vendor: string, d: Driver): Driver => ({
   },
 });
 
+/** What one agent run used: added to the task's totals, and kept on its own, by agent, for the usage history
+ *  (src/insight/usage.ts). */
+function record(task: number, vendor: string, o: RunOpts, res: RunResult, t0: number, role = o.readOnly ? 'review' : 'work') {
+  const used = { secs: (Date.now() - t0) / 1000, tokensIn: res.tokens?.in ?? 0, tokensOut: res.tokens?.out ?? 0, usd: res.paidUsd ?? res.costUsd ?? 0 };
+  api('POST', `/api/tasks/${task}/usage`, used).catch(() => {});
+  api('POST', '/api/insight/run', { task, vendor, model: o.model, role, ok: res.ok, limited: res.rateLimited, ...used }).catch(() => {});
+}
+
 /** One agent run for a task, with its time, tokens and money added to the task's totals. */
-async function meter(r: { t: { id: number } }, vendor: string, o: RunOpts, role = o.readOnly ? 'review' : 'work'): Promise<RunResult> {
+async function meter(r: Run, vendor: string, o: RunOpts): Promise<RunResult> {
   const t0 = Date.now();
   const res = await DRIVERS[vendor].run(o);
-  const used = { secs: (Date.now() - t0) / 1000, tokensIn: res.tokens?.in ?? 0, tokensOut: res.tokens?.out ?? 0, usd: res.paidUsd ?? res.costUsd ?? 0 };
-  api('POST', `/api/tasks/${r.t.id}/usage`, used).catch(() => {});
-  // The same run on its own, by agent, for the usage history (src/insight/usage.ts).
-  api('POST', '/api/insight/run', { task: r.t.id, vendor, model: o.model, role, ok: res.ok, limited: res.rateLimited, ...used }).catch(() => {});
+  record(r.t.id, vendor, o, res, t0);
   return res;
 }
 
@@ -431,10 +436,14 @@ async function learn(t: Task) {
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), ms);
   try {
-    const res = await meter({ t }, q.vendor, {
+    // Not through meter(): that belongs to a task that is running, and this one is over.
+    const o: RunOpts = {
       cwd, prompt: q.prompt, model: q.model ?? '', billing: 'subscription', sessionId: q.session, fork: true, readOnly: true, schema: q.schema, timeoutMs: ms, signal: ac.signal,
       tools: q.vendor === 'claude' ? toolRules([], caps.connectors, 'plan') : undefined, onEvent: () => {}, approve: async () => false,
-    }, 'learn');
+    };
+    const t0 = Date.now();
+    const res = await DRIVERS[q.vendor].run(o);
+    record(t.id, q.vendor, o, res, t0, 'learn');
     if (res.ok) await api('POST', '/api/memory/learn', { task: t.id, answer: res.structured ?? res.text });
   } finally {
     clearTimeout(timer);
