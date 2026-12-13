@@ -430,7 +430,7 @@ async function handleTasks(req: IncomingMessage, res: ServerResponse, p: string,
   const json = async () => JSON.parse((await readBody(req)) || '{}');
   const t = now();
   const m = p.match(/^\/api\/tasks\/(\d+)(?:\/(\w+))?$/);
-  if (req.method === 'POST' && p === '/api/worker/heartbeat') { send(res, 200, heartbeat(await json())); return true; }
+  if (req.method === 'POST' && p === '/api/worker/heartbeat') { const hb = await json(), reply: any = heartbeat(hb); each((f) => f.onHeartbeat?.(ctx, hb, reply)); send(res, 200, reply); return true; }
   if (req.method === 'GET' && p === '/api/tasks') {
     const found = tasks.search({ q: url.searchParams.get('q') ?? '', archived: url.searchParams.get('archived') === '1',
       before: Number(url.searchParams.get('before')) || undefined, limit: Number(url.searchParams.get('limit')) || 60 });

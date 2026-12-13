@@ -101,6 +101,25 @@ Tasks (all need the `x-sb-token` header when `SB_TOKEN` is set, reads included):
   the worker into `NAME.png` with `bin/sb-shot.mjs --offline`, for agents whose sandbox can't run a browser.
 - `GET/POST /api/prompts {name, text}`, `POST /api/prompts/:id/delete`: saved prompts, typed as `/name`
 - `GET /api/files?repo=&q=`: the repo's tracked files matching what was typed after `@`
+- Automations (`src/features/automation.ts`, tables `auto_*`). `GET /api/automations`: `{tz, tzLabel, graceHours,
+  schedules, templates, chains, watchers, origins}`, each with its state, last runs and plain sentences (`summary`,
+  `line`); `origins` maps a task id to what started it (`{kind, id, name, label}`), which is also the first line
+  of that task's log.
+  - `POST /api/automations/schedules {name, spec, job, paused?}` and `POST .../schedules/:id` to change one.
+    `spec` is `{type: daily|weekly|monthly|every|once}` with `time` "HH:MM", `days` (0 = Sunday), `day` (1 to 31,
+    the last day in a shorter month), `n` and `unit` (minutes, 5 at least, or hours) or `at` "YYYY-MM-DDTHH:MM", in
+    the daemon's time zone. `job` is a task body (`prompt, repo, class, vendor, model, mode`) or
+    `{template, values}`. `POST .../:id/{run, pause {on}, delete}`, `GET .../:id/history`. `run` answers 409
+    while the previous run is still going.
+  - `POST /api/automations/templates {name, steps}` (12 steps at most), `POST .../templates/:id/{run {values}, delete}`;
+    `POST /api/automations/chains {name?, steps}` starts a chain now; `POST /api/automations/chains/then
+    {taskId, prompt, ...}` adds a step after a task; `POST .../chains/:id/{continue, stop, delete, template {name?}}`.
+  - `POST /api/automations/watchers {name, kind: url|command, job, cooldownMin?, dailyCap?, paused?}` with
+    `url, everyMin, failures, failFrom (500|400), timeoutSec, contains` or `repo, command, host, everyMin (10 at
+    least), timeoutMin`; `POST .../watchers/:id/{check, pause {on}, delete}`, `GET .../:id/history`.
+  - Worker side: a heartbeat's answer may carry `checks: [{id, token, repo, command, timeoutSec}]`; the worker runs
+    each at low priority in the project's folder, not beside a task in that project, and answers
+    `POST /api/automations/checks/:id/result {token, host, command, code, out, timedOut, skipped}`.
 - `POST /api/approvals/:id/decide {decision: allow|deny}`
 - Apple push (`src/features/push.ts`): `POST /api/devices {token, platform: ios|macos, env: development|production, name?}`
   registers or refreshes a device (answers `configured`: whether the daemon has its key), `POST /api/devices/remove {token}`,
@@ -154,7 +173,8 @@ routed with the vendors it lacks masked out. Limits per host are in `config/repo
    **No pull requests, ever**: failing tests and high-severity findings are noted on the result but still
    merge and deploy. Every repo merges, `markets/*` included. Only unresolvable conflicts (or a repo marked
    `require_review` in `config/repos.json` without a clean review; none today) stop the merge; the work then stays on its branch ("Not merged") and a follow-up carries on from there. `archive/combatrobotics` is closed.
-6. Claude runs only for tasks the user submits; nothing schedules Claude by itself.
+6. Claude runs only for tasks the user submits and for the automations the user set up (schedules, chains and
+   watchers), which are routed by quota like any task; nothing else starts Claude by itself.
 
 ## Phases
 

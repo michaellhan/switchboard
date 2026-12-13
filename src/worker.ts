@@ -19,6 +19,7 @@ import { resolveModel } from './models.ts';
 import { extras, codexArgs, codexEnv, codexHome, readKey, listModels, allowed, type Price } from './extra.ts';
 import { readLinks, linkNote, type LinkFile } from './links.ts';
 import { Follower, Outbox, showPictures, renderShots, shrinkPic, uploadFile, showRules } from './follow.ts';
+import { checkRunner } from './features/automation-check.ts';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const HOME = homedir();
@@ -805,6 +806,9 @@ function limits() {
   return { max_running: 2, max_load_per_core: 0.7, min_free_mem_pct: 20, ...(l.default ?? {}), ...(l[HOST] ?? {}) };
 }
 
+// Watchers' command checks (Automations): handed over in the heartbeat reply, run at low priority, reported back.
+const checks = checkRunner({ host: HOST, projects: PROJECTS, post: (path, body) => api('POST', path, body), testCommand: (dir, repo) => G.detectTest(dir, repoRule(reposCfg(), repo).test ?? null) });
+
 let lastQuota = 0;
 async function tick() {
   if (now() - caps.at > 600) await refreshCaps();
@@ -827,7 +831,9 @@ async function tick() {
     const t: Task = res.task;
     const p = runTask(t, res.plan).finally(() => running.delete(t.id));
     running.set(t.id, p);
+    checks.task(t.repo, p);
   }
+  for (const c of res?.checks ?? []) checks.run(c).catch((e) => console.error(`check: ${e.message}`));
 }
 
 function gitHead(): string {

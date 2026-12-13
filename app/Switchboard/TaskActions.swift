@@ -18,11 +18,13 @@ enum Clipboard {
 /// Runs a task's actions and holds what their dialogs need. One per list or header.
 @MainActor
 final class TaskActions: ObservableObject {
-    enum Kind { case pin, rename, fork, archive, delete }
+    enum Kind { case pin, rename, fork, archive, delete, then }
 
     @Published var renaming: TaskItem?
     @Published var name = ""
     @Published var deleting: TaskItem?
+    /// The task that "Then…" was picked on: a request to run when it finishes (Automations.swift).
+    @Published var chaining: TaskItem?
     @Published var problem: String?
     /// Called after an action changed something, e.g. to load the task again.
     var changed: () async -> Void = {}
@@ -34,6 +36,8 @@ final class TaskActions: ObservableObject {
             renaming = task
         case .delete:
             deleting = task
+        case .then:
+            chaining = task
         case .pin:
             attempt { try await store.pin(task.id, !task.pinned) }
         case .archive:
@@ -83,6 +87,7 @@ struct TaskMenuItems: View {
         Button { run(.pin) } label: { Label(task.pinned ? "Unpin" : "Pin", systemImage: task.pinned ? "pin.slash" : "pin") }
         Button { run(.rename) } label: { Label("Rename…", systemImage: "pencil") }
         Button { run(.fork) } label: { Label("Run again", systemImage: "arrow.triangle.2.circlepath") }
+        Button { run(.then) } label: { Label("Then…", systemImage: "arrow.turn.down.right") }
         Button { run(.archive) } label: { Label(task.archived ? "Unarchive" : "Archive", systemImage: "archivebox") }
         Divider()
         Button(role: .destructive) { run(.delete) } label: { Label("Delete…", systemImage: "trash") }
@@ -104,6 +109,7 @@ private struct TaskDialogs: ViewModifier {
 
     func body(content: Content) -> some View {
         content
+            .sheet(item: $actions.chaining) { ThenSheet(task: $0).environmentObject(store) }
             .alert("Rename task", isPresented: Binding(get: { actions.renaming != nil }, set: { if !$0 { actions.renaming = nil } })) {
                 TextField("Name", text: $actions.name)
                 Button("Save") { actions.rename(store: store) }
