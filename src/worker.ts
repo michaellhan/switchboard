@@ -17,12 +17,14 @@ import { toolRules, parseConnectors, asMode, opening, attachNote, withAtts, MODE
 import { repoRule } from './repos.ts';
 import { resolveModel } from './models.ts';
 import { extras, codexArgs, codexEnv, codexHome, readKey, listModels, allowed, type Price } from './extra.ts';
+import { Follower, Outbox, showPictures, renderShots, shrinkPic, uploadFile, showRules } from './follow.ts';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const HOME = homedir();
 const PROJECTS = process.env.SB_PROJECTS ?? join(HOME, 'projects');
 const WT = process.env.SB_WT ?? join(HOME, '.switchboard', 'wt');
 const ATTACH = join(HOME, '.switchboard', 'attach'); // files users sent with their prompts, one folder per task
+const OUTBOX = join(HOME, '.switchboard', 'outbox'); // pictures agents save for the user to see, one folder per task
 const client = loadClient();
 const HOST = process.env.SB_WORKER_HOST ?? client.host ?? hostname().split('.')[0];
 const URL_ = (process.env.SB_URL ?? client.url ?? 'http://127.0.0.1:7788').replace(/\/$/, '');
@@ -133,9 +135,9 @@ async function fetchUpload(a: Att, dir: string): Promise<SentFile> {
 
 /** Attachment folders untouched for two weeks go; a later follow-up fetches its files again. */
 function sweepAttachments() {
-  try {
-    for (const d of readdirSync(ATTACH)) {
-      const p = join(ATTACH, d);
+  for (const root of [ATTACH, OUTBOX]) try {
+    for (const d of readdirSync(root)) {
+      const p = join(root, d);
       if (!running.has(Number(d)) && Date.now() - statSync(p).mtimeMs > 14 * 86400_000) rmSync(p, { recursive: true, force: true });
     }
   } catch {}
@@ -215,7 +217,10 @@ const withSpend = (vendor: string, d: Driver): Driver => ({
 /** One agent run for a task, with its time, tokens and money added to the task's totals. */
 async function meter(r: Run, vendor: string, o: RunOpts): Promise<RunResult> {
   const t0 = Date.now();
+  r.box.turn();
   const res = await DRIVERS[vendor].run(o);
+  r.follow.stop();
+  await r.show(true); // the pictures this turn left in the outbox
   api('POST', `/api/tasks/${r.t.id}/usage`, { secs: (Date.now() - t0) / 1000, tokensIn: res.tokens?.in ?? 0, tokensOut: res.tokens?.out ?? 0, usd: res.paidUsd ?? res.costUsd ?? 0 }).catch(() => {});
   return res;
 }
@@ -248,17 +253,40 @@ class Run {
   redirect: Say | null = null;
   /** True while the agent is in a turn that can take messages. */
   accepting = false;
+  /** Where the agent saves pictures for the user (outside the worktree), and the text it is writing, sent on as it grows. */
+  box: Outbox;
+  follow: Follower;
+  shows: Promise<void> = Promise.resolve();
+  showing = false;
   constructor(t: Task) {
     this.t = t;
     this.mode = asMode(t.mode);
-    this.timer = setInterval(() => this.flush(), 2000);
+    this.box = new Outbox(join(OUTBOX, String(t.id)));
+    this.follow = new Follower({ post: (p) => api('POST', `/api/tasks/${t.id}/partial`, p), drain: () => this.drain(), from: Date.now() });
+    this.timer = setInterval(() => { this.flush(); if (!this.showing) this.show(); }, 2000);
   }
-  ev(kind: string, text: string) { this.log.push({ kind, text, at: now() }); }
+  ev(kind: string, text: string) { this.log.push({ kind, text, at: now() }); if (kind === 'text') this.follow.said(); }
+  /** Everything logged so far, delivered (flush alone returns at once while another flush is under way). */
+  async drain() {
+    for (let i = 0; i < 60 && (this.log.length || this.flushing); i++) { await this.flush(); if (this.log.length || this.flushing) await new Promise((r) => setTimeout(r, 50)); }
+  }
+  /** Render the pages the agent asked to see and put the pictures it saved in the conversation. all: its turn is over, so nothing is still being written. */
+  show(all = false): Promise<void> {
+    this.showing = true;
+    return (this.shows = this.shows.then(async () => {
+      await renderShots(this.box, ROOT, (x) => this.ev('info', x));
+      await showPictures(this.box, {
+        all, shrink: shrinkPic, upload: (path, name, mime) => uploadFile(URL_, TOKEN, path, name, mime), note: (x) => this.ev('info', x),
+        post: async (ids) => { await this.drain(); await api('POST', `/api/tasks/${this.t.id}/pictures`, { ids }); },
+      });
+    }).catch(() => {}).finally(() => { this.showing = false; }));
+  }
   /** Mode and connector rules for a driver run. */
   opts(vendor: string) {
     const dir = join(ATTACH, String(this.t.id));
     return { mode: this.mode, tools: vendor === 'claude' ? toolRules(this.t.tools ?? [], caps.connectors, this.mode) : undefined,
-      addDirs: vendor === 'claude' && existsSync(dir) ? [dir] : undefined };
+      addDirs: vendor === 'claude' ? [...(existsSync(dir) ? [dir] : []), this.box.dir] : undefined,
+      writeDirs: [this.box.dir], onPartial: (k: 'text' | 'thinking', x: string) => this.follow.partial(k, x) };
   }
   /** The user's attached files, brought to this Mac. One that can't be fetched is said so and left out. */
   async fetch(atts: Att[]): Promise<SentFile[]> {
@@ -326,6 +354,8 @@ class Run {
   async done(patch: Partial<Task>) {
     clearInterval(this.timer);
     this.accepting = false;
+    this.follow.stop();
+    await this.show(true);
     await this.flush();
     // Messages taken too late for a turn go back to the daemon, which runs them as a follow-up.
     for (const x of this.queue.splice(0)) await api('POST', `/api/tasks/${this.t.id}/message`, { text: x.text, attachments: x.atts.map((a) => a.id) }).catch(() => {});
@@ -373,7 +403,7 @@ async function converse(r: Run, o: { vendor: string; model: string; billing: str
       if (r.ac.signal.aborted) ac.abort();
       r.redirect = null;
       r.turn = { abort: stop };
-      const rules = [r.mode === 'plan' ? '' : o.rules, MODE_RULES[r.mode]].filter(Boolean).join('\n\n');
+      const rules = [r.mode === 'plan' ? '' : o.rules, r.mode === 'plan' ? '' : showRules(r.box.dir, ROOT), MODE_RULES[r.mode]].filter(Boolean).join('\n\n');
       const res = await meter(r, o.vendor, {
         cwd: o.cwd, prompt: `${prompt}\n\n${rules}`, files, model: o.model, billing: o.billing as any, sessionId: session, timeoutMs: o.timeoutMs,
         budgetUsd: o.budgetUsd, signal: ac.signal, ...r.opts(o.vendor),

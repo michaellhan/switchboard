@@ -19,6 +19,9 @@ export interface RunOpts {
   timeoutMs: number;
   signal?: AbortSignal;        // cancel from the phone
   onEvent: (kind: string, text: string) => void;
+  /** The message being written, whole so far, or the reasoning in progress ('' once that reasoning ended). Drivers that can't stream never call it. */
+  onPartial?: (kind: 'text' | 'thinking', text: string) => void;
+  writeDirs?: string[];        // folders outside cwd the agent may also write to (the task's outbox)
   approve: (summary: string, detail: string) => Promise<boolean>;
   onQuota?: (snaps: Snapshot[]) => void;
 }

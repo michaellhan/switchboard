@@ -7,6 +7,7 @@ import { RATE_LIMIT_RE, SHOWN, tryJson } from './types.ts';
 import type { CodexClient } from '../readers/codex.ts';
 import { costUsd, type Price } from '../extra.ts';
 import type { Mode } from '../session.ts';
+import { withSecs } from '../follow.ts';
 
 /** How each mode maps to Codex's sandbox and approval settings. An extra provider has no reviewer of its own,
  *  so auto there stays in the sandbox and never asks. */
@@ -26,6 +27,18 @@ export function codexPolicy(mode: Mode, provider = false) {
 export function codexInput(text: string, files: SentFile[] | undefined, provider = false): any[] {
   const images = provider ? [] : (files ?? []).filter((f) => SHOWN.test(f.mime));
   return [{ type: 'text', text, text_elements: [] }, ...images.map((f) => ({ type: 'localImage', path: f.path }))];
+}
+
+/** The workspace-write sandbox with more folders to write in (the task's outbox). The other fields are the defaults. */
+export const codexWritable = (dirs: string[]) => ({ type: 'workspaceWrite', writableRoots: dirs, networkAccess: false, excludeTmpdirEnvVar: false, excludeSlashTmp: false });
+
+/** A finished reasoning item as a "thinking" log line: its summary (or its text, when the model gives that
+ *  instead), with how long it took. Codex often gives neither; then only a long think is worth a line. */
+export function codexReasoning(it: any, since?: number, now = Date.now()): string | null {
+  const list = (x: any) => (Array.isArray(x) ? x.filter((p) => typeof p === 'string' && p.trim()) : []);
+  const text = (list(it?.summary).length ? list(it.summary) : list(it?.content)).join('\n\n').trim();
+  const secs = it?.startedAtMs && it?.completedAtMs ? (it.completedAtMs - it.startedAtMs) / 1000 : since ? (now - since) / 1000 : 0;
+  return text || secs >= 5 ? withSecs(text, secs) : null;
 }
 
 // provider: run on one of the extra model providers (src/extra.ts) instead of the ChatGPT subscription.
@@ -74,6 +87,9 @@ export const codexDriver = (client: CodexClient, x: CodexOpts = {}): Driver => (
         resolve({ ...r, costUsd: cost(), tokens: { in: Math.max(0, inTok - cachedTok), out: outTok } });
       };
       let turnId: string | null = null;
+      // The message being written (item/agentMessage/delta), and when each reasoning item began.
+      let writing = { id: '', text: '' };
+      const thinkingSince = new Map<string, number>();
       const timer = setTimeout(() => {
         if (turnId) client.request('turn/interrupt', { threadId: tid, turnId }).catch(() => {});
         finish({ ok: false, rateLimited: false, text: lastMessage, sessionId: tid, costUsd: 0, error: 'timed out' });
@@ -103,9 +119,23 @@ export const codexDriver = (client: CodexClient, x: CodexOpts = {}): Driver => (
           }
           return;
         }
+        if (method === 'item/agentMessage/delta') {
+          if (!o.onPartial || typeof params.delta !== 'string') return;
+          writing = params.itemId === writing.id ? { id: writing.id, text: writing.text + params.delta } : { id: params.itemId, text: params.delta };
+          o.onPartial('text', writing.text);
+          return;
+        }
+        if (method === 'item/started' && params.item?.type === 'reasoning') { thinkingSince.set(params.item.id, Date.now()); o.onPartial?.('thinking', '…'); return; }
+        if (method === 'item/reasoning/summaryTextDelta' || method === 'item/reasoning/textDelta') { o.onPartial?.('thinking', '…'); return; }
         if (method === 'item/completed') {
           const it = params.item ?? {};
           if (it.type === 'agentMessage' && it.text) { lastMessage = it.text; o.onEvent('text', it.text); }
+          else if (it.type === 'reasoning') {
+            const r = codexReasoning(it, thinkingSince.get(it.id));
+            thinkingSince.delete(it.id);
+            o.onPartial?.('thinking', '');
+            if (r) o.onEvent('thinking', r);
+          }
           else if (it.type === 'commandExecution') o.onEvent('tool', `$ ${it.command} → exit ${it.exitCode ?? '?'}`);
           else if (it.type === 'fileChange') o.onEvent('tool', `edit ${(it.changes ?? []).map((c: any) => c.path).join(', ')}`.slice(0, 400));
         } else if (method === 'turn/plan/updated') {
@@ -148,6 +178,7 @@ export const codexDriver = (client: CodexClient, x: CodexOpts = {}): Driver => (
       // The mode is set per turn too, so a thread started in one mode can carry on in another.
       const turn: any = { threadId: tid, input: codexInput(o.prompt, o.files, !!x.provider), model: o.model, approvalPolicy: pol.approvalPolicy, sandboxPolicy: pol.sandboxPolicy };
       if (pol.approvalsReviewer) turn.approvalsReviewer = pol.approvalsReviewer;
+      if (o.writeDirs?.length && pol.sandboxPolicy.type === 'workspaceWrite') turn.sandboxPolicy = codexWritable(o.writeDirs);
       if (o.schema) turn.outputSchema = o.schema;
       client.request('turn/start', turn).then(
         (r) => {
