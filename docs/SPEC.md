@@ -250,7 +250,8 @@ vendors are signed in, its repos, load and free memory; the daemon hands it the 
 routed with the vendors it lacks masked out. Limits per host are in `config/repos.json`.
 
 1. Worktree `~/.switchboard/wt/<id>` on branch `sb/task-<id>` from `origin/<base>`; dependency folders are
-   symlinked from the main checkout.
+   symlinked from the main checkout, and its gitignored env files (`.env*`, `.dev.vars`) are copied in, so a
+   build or deploy from the worktree gets the same settings as one from the checkout.
 2. The agent works inside it: Claude with `acceptEdits` and its Bash sandbox, Codex with `workspace-write`
    and approvals on request, Antigravity in `auto` mode with `--sandbox` (it has no approval channel in print
    mode). Anything outside the sandbox becomes an approval on the dashboard; no answer in 30 min = deny.
