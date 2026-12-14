@@ -982,25 +982,3 @@ test("worker: a task's commit is named by the agent's Commit line, not the cut-o
   const long = G.commitSubject(`Commit: ${'word '.repeat(30)}end`)!;
   assert.ok(long.length <= 72 && long.endsWith('…'), long);
 });
-
-test('worker: a task worktree gets the checkout\'s gitignored env files, as copies', async () => {
-  const t = tinyRepo();
-  writeFileSync(join(t.repo, '.gitignore'), '.env*.local\n.env\nnode_modules/\n');
-  execFileSync('mkdir', ['-p', join(t.repo, 'web'), join(t.repo, 'node_modules/pkg')]);
-  writeFileSync(join(t.repo, 'web/keep.txt'), 'x');
-  t.git(t.repo, 'add', '-A'); t.git(t.repo, 'commit', '-q', '-m', 'ignore env');
-  writeFileSync(join(t.repo, '.env.production.local'), 'VITE_SUPABASE_URL=https://x\n', { mode: 0o600 });
-  writeFileSync(join(t.repo, 'web/.env'), 'A=1\n');
-  writeFileSync(join(t.repo, 'node_modules/pkg/.env'), 'NO=1\n');
-  writeFileSync(join(t.repo, '.env.example'), 'untracked and not ignored\n');
-  const wt = join(t.dir, 'wt-env');
-  await G.makeWorktree(t.repo, wt, 'sb/task-8', 'main', false);
-  assert.equal(readFileSync(join(wt, '.env.production.local'), 'utf8'), 'VITE_SUPABASE_URL=https://x\n');
-  assert.equal(execFileSync('stat', ['-f', '%Lp', join(wt, '.env.production.local')]).toString().trim(), '600');
-  assert.equal(readFileSync(join(wt, 'web/.env'), 'utf8'), 'A=1\n');
-  assert.equal(existsSync(join(wt, '.env.example')), false); // not ignored: it would be committed
-  assert.doesNotMatch(execFileSync('git', ['-C', wt, 'status', '--porcelain']).toString(), /\.env/); // nothing of them to commit
-  writeFileSync(join(wt, '.env.production.local'), 'changed\n');
-  assert.equal(readFileSync(join(t.repo, '.env.production.local'), 'utf8'), 'VITE_SUPABASE_URL=https://x\n');
-  t.done();
-});

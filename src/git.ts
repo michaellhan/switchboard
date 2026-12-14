@@ -1,8 +1,8 @@
 // Git and shell helpers for task worktrees. Never touches the repo's own checkout or its main branch locally:
 // work happens on sb/task-N in ~/.switchboard/wt/N, and merges reach main only by pushing to origin.
 import { execFile, spawn } from 'node:child_process';
-import { existsSync, lstatSync, symlinkSync, readFileSync, rmSync, copyFileSync, chmodSync, statSync } from 'node:fs';
-import { join, dirname } from 'node:path';
+import { existsSync, lstatSync, symlinkSync, readFileSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
 
 export interface Sh { code: number; out: string; err: string }
 
@@ -59,26 +59,6 @@ export async function makeWorktree(repo: string, wt: string, branch: string, bas
       if (!tracked) try { symlinkSync(src, dst); } catch {}
     }
   }
-  await copyEnvFiles(repo, wt);
-}
-
-const ENV_FILE = /^(\.env(\.[\w.-]+)?|\.dev\.vars)$/;
-
-/** Gitignored env files (.env, .env.production.local, .dev.vars, up to two folders down) are copied in from the main
- *  checkout: without them a build in the worktree comes out unconfigured (a Vite site falls back to its demo mode)
- *  and the deploy ships that. Copies, not links, so an agent's edit never reaches the real file; ignored, so never
- *  committed; removed with the worktree. */
-export async function copyEnvFiles(repo: string, wt: string): Promise<string[]> {
-  const ign = await git(repo, 'ls-files', '-o', '-i', '--exclude-standard', '--directory');
-  const copied: string[] = [];
-  for (const f of ign.out.split('\n').map((x) => x.trim())) {
-    const parts = f.split('/');
-    if (!f || f.endsWith('/') || parts.length > 3 || !ENV_FILE.test(parts[parts.length - 1])) continue;
-    const src = join(repo, f), dst = join(wt, f);
-    if (existsSync(dst) || !existsSync(dirname(dst))) continue;
-    try { copyFileSync(src, dst); chmodSync(dst, statSync(src).mode & 0o777); copied.push(f); } catch {}
-  }
-  return copied;
 }
 
 export async function removeWorktree(repo: string, wt: string, branch: string, deleteBranch: boolean) {
