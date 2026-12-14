@@ -232,11 +232,15 @@ test('cards: read from a checkout, kept from workers, dropped with the repo', ()
   assert.equal(storedCard(db, '../bad'), null);
   storeCards(db, 'macbook', { 'sites/demo': k }, 2);
   assert.equal(storedCard(db, 'sites/other'), null);
-  // A heartbeat that carries cards is answered with how many arrived; one without them gets nothing added.
-  const ctx: any = { db, now: () => 3 }, reply: any = {}, plain: any = {};
+  // A heartbeat that carries cards is answered with how many arrived; one without them gets nothing added, unless the
+  // cards that Mac sent are older than this daemon (they went to the daemon it replaced): then it asks, once.
+  const ctx: any = { db, now: () => 3 }, reply: any = {}, plain: any = {}, first: any = {}, again: any = {};
+  where.init!(ctx);
   where.onCheckin!(ctx, { host: 'mini', cards: { 'sites/third': { about: 'y' } } } as any, reply);
   where.onCheckin!(ctx, { host: 'mini' } as any, plain);
-  assert.deepEqual([reply, plain, storedCard(db, 'sites/third')?.about], [{ cards: 1 }, {}, 'y']);
+  where.onCheckin!(ctx, { host: 'macbook' } as any, first);
+  where.onCheckin!(ctx, { host: 'macbook' } as any, again);
+  assert.deepEqual([reply, plain, first, again, storedCard(db, 'sites/third')?.about], [{ cards: 1 }, {}, { wantCards: true }, {}, 'y']);
 });
 
 test('a site checkout another repo deploys into: its links go to the source repo', async () => {

@@ -109,13 +109,22 @@ function onAnswer(ctx: Ctx, q: { id: number; task_id: number; questions: { optio
   }).catch((e) => console.error('which project:', e));
 }
 
+const fresh = new Set<string>(); // hosts whose cards arrived, or were asked for, since this daemon started
+let bootAt = 0;
+
 export const where: Feature = {
   name: 'where',
-  init(ctx) { tables(ctx.db); answered.push(onAnswer); },
+  init(ctx) { tables(ctx.db); answered.push(onAnswer); bootAt = ctx.now(); },
   onCheckin(ctx, b: any, reply: any) {
     const host = String(b?.host ?? '');
     // Say they arrived: a worker keeps sending its cards until a daemon that knows what to do with them has them.
-    if (b?.cards && typeof b.cards === 'object') { storeCards(ctx.db, host, b.cards, ctx.now()); if (reply && typeof reply === 'object') reply.cards = Object.keys(b.cards).length; }
+    if (b?.cards && typeof b.cards === 'object') { storeCards(ctx.db, host, b.cards, ctx.now()); fresh.add(host); if (reply && typeof reply === 'object') reply.cards = Object.keys(b.cards).length; }
+    // A daemon just started on new code asks a worker once for cards it holds from before it started: a worker that
+    // restarted first sent them to the old daemon, whose cleanCard dropped whatever the new code adds.
+    else if (host && !fresh.has(host) && reply && typeof reply === 'object') {
+      fresh.add(host);
+      try { if (ctx.db.prepare('SELECT 1 FROM repo_cards WHERE host = ? AND at < ? LIMIT 1').get(host, bootAt)) reply.wantCards = true; } catch {}
+    }
   },
   onSubmit(ctx, task, b) {
     if (b?._where && task.repoMode === 'ask') ask(ctx, task, b._where);
