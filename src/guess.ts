@@ -173,6 +173,10 @@ export function repoForProject(project: string, repos: string[]): string | null 
   const segs = p.split('/');
   const last = one(segs[segs.length - 1]);
   if (last) return last;
+  // A folder from before a rename ("blackjack-trainer", now blackjack): its first word, when that is one repo's name.
+  const head = segs[segs.length - 1].split('-')[0];
+  const renamed = head.length >= 4 && head !== segs[segs.length - 1] ? one(head) : null;
+  if (renamed) return renamed;
   // A folder inside a repo ("website/tracker", "~/Desktop/projects/lizard/solver"): the outermost segment that is one.
   for (const s of segs.slice(0, -1)) { const r = one(s); if (r) return r; }
   return null;
@@ -508,7 +512,10 @@ export class Guesser {
       const top = hist.repos[0];
       const elsewhere = top && top !== det[0] && (hist.share.get(top) ?? 0) >= 0.5 && (hist.share.get(det[0]) ?? 0) < 0.2;
       if (!elsewhere || named.length) {
-        return { mode: 'repo', repo: det[0], sure: !elsewhere, why: whyOf(sig), basis: named.length ? 'named' : sig.links.length ? 'link' : 'folder', alternatives: sig.also.map((repo) => ({ repo, score: 0 })),
+        // Named outright, and no other project has a folder by that name: the name decides. Past chats filed
+        // elsewhere (a session started in another folder, a folder since renamed) don't outvote it.
+        const byName = named.length === 1 && !sig.also.length;
+        return { mode: 'repo', repo: det[0], sure: !elsewhere || byName, why: whyOf(sig), basis: named.length ? 'named' : sig.links.length ? 'link' : 'folder', alternatives: sig.also.map((repo) => ({ repo, score: 0 })),
           choices: dedupe([det[0], ...sig.also, ...(elsewhere ? hist.repos.slice(0, 2) : [])]) };
       }
     }

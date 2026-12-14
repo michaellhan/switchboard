@@ -57,6 +57,18 @@ test('newProject names and repoForProject labels', () => {
   assert.equal(repoForProject('~/Desktop/projects/switchboard', repos), 'ai/switchboard');
   assert.equal(repoForProject('ai/edit-engine/', repos), 'ai/edit-engine');
   assert.equal(repoForProject('unknown', repos), null);
+  // A folder from before a rename counts for the repo named by its first word.
+  assert.equal(repoForProject('~/Desktop/projects/blackjack-trainer', [...repos, 'poker/blackjack']), 'poker/blackjack');
+  assert.equal(repoForProject('~/Desktop/projects/gto-wt', repos), null); // too short a word to go on
+});
+
+test('a project named outright is sure even when past chats were filed in another folder', async () => {
+  const all = [...repos, 'poker/blackjack'];
+  // The trainer was built in a session started in the website folder: those chats count for the website.
+  const away = async () => [{ project: '~/Desktop/projects/website', score: 0.8, title: 'blackjack trainer' }, { project: '~/Desktop/projects/website', score: 0.7, title: 'reshuffle' }];
+  const g = new Guesser(noEmbed, away, root, async () => { throw new Error('should not ask'); });
+  const a = await g.guess('how does the blackjack trainer decide when to reshuffle?', all);
+  assert.deepEqual([a.repo, a.sure, a.basis], ['poker/blackjack', true, 'named']);
 });
 
 const markets = ['markets/kalshi', 'markets/polymarket', 'markets/trading', 'poker/gtosolver', 'harvard/qviewer', 'harvard/qviewer-app'];
