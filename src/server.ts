@@ -253,6 +253,24 @@ export function cannotRun(vendor: string, repo: string, repoMode: string, live: 
   return `${name} only runs on ${hosts.join(' and ')}, which ${hosts.length > 1 ? "don't" : "doesn't"} have ${repo}: pick Auto or another agent`;
 }
 
+/** Whether this worker could run the queued task at all: its project, pinned vendor, connectors and Xcode. */
+function canTake(q: Task, w: any): boolean {
+  const repos: string[] = w.repos ?? [];
+  if (q.repoMode === 'folder' ? !repos.some((r) => r.startsWith(q.repo + '/')) : q.repoMode !== 'none' && q.repoMode !== 'new' && !repos.includes(q.repo)) return false;
+  if (q.vendorPin && !(w.vendors ?? []).includes(q.vendorPin)) return false;
+  if (q.tools.length && !q.tools.every((c) => (w.connectors ?? []).includes(c))) return false;
+  return q.taskClass !== 'ios' || !!w.xcode;
+}
+
+const BUSY: Record<string, string> = { cpu: 'its CPU load is over its limit', memory: 'it is low on free memory', slots: 'it is running as many tasks as it takes' };
+
+/** Why a queued task waits when every Mac that could run it has no room; null when one has room or none can. */
+export function busyReason(q: Task, live: any[]): string | null {
+  const able = live.filter((w) => canTake(q, w));
+  if (!able.length || able.some((w) => w.room)) return null;
+  return `${able.map((w) => `${w.host} is busy${BUSY[w.busy] ? ` (${BUSY[w.busy]})` : ''}`).join('; ')}: it starts when ${able.length > 1 ? 'one has' : 'it has'} room`;
+}
+
 function workerFresh(host: string) {
   const w = tasks.workers().find((x) => x.host === host);
   return w && now() - w.seenAt < 120 ? w : null;
@@ -284,7 +302,7 @@ function heartbeat(b: any) {
   const t = now();
   tasks.seenWorker(host, {
     vendors: b.vendors ?? [], repos: (b.repos ?? []).slice(0, 2000), xcode: !!b.xcode, running: b.running ?? [],
-    load: b.load, freeMemPct: b.freeMemPct, room: !!b.room, maxRunning: b.maxRunning, apiKey: !!b.apiKey,
+    load: b.load, freeMemPct: b.freeMemPct, room: !!b.room, busy: BUSY[b.busy] ? b.busy : null, maxRunning: b.maxRunning, apiKey: !!b.apiKey,
     models: cleanModels(b.models), accounts: cleanAccounts(b.accounts), connectors: (Array.isArray(b.connectors) ? b.connectors : []).slice(0, 50).map((x: any) => String(x).slice(0, 60)),
   }, t);
   const running = new Set<number>((b.running ?? []).map(Number));
@@ -311,6 +329,14 @@ function heartbeat(b: any) {
     if (!q.vendorPin || q.repoMode === 'ask' || q.tools.length) continue;
     const why = cannotRun(q.vendorPin, q.repo, q.repoMode);
     if (why && q.result !== `waiting: ${why}`) tasks.update(q.id, { result: `waiting: ${why}` }, t);
+  }
+  // A task only busy Macs can take would sit at "queued" with no word: say which Mac it waits for and why.
+  const live = tasks.workers().filter((w) => t - w.seenAt < 180);
+  for (const q of tasks.queued()) {
+    if (q.repoMode === 'ask' || (q.result && !q.result.startsWith('waiting: '))) continue;
+    const why = busyReason(q, live);
+    if (why && q.result !== `waiting: ${why}`) tasks.update(q.id, { result: `waiting: ${why}` }, t);
+    else if (!why && q.result?.startsWith('waiting: ') && q.result.includes(' is busy')) tasks.update(q.id, { result: null }, t);
   }
   if (!b.room) return extra;
   const repos = new Set<string>(b.repos ?? []);
