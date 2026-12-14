@@ -966,3 +966,16 @@ test('worker: a deploy script\'s bare git push works in a task worktree', async 
   assert.equal(s.code, 0, s.out);
   t.done();
 });
+
+test("worker: a task's commit is named by the agent's Commit line, not the cut-off request", () => {
+  assert.equal(G.commitSubject('Updated scripts/deploy.sh.\n\nCommit: Deploy: fetch only preflop/ through a sparse, blobless clone'),
+    'Deploy: fetch only preflop/ through a sparse, blobless clone');
+  assert.equal(G.commitSubject('Done.\n**Commit:** `Add strategy tests to npm test`.'), 'Add strategy tests to npm test');
+  assert.equal(G.commitSubject('commit message: "Fix the reshuffle point"'), 'Fix the reshuffle point');
+  assert.equal(G.commitSubject('Commit: first try\nmore work\nCommit: Second, final subject for this change'), 'Second, final subject for this change');
+  assert.equal(G.commitSubject('I did not commit anything; switchboard commits.'), null);
+  assert.equal(G.commitSubject('Commit: wip'), null);
+  assert.equal(G.commitSubject(''), null);
+  const long = G.commitSubject(`Commit: ${'word '.repeat(30)}end`)!;
+  assert.ok(long.length <= 72 && long.endsWith('…'), long);
+});

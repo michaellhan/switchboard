@@ -106,3 +106,12 @@ export function isSymlink(p: string): boolean {
  *  script's bare `git push` would refuse under push.default=simple; pushing to the upstream sends main, which the
  *  merge has already pushed. */
 export const DEPLOY_GIT_ENV: Record<string, string> = { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'push.default', GIT_CONFIG_VALUE_0: 'upstream' };
+
+/** The commit subject an agent gave in its summary's last "Commit: ..." line, without markdown; null if none. */
+export function commitSubject(text: string | null | undefined): string | null {
+  const lines = [...String(text ?? '').matchAll(/^[\s>*_-]*commit(?: subject| message)?[*_]*\s*:[*_]*\s*(.+)$/gim)];
+  if (!lines.length) return null;
+  const s = lines[lines.length - 1][1].replace(/[`*]/g, '').replace(/^["'“”]+|["'“”.]+$/g, '').replace(/\s+/g, ' ').trim();
+  if (s.length < 8) return null;
+  return s.length <= 72 ? s : s.slice(0, 71).replace(/\s+\S*$/, '') + '…';
+}

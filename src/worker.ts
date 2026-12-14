@@ -531,6 +531,7 @@ const TASK_RULES = [
   'Do not commit, push, or switch branches: switchboard commits, reviews and merges your work.',
   'A word like @src/app.ts in the request names a file in this project.',
   'Finish with a short summary of what you changed and anything left undone.',
+  'If you changed files, end with one line "Commit: <subject>": the commit subject for the change, under 72 characters, saying what changed.',
 ].join('\n');
 
 const SCRATCH_RULES = [
@@ -857,8 +858,10 @@ async function runTask(t: Task, plan: Plan) {
     if (!plan.hold) await r.set({ status: 'merging', review: review ? JSON.stringify(review) : null });
     changed = await G.changedFiles(wt);
     // A short follow-up ("go ahead") says little: the commit is named for the task then.
-    const title = (open.ask.trim().length >= 25 ? open.ask : t.prompt).trim().split('\n')[0].slice(0, 70);
+    const asked = (open.ask.trim().length >= 25 ? open.ask : t.prompt).trim().split('\n')[0];
+    const title = G.commitSubject(res.text) ?? asked.slice(0, 70);
     const body = [
+      ...(title === asked.slice(0, 70) ? [] : [`Request: ${asked.slice(0, 300)}`]),
       `switchboard task #${t.id}: ${vendor}/${model} on ${HOST}`,
       tests.ran ? `Tests (${testCmd}): ${tests.ok ? 'passed' : 'FAILED'}` : 'Tests: none found',
       review ? `Review by ${review.reviewer}: ${review.verdict}${review.findings.length ? ` (${review.findings.length} findings)` : ''}` : 'Review: skipped',
@@ -916,7 +919,7 @@ async function runTask(t: Task, plan: Plan) {
           });
           if (fix.ok && (await G.changedFiles(wt)).length) {
             await G.diffText(wt, 'HEAD', 1);
-            await G.git(wt, '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', `Fix deploy for switchboard task #${t.id}`);
+            await G.git(wt, '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', G.commitSubject(fix.text) ?? `Fix deploy for switchboard task #${t.id}`);
             const again = await mergeAndPush(r, wt, base, vendor, model, billing as string, res.sessionId, timeoutMs, plan.budgetUsd, testCmd);
             if (again.ok) dep = await deploy(r, repo, wt, rule);
           }

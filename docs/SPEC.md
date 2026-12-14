@@ -259,7 +259,7 @@ routed with the vendors it lacks masked out. Limits per host are in `config/repo
 4. The worker runs the repo's tests under `calm`, then a second vendor reviews the diff read-only with a JSON
    schema; findings without file, line and evidence are dropped. One fix round on blocking findings or
    failing tests.
-5. Commit (no attribution), then **merge and deploy by default**: bring the branch up to date with
+5. Commit (no attribution; the subject is the agent's closing `Commit: ...` line, else the request's first line), then **merge and deploy by default**: bring the branch up to date with
    `origin/<base>` (rebase, else a merge whose conflicts go back to the agent once), re-run tests if main
    moved (noted, not blocking), push to `<base>`, then run the deploy step: `deploy` from `config/repos.json`, else `deploy.sh`,
    `scripts/deploy.sh`, `npm run deploy` or `make deploy`; none found means the push is the deploy. Ignored
