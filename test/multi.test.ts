@@ -949,3 +949,20 @@ test('multi worker: work that stopped before merging on one Mac can be finished 
   assert.equal(t.git(wt, 'rev-list', '--count', 'origin/main..HEAD').trim(), '1');
   t.done();
 });
+
+test('worker: a deploy script\'s bare git push works in a task worktree', async () => {
+  const t = tinyRepo();
+  const origin = join(t.dir, 'origin.git');
+  t.git(t.dir, 'clone', '-q', '--bare', t.repo, origin);
+  t.git(t.repo, 'remote', 'add', 'origin', origin);
+  t.git(t.repo, 'fetch', '-q', 'origin');
+  const wt = join(t.dir, 'wt-deploy');
+  await G.makeWorktree(t.repo, wt, 'sb/task-9', 'main', true);
+  // The merge has pushed the task's work to main; the deploy script then runs `git push` itself.
+  t.git(wt, 'push', '-q', 'origin', 'HEAD:main');
+  const simple = { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'push.default', GIT_CONFIG_VALUE_0: 'simple' };
+  assert.notEqual((await G.shell('git push -q', wt, 20000, simple)).code, 0); // git's default refuses: the names differ
+  const s = await G.shell('git push -q', wt, 20000, G.DEPLOY_GIT_ENV);
+  assert.equal(s.code, 0, s.out);
+  t.done();
+});

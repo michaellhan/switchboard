@@ -16,10 +16,10 @@ export function sh(cmd: string, args: string[], cwd: string, timeoutMs = 120000,
 
 export const git = (cwd: string, ...args: string[]) => sh('git', args, cwd);
 
-// Run a shell command line (test suites), keeping only the tail of the output.
-export function shell(line: string, cwd: string, timeoutMs: number): Promise<Sh> {
+// Run a shell command line (test suites, deploys), keeping only the tail of the output.
+export function shell(line: string, cwd: string, timeoutMs: number, env?: Record<string, string>): Promise<Sh> {
   return new Promise((resolve) => {
-    const p = spawn('/bin/bash', ['-lc', line], { cwd, stdio: ['ignore', 'pipe', 'pipe'] });
+    const p = spawn('/bin/bash', ['-lc', line], { cwd, stdio: ['ignore', 'pipe', 'pipe'], env: env ? { ...process.env, ...env } : process.env });
     let out = '';
     const keep = (d: Buffer) => { out = (out + d).slice(-20000); };
     p.stdout.on('data', keep);
@@ -101,3 +101,8 @@ export function detectTest(wt: string, configured: string | null): string | null
 export function isSymlink(p: string): boolean {
   try { return lstatSync(p).isSymbolicLink(); } catch { return false; }
 }
+
+/** Git settings for a deploy run in a task's worktree. Its branch (sb/task-N) tracks origin/main, so a deploy
+ *  script's bare `git push` would refuse under push.default=simple; pushing to the upstream sends main, which the
+ *  merge has already pushed. */
+export const DEPLOY_GIT_ENV: Record<string, string> = { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'push.default', GIT_CONFIG_VALUE_0: 'upstream' };

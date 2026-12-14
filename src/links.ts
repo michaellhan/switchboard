@@ -33,14 +33,14 @@ const UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15
 
 // --- finding links -------------------------------------------------------------
 /** The http(s) links in a message, as typed, in order, each once. One wrapped in backticks, or written <!https://…>,
- *  is left alone. */
+ *  is left alone, and so is a git remote (…/repo.git): it is something to clone, not a page to read. */
 export function findUrls(text: string, max = MAX_LINKS): string[] {
   const out: string[] = [];
   text = String(text ?? '');
   for (const m of text.matchAll(/(?<![\w`])https?:\/\/[^\s<>"'`\\^{}|]+/gi)) {
     if (m[0].length > 2000 || text.slice(Math.max(0, m.index - 2), m.index) === '<!') continue;
     const u = trimUrl(m[0]);
-    try { const p = new URL(u); if (!/^https?:$/.test(p.protocol) || !p.hostname) continue; } catch { continue; }
+    try { const p = new URL(u); if (!/^https?:$/.test(p.protocol) || !p.hostname || /\.git$/i.test(p.pathname)) continue; } catch { continue; }
     if (!out.includes(u)) out.push(u);
     if (out.length >= max) break;
   }

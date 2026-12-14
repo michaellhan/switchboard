@@ -1055,7 +1055,7 @@ async function deploy(r: Run, repo: string, wt: string, rule: any): Promise<{ st
     if (!existsSync(dst) && existsSync(dirname(dst))) try { symlinkSync(join(repo, f), dst); } catch {}
   }
   r.ev('info', `deploying: ${cmd}${ign.length ? ` (linked ${ign.join(', ')} from the main checkout)` : ''}`);
-  const s = await G.shell(cmd, wt, 30 * 60000);
+  const s = await G.shell(cmd, wt, 30 * 60000, G.DEPLOY_GIT_ENV);
   r.ev(s.code === 0 ? 'info' : 'error', `deploy ${s.code === 0 ? 'finished' : `failed (exit ${s.code})`}\n${s.out.slice(-3000)}`);
   return s.code === 0 ? { status: 'ok', note: cmd, log: s.out } : { status: 'failed', note: s.out.trim().split('\n').slice(-3).join(' / ').slice(0, 400), log: s.out };
 }

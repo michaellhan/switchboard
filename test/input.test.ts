@@ -17,6 +17,7 @@ test('links: found as typed, without the sentence around them', () => {
     ['https://example.com/page', 'http://a.org/b_(c)', 'https://x.dev/y?z=1&w=2#frag']);
   assert.deepEqual(findUrls('[the docs](https://docs.example.com/a/) and "https://quoted.example.com".'), ['https://docs.example.com/a/', 'https://quoted.example.com']);
   assert.deepEqual(findUrls('twice https://a.example.com/x and https://a.example.com/x again'), ['https://a.example.com/x']);
+  assert.deepEqual(findUrls('git clone -q https://github.com/a/b.git "$WORK/site" then see https://github.com/a/b'), ['https://github.com/a/b']);
   assert.deepEqual(findUrls('HTTPS://Example.com/Up'), ['HTTPS://Example.com/Up']);
 });
 
