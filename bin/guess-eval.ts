@@ -3,6 +3,7 @@
 // test/guess-cases.json. The conversation a prompt came from is hidden from the history signal.
 //   node bin/guess-eval.ts [--per 8] [--source <extra source>] [--model <picker model>] [--cards cards.json] [--out rows.json] [--only cases|brain]
 //   --body '{"reasoning_effort":"low"}' adds fields to the picker request (to try a setting before it goes in the daemon)
+//   --no-recent leaves out where they worked in the 3 days before each past prompt (the daemon's "worked in lately")
 //   node bin/guess-eval.ts --dump-cards cards.json   (this Mac's repo cards, to hand to a run on another Mac)
 // Costs a fraction of a cent per prompt on the picker's source; that spend is not written to the daemon's ledger.
 import { readFileSync, writeFileSync, existsSync, readdirSync, statSync, lstatSync } from 'node:fs';
@@ -12,11 +13,11 @@ import { fileURLToPath } from 'node:url';
 import { Brain } from '../src/brain/db.ts';
 import { related } from '../src/brain/embed.ts';
 import { extras, readKey } from '../src/extra.ts';
-import { Guesser, PROJECTS, repoForProject, target, card, type Card } from '../src/guess.ts';
+import { Guesser, PROJECTS, repoForProject, recentRepos, target, card, type Card } from '../src/guess.ts';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const arg = (k: string, d = '') => { const i = process.argv.indexOf(`--${k}`); return i > 0 ? process.argv[i + 1] : d; };
-const PER = Number(arg('per', '8')), ONLY = arg('only'), OUT = arg('out');
+const PER = Number(arg('per', '8')), ONLY = arg('only'), OUT = arg('out'), RECENT = !process.argv.includes('--no-recent');
 const cfg = JSON.parse(readFileSync(join(ROOT, 'config/routing.json'), 'utf8'));
 const pc = cfg.extra.repo_picker, src = extras(cfg)[arg('source', pc.source)], MODEL = arg('model', pc.model);
 let usd = 0, calls = 0;
@@ -34,7 +35,7 @@ async function ask(system: string, user: string): Promise<string> {
   took.push(Date.now() - t0);
   calls++; usd += ((j.usage?.prompt_tokens ?? 0) * pc.usd_per_mtok[0] + (j.usage?.completion_tokens ?? 0) * pc.usd_per_mtok[1]) / 1e6;
   const out = j.choices?.[0]?.message?.content ?? '';
-  if (process.env.RAW && !out.includes('{')) console.error('\nRAW', JSON.stringify(j).slice(0, 700));
+  if (process.env.RAW && !out.includes('{')) { const c = j.choices?.[0]; console.error('\nRAW', JSON.stringify({ finish: c?.finish_reason, usage: j.usage, content: c?.message?.content, tail: String(c?.message?.reasoning ?? c?.message?.reasoning_content ?? '').slice(-500) })); }
   return out;
 }
 
@@ -63,7 +64,7 @@ function labelRepo(project: string): string | null {
   return repoForProject(p, repos);
 }
 
-type Case = { prompt: string; want: string; key?: string; from: string };
+type Case = { prompt: string; want: string; key?: string; from: string; at?: number };
 const cases: Case[] = [];
 if (ONLY !== 'brain') for (const c of JSON.parse(readFileSync(join(ROOT, 'test/guess-cases.json'), 'utf8'))) cases.push({ ...c, from: 'case' });
 
@@ -71,17 +72,19 @@ const brain = new Brain(process.env.BRAIN_DB ?? join(homedir(), '.switchboard', 
 if (ONLY !== 'cases') {
   const AUTO = /^(you are|<|\/|caveat|\[request|this session is being continued|continue$|hi$|hello$|test$|warmup)/i;
   const per = new Map<string, number>(), seen = new Set<string>();
-  const rows = brain.db.prepare("SELECT source, session, project FROM sessions WHERE source IN ('claude','codex') AND project NOT LIKE '/private%' ORDER BY started DESC").all() as any[];
+  const rows = brain.db.prepare("SELECT source, session, project, started FROM sessions WHERE source IN ('claude','codex') AND project NOT LIKE '/private%' ORDER BY started DESC").all() as any[];
   for (const s of rows) {
     const repo = labelRepo(s.project);
     if (!repo || repo.startsWith('archive/') || (per.get(repo) ?? 0) >= PER) continue;
     const d = brain.db.prepare("SELECT text FROM docs WHERE source=? AND session=? AND role='user' ORDER BY at, id LIMIT 1").get(s.source, s.session) as any;
     const text = String(d?.text ?? '').trim();
     if (text.length < 25 || text.length > 1500 || AUTO.test(text) || /<[a-z-]+>|tool_result|system-reminder/i.test(text)) continue;
+    // Switchboard's own task prompts (filed by the task, not by the user) and test pings say nothing about the project.
+    if (/created for this task by switchboard|^reply with (just|only)\b/i.test(text)) continue;
     const k = text.slice(0, 60).toLowerCase();
     if (seen.has(k)) continue;
     seen.add(k); per.set(repo, (per.get(repo) ?? 0) + 1);
-    cases.push({ prompt: text, want: repo, key: `${s.source}\u0000${s.session}`, from: 'brain' });
+    cases.push({ prompt: text, want: repo, key: `${s.source}\u0000${s.session}`, from: 'brain', at: s.started });
   }
 }
 
@@ -95,11 +98,19 @@ async function runner() {
     const c = cases[next++];
     const g = new Guesser(undefined, async (q) => related(brain, q, { limit: 25, exclude: new Set(c.key ? [c.key] : []) }), undefined, ask);
     if (cards) g.cardOf = (r) => cards[r] ?? null;
+    // Where they worked in the 3 days before this prompt, as the daemon would see it then.
+    let lately: string[] = [];
+    if (RECENT && c.at) {
+      const [src_, sess] = c.key!.split('\u0000');
+      const past = brain.db.prepare("SELECT project, MIN(updated, ?) AS at FROM sessions WHERE started < ? AND updated >= ? AND source IN ('claude','codex','agy') AND NOT (source = ? AND session = ?) ORDER BY 2 DESC LIMIT 40")
+        .all(c.at, c.at, c.at - 3 * 86400, src_, sess) as any[];
+      g.recent = (r) => (lately = recentRepos(past, r));
+    }
     g.onError = (m) => { fails.set(m.slice(0, 80), (fails.get(m.slice(0, 80)) ?? 0) + 1); };
     try {
       const a = await g.guess(c.prompt, repos);
       const got = target(a);
-      rows.push({ from: c.from, want: c.want, got, sure: a.sure, ok: hit(got, c.want), offered: a.choices.some((x) => hit(x, c.want)), why: `${a.basis ?? ''} · ${a.why}`, prompt: c.prompt.replace(/\s+/g, ' ').slice(0, 200) });
+      rows.push({ from: c.from, want: c.want, got, sure: a.sure, ok: hit(got, c.want), offered: a.choices.some((x) => hit(x, c.want)), choices: a.choices, lately: lately.slice(0, 4), why: `${a.basis ?? ''} · ${a.why}`, prompt: c.prompt.replace(/\s+/g, ' ').slice(0, 200) });
     } catch (e: any) { rows.push({ from: c.from, want: c.want, got: 'ERROR', sure: false, ok: false, offered: false, why: e.message, prompt: c.prompt.slice(0, 200) }); }
     process.stderr.write(`\r${rows.length}/${cases.length}`);
   }

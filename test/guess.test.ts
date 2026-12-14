@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Guesser, newProject, repoForProject, parseChoice, resolveTarget, choiceLabel, namedIn, asksOnly } from '../src/guess.ts';
+import { Guesser, newProject, repoForProject, parseChoice, resolveTarget, choiceLabel, namedIn, asksOnly, recentRepos } from '../src/guess.ts';
 
 const root = mkdtempSync(join(tmpdir(), 'sb-guess-'));
 const repos = ['ai/edit-engine', 'ai/switchboard', 'poker/gtosolver', 'sites/website', 'harvard/qviewer', 'harvard/qviewer-app'];
@@ -237,6 +237,61 @@ test('cards: read from a checkout, kept from workers, dropped with the repo', ()
   where.onCheckin!(ctx, { host: 'mini', cards: { 'sites/third': { about: 'y' } } } as any, reply);
   where.onCheckin!(ctx, { host: 'mini' } as any, plain);
   assert.deepEqual([reply, plain, storedCard(db, 'sites/third')?.about], [{ cards: 1 }, {}, 'y']);
+});
+
+test('a site checkout another repo deploys into: its links go to the source repo', async () => {
+  const two = ['harvard/qviewer', 'harvard/qviewer-app', 'sites/website'];
+  const known = new Map<string, Card>([
+    ['harvard/qviewer', c({ about: 'Q Viewer source', ships: ['qviewer.app', 'michael-han.com/qviewer'] })],
+    ['harvard/qviewer-app', c({ about: 'Q Viewer', domain: 'qviewer.app', dirs: ['assets', 'plan'] })],
+    ['sites/website', c({ domain: 'michael-han.com', dirs: ['qviewer'] })],
+  ]);
+  assert.deepEqual(signals('fix https://qviewer.app/EXPOS%2020 it is cluttered', two, known).links, [{ url: 'qviewer.app', repos: ['harvard/qviewer'] }]);
+  assert.deepEqual(signals('the qviewer page on michael-han.com', two, known).folders, []);
+  let seen = '';
+  const g = new Guesser(noEmbed, null, root, async (_s: string, u: string) => { seen = u; return '{"kind":"repo","repo":"harvard/qviewer","confidence":0.9}'; });
+  g.cardOf = (r) => known.get(r) ?? null;
+  const d = await g.guess('fix https://qviewer.app/EXPOS%2020 it is cluttered', two);
+  assert.deepEqual([d.repo, d.sure], ['harvard/qviewer', true]);
+  assert.match(seen, /harvard\/qviewer-app: \(the built site of harvard\/qviewer/);
+  const src = join(root, 'harvard', 'qv-src');
+  mkdirSync(join(src, 'scripts'), { recursive: true });
+  writeFileSync(join(src, 'scripts', 'deploy.sh'), '#!/usr/bin/env bash\n# Redeploy to https://qviewer.app and www.michael-han.com/qviewer\n');
+  assert.deepEqual(card('harvard/qv-src', root).ships, ['qviewer.app', 'michael-han.com/qviewer']);
+});
+
+test('cards: a repo with no README is described by its page, its notes, its app name or its script', () => {
+  const site = join(root, 'sites', 'bare');
+  mkdirSync(join(site, 'plan'), { recursive: true });
+  writeFileSync(join(site, 'index.html'), '<html><head><title>Q Viewer</title><meta name="description" content="Harvard course evaluations, searchable."></head></html>');
+  assert.equal(card('sites/bare', root).about, 'Q Viewer: Harvard course evaluations, searchable.');
+  const tracker = join(root, 'bots', 'tracker2');
+  mkdirSync(tracker, { recursive: true });
+  writeFileSync(join(tracker, 'PRODUCT.md'), '# Product\n\n<!-- schema 1 -->\n\nScope: the /tracker app only.\n\n## Users\n\nOne person.\n');
+  writeFileSync(join(tracker, 'DESIGN.md'), '---\nname: x\ndescription: A calm recruiting tracker.\ncolors:\n  a: b\n---\n# Design\n');
+  assert.equal(card('bots/tracker2', root).about, 'Scope: the /tracker app only. — A calm recruiting tracker.');
+  // Its notes, by title: what it is working on.
+  mkdirSync(join(tracker, 'docs'), { recursive: true });
+  writeFileSync(join(tracker, 'docs', 'GAP_PLAN.md'), '# Closing the gaps\n\nText.\n');
+  writeFileSync(join(tracker, 'docs', 'sync_notes.md'), 'No title here.\n');
+  assert.deepEqual(card('bots/tracker2', root).notes!.split('; ').sort(), ['Closing the gaps', 'Design', 'Product', 'sync notes'].sort());
+  const app = join(root, 'ios', 'booker');
+  mkdirSync(app, { recursive: true });
+  writeFileSync(join(app, 'project.yml'), 'name: Booker\noptions:\n  bundleIdPrefix: x\n');
+  assert.match(card('ios/booker', root).about, /^iPhone app Booker/);
+  const bot = join(root, 'sites', 'feed');
+  mkdirSync(bot, { recursive: true });
+  writeFileSync(join(bot, 'login.py'), '#!/usr/bin/env python3\n"""One-time sign-in."""\n');
+  writeFileSync(join(bot, 'scrape.py'), '#!/usr/bin/env python3\n"""Reply feed scraper. Every run opens X and merges what it sees into a store."""\nimport os\n');
+  assert.equal(card('sites/feed', root).about, 'Reply feed scraper. Every run opens X and merges what it sees into a store.');
+});
+
+test('recent work: the latest sessions in any harness and tasks, as repos, latest first', () => {
+  const known = ['ai/byegram', 'bots/job-tracker', 'ios/rollcall', 'archive/hardest'];
+  assert.deepEqual(recentRepos([
+    { project: 'bots/job-tracker', at: 50 }, { project: 'ai/byegram', at: 90 }, { project: '~/Desktop/projects/rollcall', at: 70 },
+    { project: 'claude-app', at: 99 }, { project: 'archive/hardest', at: 95 }, { project: 'ai/byegram', at: 10 },
+  ], known), ['ai/byegram', 'ios/rollcall', 'bots/job-tracker']);
 });
 
 test('which project: a typed answer is worked out or asked again', async () => {

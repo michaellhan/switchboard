@@ -18,7 +18,7 @@ import { repoRule, matchFiles } from './repos.ts';
 import { modelWarnings } from './models.ts';
 import { Costs } from './costs.ts';
 import { extras, isExtra, planExtra, uncensored, uncensoredFor, readKey, type UncSettings } from './extra.ts';
-import { Guesser, resolveTarget, target as guessTarget } from './guess.ts';
+import { Guesser, resolveTarget, recentRepos, target as guessTarget } from './guess.ts';
 import { wherePicks, storedCard, whereHooks } from './features/where.ts';
 import { asMode, asKind, pickTools, splitAtts, MODES, type Att } from './session.ts';
 import { shapeEvent, exportLine } from './follow.ts';
@@ -390,7 +390,15 @@ const guesser = new Guesser(undefined, async (q) => {
 guesser.examples = () => wherePicks(store.db);
 // Cards for repos the workers have (this Mac may not), and where the latest tasks ran.
 guesser.cardOf = (repo) => storedCard(store.db, repo);
-guesser.recent = () => [...new Set((store.db.prepare("SELECT repo FROM tasks WHERE parent IS NULL AND repo != '' AND repo_mode IN ('pick','guess') ORDER BY id DESC LIMIT 12").all() as any[]).map((r) => String(r.repo)))];
+// Where the latest tasks ran, and where the user's latest sessions in any harness were (the last 3 days).
+guesser.recent = (repos) => {
+  const rows = (store.db.prepare("SELECT repo AS project, updated_at AS at FROM tasks WHERE parent IS NULL AND repo != '' AND repo_mode IN ('pick','guess') ORDER BY id DESC LIMIT 12").all() as any[]);
+  try {
+    brainRO ??= new Brain(process.env.BRAIN_DB ?? join(homedir(), '.switchboard', 'brain.db'), true);
+    rows.push(...(brainRO.db.prepare("SELECT project, updated AS at FROM sessions WHERE updated >= ? AND source IN ('claude','codex','agy') ORDER BY updated DESC LIMIT 40").all(now() - 3 * 86400) as any[]));
+  } catch {}
+  return recentRepos(rows, repos);
+};
 whereHooks.resolve = (answer, prompt, repos) => guesser.resolveAnswer(answer, prompt, repos);
 guesser.onError = (m) => console.error(m);
 

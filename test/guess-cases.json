@@ -13,7 +13,7 @@
   { "prompt": "make a site that scales recipes up and down by servings", "want": "new:" },
   { "prompt": "build me a discord bot that pings me when a class opens up", "want": "new:" },
   { "prompt": "new ios app for tracking my lifts", "want": "new:" },
-  { "prompt": "getsports is showing games from yesterday fix it", "want": "sites/website" },
+  { "prompt": "getsports is showing games from yesterday fix it", "want": "sites/getstuff" },
   { "prompt": "michael-han.com/getmovies the posters are broken on mobile", "want": "sites/website" },
   { "prompt": "add a dark mode toggle to the stat110 sheet", "want": "sites/website" },
   { "prompt": "the homepage of my site looks dated, redo the hero", "want": "sites/website" },

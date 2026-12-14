@@ -125,10 +125,12 @@ The dashboard and the apps share one set of features:
 - `/` in a message box lists saved prompts; `@` lists the project's files.
 - **Auto project**: leave the project on Auto and switchboard works out where the request belongs. It goes by a
   project's name in the request, a link to a page a project serves (your site's address and the page), the name of a folder
-  only one project has (`getsports` inside the website), and your closest past chats; when those agree it just runs.
-  Otherwise a small model reads a card for every project (what it is, its folders and pages, where it is live, recent
-  commits; each Mac sends the cards for the repos it has) and its pick runs without asking only when something else
-  agrees with it. When it isn't sure it asks "Which project is this for?" with the likely ones to tap; you can also
+  only one project has (`cram` inside the website), and your closest past chats; when those agree it just runs.
+  A site checkout another project's deploy script fills (qviewer-app, built by qviewer) sends its links to the source.
+  Otherwise a small model reads a card for every project (what it is, or for one without a README its page title, app
+  name, notes or main script; the titles of its notes and plans; its folders and pages; where it and its deploy are
+  live; recent commits; each Mac sends the cards for the repos it has), plus the projects worked in over the last
+  three days (tasks and chats in every harness), and its pick runs without asking only when something else agrees. When it isn't sure it asks "Which project is this for?" with the likely ones to tap; you can also
   type a name, a page or a link, and an answer it can't place is asked again rather than run on the guess you turned
   down. Your answers are remembered and shown to the model next time.
   `node bin/guess-eval.ts` measures the guess against your own past requests (the first message of each past

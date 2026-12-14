@@ -1,7 +1,7 @@
 // Which project a prompt is for, when the user leaves the repo on Auto.
 // What it goes by, strongest first:
 //  - the prompt names a repo ("kalshi bot"), links a page a repo serves (michael-han.com/stat110), or uses the
-//    name of a folder only one repo has ("getsports" inside the website): when these agree on one project and the
+//    name of a folder only one repo has ("cram" inside the website): when these agree on one project and the
 //    user's past chats don't point elsewhere, that is the answer and no model is asked;
 //  - otherwise the picker model, shown a card for every repo (what it is, its folders and pages, where it is live,
 //    recent commits), those signals, the user's closest past chats with the project each happened in, where the
@@ -88,8 +88,10 @@ export type Card = {
   dirs: string[];   // top-level folders that say something (pages of a site, bots of a monorepo)
   urls: string[];   // addresses its docs mention: host or host/first-segment, lower case, no www.
   domain: string;   // the host it is served at (CNAME), '' if none
+  ships?: string[]; // addresses its deploy script publishes to: a site built here and served from another repo
+  notes?: string;   // titles of its notes and plans (docs/*.md and the like), latest first: what it is working on
 };
-const EMPTY: Card = { about: '', recent: '', dirs: [], urls: [], domain: '' };
+const EMPTY: Card = { about: '', recent: '', dirs: [], urls: [], domain: '', ships: [], notes: '' };
 
 const GENERIC = new Set(('src lib libs bin test tests e2e docs doc scripts script public dist build out node_modules assets data config ' +
   'tools tool dev deploy static css js img images fonts vendor packages apps app web site server worker client api core examples ' +
@@ -134,14 +136,73 @@ export function card(repo: string, root = PROJECTS): Card {
   } catch {}
   const domain = head('CNAME', 200).trim().split(/\s+/)[0]?.toLowerCase().replace(/^www\./, '') ?? '';
   // Every address its docs mention: a page built here and served from another repo's site is found that way.
-  const urls = [...new Set(urlsIn(`${head('README.md', 40000)}\n${head('CLAUDE.md', 20000)}\n${head('AGENTS.md', 20000)}`).map((u) => (u.seg ? `${u.host}/${u.seg}` : u.host)))].slice(0, 40);
-  return { about: [pkg, plain(readme).slice(0, 500), plain(claude).slice(0, 300)].filter(Boolean).join(' — ').slice(0, 900), recent: recent.slice(0, 500), dirs, urls, domain: /^[a-z0-9.-]+\.[a-z]{2,}$/.test(domain) ? domain : '' };
+  const urls = [...new Set(urlsIn(`${head('README.md', 40000)}\n${head('CLAUDE.md', 20000)}\n${head('AGENTS.md', 20000)}\n${head('PRODUCT.md', 20000)}`).map((u) => (u.seg ? `${u.host}/${u.seg}` : u.host)))].slice(0, 40);
+  const at = (u: { host: string; seg: string }) => (u.seg ? `${u.host}/${u.seg}` : u.host);
+  const ships = [...new Set(urlsIn(`${head('deploy.sh', 4000)}\n${head('scripts/deploy.sh', 4000)}`).map(at))].slice(0, 10);
+  let about = [pkg, plain(readme).slice(0, 500), plain(claude).slice(0, 300)].filter(Boolean).join(' — ');
+  // No README to speak of: what else says what it is. The page's title and description, the app's name, its
+  // product and design notes, a script's opening docstring.
+  if (about.length < 120) {
+    const html = head('index.html', 30000);
+    const title = /<title>([^<]{1,120})<\/title>/i.exec(html)?.[1]?.trim() ?? '';
+    const desc = /<meta\s+name=["']description["']\s+content=["']([^"']{1,400})/i.exec(html)?.[1]?.trim() ?? '';
+    const app = /^name:\s*["']?([^"'\n]{1,60})/m.exec(head('project.yml', 4000))?.[1]?.trim();
+    const more = [title && desc ? `${title}: ${desc}` : title || desc, app ? `iPhone app ${app}` : '', ...['PRODUCT.md', 'AGENTS.md', 'DESIGN.md'].map((f) => mdLead(head(f, 8000)))];
+    about = [about, ...more].filter(Boolean).join(' — ');
+    if (about.length < 60) about = [about, scriptLead(dir)].filter(Boolean).join(' — ');
+  }
+  return { about: about.slice(0, 900), recent: recent.slice(0, 500), dirs, urls, domain: /^[a-z0-9.-]+\.[a-z]{2,}$/.test(domain) ? domain : '', ships, notes: notesOf(dir) };
+}
+
+const NOT_NOTES = /^(readme|claude|agents|license|changelog|contributing|code_of_conduct|security)\.md$/i;
+/** The titles of a repo's notes and plans, latest first: "Closing the GTO Wizard gaps; Autopost; …". */
+function notesOf(dir: string): string {
+  const found: { title: string; at: number }[] = [];
+  for (const sub of ['', 'docs']) {
+    let names: string[] = [];
+    try { names = readdirSync(join(dir, sub)).filter((f) => /\.md$/i.test(f) && !NOT_NOTES.test(f)); } catch { continue; }
+    for (const f of names.slice(0, 60)) {
+      const path = join(dir, sub, f);
+      let at = 0, text = '';
+      try { at = statSync(path).mtimeMs; text = readFileSync(path, 'utf8').slice(0, 1500); } catch { continue; }
+      const h1 = /^#\s+(.{3,100})$/m.exec(text.replace(/^---\n[\s\S]*?\n---/, ''))?.[1]?.replace(/[*_`]/g, '').trim();
+      found.push({ title: h1 || f.replace(/\.md$/i, '').replace(/[_-]+/g, ' ').toLowerCase(), at });
+    }
+  }
+  return [...new Set(found.sort((a, b) => b.at - a.at).map((x) => x.title))].join('; ').slice(0, 300);
+}
+
+/** What a markdown note says first: its front matter's description, else its first paragraph of prose. */
+function mdLead(md: string): string {
+  if (!md) return '';
+  const fm = /^---\n([\s\S]*?)\n---/.exec(md);
+  const d = fm ? /^description:\s*["']?(.+?)["']?\s*$/m.exec(fm[1])?.[1] : '';
+  if (d) return d.slice(0, 300);
+  const body = md.replace(/^---\n[\s\S]*?\n---/, '').replace(/<!--[\s\S]*?-->/g, '');
+  const para = body.split(/\n\s*\n/).map((x) => x.trim()).find((x) => x && !/^(#|[-*|>]|```)/.test(x));
+  return para ? plain(para).slice(0, 300) : '';
+}
+
+/** The longest opening docstring or comment block among the scripts at the top of a repo (the main one says most). */
+function scriptLead(dir: string): string {
+  let files: string[] = [], best = '';
+  try { files = readdirSync(dir).filter((f) => /\.(py|mjs|js|ts|sh)$/.test(f)).sort(); } catch { return ''; }
+  for (const f of files.slice(0, 12)) {
+    let t = '';
+    try { t = readFileSync(join(dir, f), 'utf8').slice(0, 3000); } catch { continue; }
+    t = t.replace(/^#![^\n]*\n/, '').replace(/^\s*#[^\n]*coding[^\n]*\n/, '').trimStart();
+    const q = /^("""|''')([\s\S]*?)\1/.exec(t)?.[2];
+    const c = q ?? (/^((?:(?:\/\/|#)[^\n]*\n)+)/.exec(t)?.[1] ?? '').replace(/^(\/\/|#)\s?/gm, '');
+    const text = c.replace(/\s+/g, ' ').trim();
+    if (text.length >= 30 && text.length > best.length) best = text;
+  }
+  return best.slice(0, 300);
 }
 
 /** A card that came over the wire, cut to size. */
 export function cleanCard(c: any): Card {
   const list = (x: any, n: number, len: number) => (Array.isArray(x) ? x : []).filter((v: any) => typeof v === 'string').slice(0, n).map((v: string) => v.slice(0, len).toLowerCase());
-  return { about: String(c?.about ?? '').slice(0, 900), recent: String(c?.recent ?? '').slice(0, 500), dirs: list(c?.dirs, 150, 60), urls: list(c?.urls, 40, 120), domain: String(c?.domain ?? '').slice(0, 120).toLowerCase() };
+  return { about: String(c?.about ?? '').slice(0, 900), recent: String(c?.recent ?? '').slice(0, 500), dirs: list(c?.dirs, 150, 60), urls: list(c?.urls, 40, 120), domain: String(c?.domain ?? '').slice(0, 120).toLowerCase(), ships: list(c?.ships, 10, 120), notes: String(c?.notes ?? '').slice(0, 300) };
 }
 
 /** Text of a card for the embedding fallback. */
@@ -151,8 +212,8 @@ export function profile(repo: string, root = PROJECTS, c: Card = card(repo, root
 
 /** One line about a repo for the picker model: what it is, its folders, where it is live, recent work. */
 export function summary(repo: string, root = PROJECTS, c: Card = card(repo, root)): string {
-  const live = [...new Set([c.domain, ...c.urls].filter(Boolean))].slice(0, 6);
-  return [c.about.slice(0, 240) || '(no description)', c.dirs.length ? `folders: ${c.dirs.slice(0, 100).join(', ')}` : '', live.length ? `live: ${live.join(', ')}` : '', c.recent ? `recent: ${c.recent.slice(0, 170)}` : '']
+  const live = [...new Set([c.domain, ...(c.ships ?? []), ...c.urls].filter(Boolean))].slice(0, 6);
+  return [c.about.slice(0, 240) || '(no description)', c.notes ? `notes: ${c.notes.slice(0, 200)}` : '', c.dirs.length ? `folders: ${c.dirs.slice(0, 100).join(', ')}` : '', live.length ? `live: ${live.join(', ')}` : '', c.recent ? `recent: ${c.recent.slice(0, 170)}` : '']
     .filter(Boolean).join(' | ');
 }
 
@@ -180,6 +241,18 @@ export function repoForProject(project: string, repos: string[]): string | null 
   // A folder inside a repo ("website/tracker", "~/Desktop/projects/lizard/solver"): the outermost segment that is one.
   for (const s of segs.slice(0, -1)) { const r = one(s); if (r) return r; }
   return null;
+}
+
+/** Projects the user worked in lately, latest first: their sessions in any harness (the brain) and switchboard's own
+ *  tasks, as { project label, when }. A short request ("check", "this site", "keep going") is usually about one of
+ *  them. A hint for the picker and the choices offered, never enough to run on alone. */
+export function recentRepos(rows: { project: string; at: number }[], repos: string[]): string[] {
+  const out: string[] = [];
+  for (const r of [...rows].sort((a, b) => b.at - a.at)) {
+    const repo = repoForProject(String(r.project).replace(/^~\/(desktop\/)?(projects\/)?/i, ''), repos);
+    if (repo && !repo.startsWith('archive/') && !out.includes(repo)) out.push(repo);
+  }
+  return out;
 }
 
 const TOPIC_WORDS: [string, RegExp][] = [
@@ -226,7 +299,7 @@ export type Ask = (system: string, user: string) => Promise<string>;
 const PICK_SYSTEM = `You file one person's request into the right project folder on their Mac. Reply with JSON only:
 {"kind": "repo" | "folder" | "new" | "none", "repo": "<a listed path, or empty>", "new_topic": "<topic folder>", "new_name": "<short kebab-case name for a new project>", "alternatives": ["<other listed paths that could also be right, likeliest first, at most 3>"], "confidence": <0..1>, "why": "<under 15 words>"}
 How to choose:
-- They write short, with typos, and assume you know their projects. Match what they describe to the project that has it: its description, its folders and pages, its live address, its recent commits, and where their similar past chats happened. A page or feature lives in the project whose folder list has it: "getsports" on their site is the website project, not a new one.
+- They write short, with typos, and assume you know their projects. Match what they describe to the project that has it: its description, its folders and pages, its live address, its recent commits, and where their similar past chats happened. A page or feature lives in the project whose folder list has it, or whose deploy publishes it (its live addresses), not in a new one. A site checkout marked as another project's built site is edited in that project.
 - "repo": work on, or a question about, one listed project. Most requests are this. Prefer a listed project over a new one whenever one plausibly has the thing.
 - "folder", with new_topic set to the topic folder: a review or question that spans several projects of one topic folder ("look over my trading" when there are markets/kalshi and markets/polymarket). Nothing is changed there.
 - "new", with new_topic and new_name: they ask to build something none of the listed projects has. Never for fixing or changing something that already exists: when it exists but you cannot tell where, give the likeliest listed project with a low confidence.
@@ -285,17 +358,22 @@ export function signals(text: string, repos: string[], cards: Map<string, Card>)
     if (named.includes(repo)) continue;
     if (named.some((n) => base.get(n)!.includes(k))) { also.push(repo); continue; } // part of a named repo's name ("tracker" in job-tracker)
     const dir = cards.get(repo)!.dirs.find((d) => norm(d) === k)!, dom = cards.get(repo)!.domain;
-    const claimed = dom ? live.filter((r) => r !== repo && cards.get(r)?.urls.includes(`${dom}/${dir}`)) : [];
+    const claimed = dom ? live.filter((r) => r !== repo && (cards.get(r)?.urls.includes(`${dom}/${dir}`) || cards.get(r)?.ships?.includes(`${dom}/${dir}`))) : [];
     if (everyday(k) && !claimed.length) soft.push({ repo, name: dir, word: k }); // "friend", "charts": says little on its own
     else folders.push({ repo, dir, strong: !everyday(k) && !claimed.length, claimed });
   }
   const links: Signals['links'] = [];
+  const mentions = (r: string, at: string) => !!(cards.get(r)?.urls.includes(at) || cards.get(r)?.ships?.includes(at));
   for (const u of urlsIn(text)) {
-    const owner = live.find((r) => cards.get(r)?.domain === u.host);
+    // A site checkout that another repo's deploy script fills (qviewer-app, served at qviewer.app, built by qviewer) is
+    // that repo's: the change goes in the source, not the build.
+    const site = live.find((r) => cards.get(r)?.domain === u.host);
+    const from = site ? live.filter((r) => r !== site && cards.get(r)?.ships?.includes(u.host)) : [];
+    const owner = from.length === 1 ? from[0] : site;
     const seg = norm(u.seg);
     const isNamed = (r: string) => !!seg && base.get(r) === seg && (!!owner || live.some((o) => cards.get(o)?.urls.some((x) => x.startsWith(u.host))));
-    const claims = live.filter((r) => r !== owner && ((u.seg && cards.get(r)?.urls.includes(`${u.host}/${u.seg}`)) || isNamed(r)));
-    const hostOnly = owner ? [] : live.filter((r) => cards.get(r)?.urls.includes(u.host));
+    const claims = live.filter((r) => r !== owner && r !== site && ((u.seg && mentions(r, `${u.host}/${u.seg}`)) || isNamed(r)));
+    const hostOnly = owner ? [] : live.filter((r) => mentions(r, u.host));
     const ownerHas = owner && (!seg || cards.get(owner)!.dirs.some((d) => norm(d) === seg));
     const found = dedupe([...claims, ...(owner && (ownerHas || !claims.length) ? [owner] : []), ...(hostOnly.length <= 2 ? hostOnly : [])]);
     const loose = !owner && !hostOnly.length && !claims.some(isNamed);
@@ -329,8 +407,8 @@ export class Guesser {
   private cache = new Map<string, Promise<Guess>>();
   /** Where the user put earlier requests (their answers and picks), newest first. */
   examples: () => Pick[] = () => [];
-  /** Projects worked in lately, latest first. */
-  recent: () => string[] = () => [];
+  /** Projects worked in lately, latest first (see recentRepos). */
+  recent: (repos: string[]) => string[] = () => [];
   /** Told when the picker model could not be asked or answered something unreadable. */
   onError: (msg: string) => void = () => {};
   /** A repo's card from elsewhere (the workers that have it checked out); null → read this Mac's disk. */
@@ -395,10 +473,12 @@ export class Guesser {
     if (!this.ask) return null;
     const topics = topicsOf(repos);
     const listed = repos.filter((r) => !r.startsWith('archive/'));
-    const list = listed.map((r) => `- ${r}: ${summary(r, this.root, cards.get(r) ?? EMPTY)}`).join('\n');
+    // A site checkout filled by another repo's deploy script says so: the work goes in the source.
+    const builtBy = (r: string) => { const d = cards.get(r)?.domain; const s = d ? listed.filter((o) => o !== r && cards.get(o)?.ships?.includes(d)) : []; return s.length === 1 ? `(the built site of ${s[0]}, deployed from there: edit ${s[0]}) ` : ''; };
+    const list = listed.map((r) => `- ${r}: ${builtBy(r)}${summary(r, this.root, cards.get(r) ?? EMPTY)}`).join('\n');
     let ex: Pick[] = [], recent: string[] = [];
     try { ex = this.examples().slice(0, 20); } catch {}
-    try { recent = this.recent().filter((r) => listed.includes(r)).slice(0, 4); } catch {}
+    try { recent = this.recent(listed).filter((r) => listed.includes(r)).slice(0, 4); } catch {}
     const facts = [
       ...sig.named.map((r) => `- it names ${r}`),
       ...sig.links.map((l) => (l.loose ? `- it links ${l.url}, which the docs of ${l.repos.join(' and ')} mention (maybe only as an example)` : `- it links ${l.url}, served from ${l.repos.join(' or ')}`)),
@@ -418,7 +498,8 @@ export class Guesser {
     let j: any;
     for (let tries = 0; !j && tries < 2; tries++) {
       try {
-        const out = await this.ask(PICK_SYSTEM.replace('${TOPICS}', topics.join(', ')), user);
+        // An empty reply is the model thinking until it runs out of room: the retry asks it to be brief.
+        const out = await this.ask(PICK_SYSTEM.replace('${TOPICS}', topics.join(', ')), tries ? `${user}\n\nThink briefly, then answer with the JSON.` : user);
         j = JSON.parse(out.slice(out.indexOf('{'), out.lastIndexOf('}') + 1));
       } catch (e: any) { this.onError(`picker: ${e?.message ?? e}`); }
     }
