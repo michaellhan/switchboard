@@ -186,6 +186,9 @@ test('multi: a race takes the two vendors with the most quota to spare', () => {
   // Named by the caller (tests): taken as given, the same vendor twice included.
   assert.deepEqual(pickContenders(v, ['codex'], { vendors: ['codex', 'codex'] }), ['codex', 'codex']);
   assert.deepEqual(pickContenders(v, all, { vendors: ['codex', 'nope'] }), ['agy', 'codex']);
+  // A named vendor that no Mac with the project offers would never start: the best other one stands in.
+  assert.deepEqual(pickContenders(v, ['claude', 'codex'], { vendors: ['codex', 'agy'] }), ['codex', 'claude']);
+  assert.deepEqual(pickContenders(v, ['codex'], { vendors: ['codex', 'agy'] }), []);
 });
 
 test('multi: the judge is a third vendor when one has quota, else the stronger model of the roomier contender', () => {

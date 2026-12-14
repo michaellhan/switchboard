@@ -205,6 +205,15 @@ const READING = /\b(look (over|at|through|into)|go (over|through)|review|audit|a
 const CHANGE = /\b(build|make|create|add|fix|implement|refactor|deploy|rename|delete|remove|update|upgrade|migrate|change|port|rewrite|set up|install|ship)\b/i;
 const QUESTION = /^(what|who|whom|whose|when|where|why|how|which|is|are|was|were|do|does|did|can|could|should|would|will|explain|summari[sz]e|compare|tell me|give me|recommend|research|find out)\b|\?\s*$/i;
 const BUILD = /\b(build|make|create|write|add|fix|implement|refactor|deploy|code|script|app|site|website|repo|bug|feature|test)\b/i;
+/** "don't change anything", "without editing", "read-only": the user said not to touch the code. */
+const HANDS_OFF = /\b(don'?t|do not|dont|never|without|no need to)\s+(\w+\s+){0,2}?(chang|edit|touch|modify|commit|deploy)\w*|\bjust (explain|tell|answer|look|read)\b|\bread[- ]only\b|\bno changes\b/i;
+/** The request only asks for an answer: a question, a review or an explanation, with no change asked for (or one
+ *  ruled out in so many words). A task that changed nothing after such a request ended as answered, not empty. */
+export function asksOnly(text: string): boolean {
+  const t = text.trim();
+  if (HANDS_OFF.test(t)) return true;
+  return (QUESTION.test(t) || READING.test(t)) && !CHANGE.test(t);
+}
 
 type Related = (q: string) => Promise<{ project: string; score: number; title?: string }[]>;
 /** Asks a chat model; returns its reply text. */

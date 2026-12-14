@@ -51,7 +51,8 @@ test('submit, assign, log, approve, finish', async () => {
   const hb = (await call('POST', '/api/worker/heartbeat', worker())).body;
   assert.equal(hb.task.id, t.id);
   assert.equal(hb.plan.vendor, 'codex'); // pinned
-  assert.notEqual(hb.plan.reviewer?.vendor, 'codex');
+  assert.equal(hb.plan.reviewer?.vendor, 'claude'); // a pin picks who works, not who reviews
+  assert.ok(hb.task && !(await call('GET', `/api/tasks/${t.id}`)).body.events.some((e: any) => /claude is red/i.test(e.text)));
   assert.equal((await call('POST', '/api/worker/heartbeat', worker({ running: [t.id] }))).body.task, undefined);
 
   await call('POST', `/api/tasks/${t.id}/events`, { events: [{ kind: 'text', text: 'hello' }], heartbeat: true });
@@ -96,6 +97,20 @@ test('a vendor that hits its limit is routed around; a restarted worker holds it
   const quiet = worker({ running: [] });
   await call('POST', '/api/worker/heartbeat', quiet);
   assert.equal((await call('GET', `/api/tasks/${hb.task.id}`)).body.task.status, 'running'); // still within 30 s
+});
+
+test('a pinned vendor no Mac with the project has is refused at submit, and one that loses it says why it waits', async () => {
+  await call('POST', '/api/worker/heartbeat', worker({ host: 'mini', vendors: ['claude', 'codex', 'agy'], repos: ['markets/kalshi'], room: false }));
+  await call('POST', '/api/worker/heartbeat', worker({ room: false }));
+  const no = await call('POST', '/api/tasks', { repo: 'sites/website', prompt: 'add a footer', vendor: 'agy' });
+  assert.equal(no.status, 400);
+  assert.match(no.body.error, /Antigravity only runs on mini, which doesn't have sites\/website/);
+  const { body: t } = await call('POST', '/api/tasks', { repo: 'markets/kalshi', prompt: 'widen the quotes', vendor: 'agy' });
+  assert.equal(t.status, 'queued');
+  // The mini stops reporting the repo: the task waits, and says why.
+  await call('POST', '/api/worker/heartbeat', worker({ host: 'mini', vendors: ['claude', 'codex', 'agy'], repos: [], room: false }));
+  assert.match((await call('GET', `/api/tasks/${t.id}`)).body.task.result, /^waiting: Antigravity only runs on mini, which doesn't have markets\/kalshi/);
+  await call('POST', `/api/tasks/${t.id}/cancel`);
 });
 
 test('costs: learned from readings around solo tasks; router skips a vendor the task would run out', async () => {

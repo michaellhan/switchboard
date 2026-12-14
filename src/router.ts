@@ -115,16 +115,16 @@ export function route(
     }
   }
 
-  // Reviewer comes from a different vendor than the implementer.
-  let reviewer: Pick | null = null;
-  if (pick) {
-    const pref = r.review ? [r.review] : [];
-    const others = ['claude.default', 'codex.fast', 'agy.default'];
-    for (const ref of [...pref, ...others]) {
-      const p = resolve(ref, cfg);
-      if (p.vendor !== pick.vendor && usable(verdicts[p.vendor].state)) { reviewer = p; break; }
-    }
-  }
-
+  const reviewer = pick ? pickReviewer(pick, verdicts, cfg, taskClass) : null;
   return { taskClass, classifiedBy, pick, reviewer, fallbacks: candidates.slice(1, 4), reasons };
+}
+
+/** The reviewer: a different vendor from the implementer, the route's preference first, then Claude, Codex, Antigravity. */
+export function pickReviewer(pick: Pick, verdicts: Record<Vendor, VendorVerdict>, cfg: any, taskClass: string): Pick | null {
+  const r = cfg.routes[taskClass] ?? {};
+  for (const ref of [...(r.review ? [r.review] : []), 'claude.default', 'codex.fast', 'agy.default']) {
+    const p = resolve(ref, cfg);
+    if (p.vendor !== pick.vendor && usable(verdicts[p.vendor].state)) return p;
+  }
+  return null;
 }

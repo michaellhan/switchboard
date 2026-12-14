@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { Store } from './store.ts';
 import { judgeVendor, accountOf, MAIN, type Vendor, type VendorVerdict } from './pace.ts';
 import { okAccount, isMulti } from './accounts.ts';
-import { route } from './router.ts';
+import { route, pickReviewer } from './router.ts';
 import { parseStatusline } from './readers/claude.ts';
 import { CodexClient } from './readers/codex.ts';
 import { readAgyUsage } from './readers/agy.ts';
@@ -228,7 +228,29 @@ function planFor(t: Task, w: any, exclude: string[] = [], without: string[] = []
   if (t.tools.length) d.reasons.unshift(`uses ${t.tools.join(', ')}: runs on Claude`);
   // A model the user picked runs on its own vendor; after a hand-off the router's choice for the new vendor stands.
   if (t.modelPin && d.pick && d.pick.vendor === t.vendorPin) { d.pick = { ...d.pick, model: t.modelPin }; d.reasons.push(`you picked ${t.modelPin}`); }
+  // A pin says who does the work, not who checks it: the reviewer comes from every vendor this Mac has, and the
+  // reasons drop the other vendors the pin set aside (they read as out of quota otherwise).
+  if (pin && d.pick) {
+    const free = masked(all, { exclude, only: w.vendors ?? [] });
+    d.reviewer = pickReviewer(d.pick, free, cfg, d.taskClass);
+    d.reasons = [`pinned to ${pin}`, ...d.reasons.filter((x) => !(/^skip (\w+)\./.exec(x)?.[1] && !x.startsWith(`skip ${pin}.`)))
+      .map((x) => x.replace(/; Claude is \w+$/, `; Claude is ${free.claude.state}`))];
+  }
   return stamp(d, v, t);
+}
+
+const VENDOR_NAME: Record<string, string> = { claude: 'Claude', codex: 'Codex', agy: 'Antigravity' };
+/** Why no Mac can run a task pinned to this vendor in this project right now; null when one can, or when no
+ *  worker has reported in lately (nothing to go on). */
+export function cannotRun(vendor: string, repo: string, repoMode: string, live: any[] = tasks.workers().filter((w) => now() - w.seenAt < 180)): string | null {
+  if (!VENDORS.includes(vendor as Vendor) || !live.length) return null;
+  const name = VENDOR_NAME[vendor];
+  const withVendor = live.filter((w) => (w.vendors ?? []).includes(vendor));
+  if (!withVendor.length) return `${name} isn't signed in on any Mac right now: pick Auto or another agent`;
+  const has = (w: any) => repoMode === 'none' || repoMode === 'new' || (repoMode === 'folder' ? (w.repos ?? []).some((r: string) => r.startsWith(repo + '/')) : (w.repos ?? []).includes(repo));
+  if (withVendor.some(has)) return null;
+  const hosts = withVendor.map((w) => w.host);
+  return `${name} only runs on ${hosts.join(' and ')}, which ${hosts.length > 1 ? "don't" : "doesn't"} have ${repo}: pick Auto or another agent`;
 }
 
 function workerFresh(host: string) {
@@ -284,6 +306,12 @@ function heartbeat(b: any) {
   }
   const extra = side.length ? { side } : {};
   each((f) => Object.assign(extra, f.onHeartbeat?.(ctx, host, b) ?? {}));
+  // A task pinned to a vendor that no Mac with its project has would wait in silence: say why it waits.
+  for (const q of tasks.queued()) {
+    if (!q.vendorPin || q.repoMode === 'ask' || q.tools.length) continue;
+    const why = cannotRun(q.vendorPin, q.repo, q.repoMode);
+    if (why && q.result !== `waiting: ${why}`) tasks.update(q.id, { result: `waiting: ${why}` }, t);
+  }
   if (!b.room) return extra;
   const repos = new Set<string>(b.repos ?? []);
   for (const q of tasks.queued()) {
@@ -532,6 +560,7 @@ async function submitTask(b: any, t: number): Promise<Task> {
   if (!effort && b.effort != null && b.effort !== '' && b.effort !== 'auto') throw bad('effort is low, medium, high or max (leave it out for the vendor\'s default)');
   const mode = asMode(b.mode);
   // Connectors only exist in Claude Code, so a task pinned elsewhere gets them only if they were picked by hand.
+  if (pin && repoMode !== 'ask') { const why = cannotRun(pin, repo, repoMode); if (why) throw bad(why); }
   const tools = pin && pin !== 'claude' && !Array.isArray(b.tools) ? [] : pickTools(b.tools, prompt, connectors());
   if (tools.length && pin && pin !== 'claude') throw bad(`${tools.join(', ')} only work${tools.length > 1 ? '' : 's'} with Claude: set "Who runs it" to Auto or Claude`);
   const attachments = tasks.freeUploads(b.attachments);

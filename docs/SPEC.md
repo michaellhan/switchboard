@@ -58,7 +58,11 @@ preference). Free-text tasks are classified by keywords for now.
 
 Tasks (all need the `x-sb-token` header when `SB_TOKEN` is set, reads included):
 
-- `POST /api/tasks {repo, prompt, class?, vendor?}`: queue a task; `repo` is a path under `~/projects`
+- `POST /api/tasks {repo, prompt, class?, vendor?}`: queue a task; `repo` is a path under `~/projects`. A `vendor` that no
+  live Mac with the project has is refused (400, naming the Macs that have it); a queued pinned task that loses its Mac
+  says so in its result (`waiting: …`). A pin picks who does the work, not who reviews it: the reviewer is still another
+  vendor on that Mac. A task that changed nothing ends as `answered` when the request was a question, a review or said
+  not to change anything, else as `no_changes`.
 - `GET /api/tasks`: recent tasks, workers, pending approvals, known repos; `GET /api/tasks/:id?after=N`: task + new log lines
 - `POST /api/tasks/:id/cancel`, `POST /api/tasks/:id/retry`
 - `GET /api/tasks?q=&archived=1&before=&limit=`: search titles and prompts, include archived tasks, page back (`more` says

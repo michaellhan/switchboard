@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Guesser, newProject, repoForProject, parseChoice, resolveTarget, choiceLabel, namedIn } from '../src/guess.ts';
+import { Guesser, newProject, repoForProject, parseChoice, resolveTarget, choiceLabel, namedIn, asksOnly } from '../src/guess.ts';
 
 const root = mkdtempSync(join(tmpdir(), 'sb-guess-'));
 const repos = ['ai/edit-engine', 'ai/switchboard', 'poker/gtosolver', 'sites/website', 'harvard/qviewer', 'harvard/qviewer-app'];
@@ -254,4 +254,12 @@ test('which project: a typed answer is worked out or asked again', async () => {
   await answer(b.id, { picked: ['poker/thayerpoker'], other: '' });
   assert.deepEqual([tasks.get(b.id)!.repo, tasks.get(b.id)!.repoMode], ['poker/thayerpoker', 'pick']);
   whereHooks.resolve = null;
+});
+
+test('asksOnly: a question or a hands-off request ends as answered; a change that came to nothing does not', () => {
+  for (const q of ['how does the blackjack trainer decide when to reshuffle the shoe? one short paragraph, dont change anything',
+    'why is the deploy slow? just explain, dont change anything', 'look over my kalshi trading what do you think', 'what does this repo do?',
+    'explain the routing table', 'go through the solver code read-only and tell me where it is slow']) assert.equal(asksOnly(q), true, q);
+  for (const q of ['add a dark mode', 'fix the footer typo', 'can you add a test for the route?', 'make the deploy faster',
+    'blackjack trainer: add a package.json whose npm test runs the strategy tests']) assert.equal(asksOnly(q), false, q);
 });

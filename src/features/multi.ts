@@ -145,8 +145,13 @@ export function spare(v: VendorVerdict | undefined): number {
 /** The two vendors for a race: the ones named, else the user's pick plus the best other, else the two with the
  *  most quota to spare. Fewer than two usable vendors: an empty list (no race). */
 export function pickContenders(v: Record<string, VendorVerdict>, offered: string[], o: { vendors?: unknown; pin?: string | null } = {}): string[] {
-  if (Array.isArray(o.vendors) && o.vendors.length === 2 && o.vendors.every((x) => VENDORS.includes(x as Vendor))) return o.vendors as string[];
   const usable = VENDORS.filter((x) => offered.includes(x) && v[x]?.state !== 'red').sort((x, y) => spare(v[y]) - spare(v[x]));
+  if (Array.isArray(o.vendors) && o.vendors.length === 2 && o.vendors.every((x) => VENDORS.includes(x as Vendor))) {
+    // A named vendor that no Mac with this project offers would never start: the best other one stands in.
+    const named = (o.vendors as string[]).filter((x) => offered.includes(x));
+    const out = [...named, ...usable.filter((x) => !named.includes(x))].slice(0, 2);
+    return out.length === 2 ? out : [];
+  }
   if (o.pin && VENDORS.includes(o.pin as Vendor)) {
     const other = usable.find((x) => x !== o.pin);
     return other && offered.includes(o.pin) ? [o.pin, other] : [];
@@ -555,6 +560,8 @@ async function startRace(ctx: Ctx, parent: Task, o: any) {
   if (parent.vendorPin && !VENDORS.includes(parent.vendorPin as Vendor)) return stay('it is pinned to a model outside Claude, Codex and Antigravity, which does not race');
   const vendors = pickContenders(verdicts(ctx), offered(ctx, parent.repo), { vendors: o.vendors, pin: parent.vendorPin });
   if (vendors.length < 2) return stay('fewer than two agents have quota to spare right now, so one runs it as a normal task');
+  const swapped = Array.isArray(o.vendors) ? (o.vendors as string[]).filter((x) => !vendors.includes(x)) : [];
+  if (swapped.length) ctx.tasks.addEvent(parent.id, 'info', `${swapped.map(who).join(' and ')} can't work on ${parent.repo} (no Mac has both), so ${vendors.filter((x) => !(o.vendors as string[]).includes(x)).map(who).join(' and ')} races instead`, ctx.now());
   const g: Group = { parent: parent.id, kind: 'race', phase: 'racing', opts: o, data: { vendors }, at: ctx.now() };
   saveGroup(ctx, g);
   ctx.tasks.update(parent.id, { status: 'running', group: 'race' }, ctx.now());

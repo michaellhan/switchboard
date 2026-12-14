@@ -23,7 +23,7 @@ import { extras, codexArgs, codexEnv, codexHome, readKey, listModels, allowed, t
 import { readLinks, linkNote, type LinkFile } from './links.ts';
 import { Follower, Outbox, showPictures, renderShots, shrinkPic, uploadFile, showRules } from './follow.ts';
 import { checkRunner } from './features/automation-check.ts';
-import { card, type Card } from './guess.ts';
+import { card, asksOnly, type Card } from './guess.ts';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const HOME = homedir();
@@ -794,7 +794,9 @@ async function runTask(t: Task, plan: Plan) {
     // 2. Anything to ship?
     let changed = await G.changedFiles(wt);
     if (changed.length === 0 && (await G.git(wt, 'rev-list', '--count', `${startRef}..HEAD`)).out.trim() === '0') {
-      await r.done({ status: 'no_changes', result: res.text.slice(0, 4000) });
+      // A question about the project ends as answered; a change that came to nothing ends as no changes.
+      const asked = plan.followup?.length ? plan.followup[plan.followup.length - 1] : t.prompt;
+      await r.done({ status: asksOnly(asked) ? 'answered' : 'no_changes', result: res.text.slice(0, 4000) });
       await G.removeWorktree(repo, wt, branch, true);
       return;
     }
