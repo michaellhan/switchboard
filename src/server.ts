@@ -260,6 +260,10 @@ export function cannotRun(vendor: string, repo: string, repoMode: string, live: 
  *  project would start out where the user doesn't work. */
 const notOnServer = (q: Task, w: any) => !!w.server && (q.repoMode === 'folder' || q.repoMode === 'new');
 
+/** A new task that auto mode took out of the sandbox needs one of the user's computers, or something only they can reach
+ *  or install on: the rented server can't get to the Macs. Not when the user said to run it on the server. */
+const needsMac = (q: Task, w: any) => !!w.server && q.modeAuto && q.mode === 'bypass' && !q.host && q.hostPin !== w.host;
+
 /** Whether this worker could run the queued task at all: its project, pinned vendor, connectors and Xcode. */
 function canTake(q: Task, w: any): boolean {
   if (notOnServer(q, w)) return false;
@@ -292,14 +296,14 @@ function serverTakes(q: Task, host: string): boolean {
     if (!first) continue;
     if (first === host) return false;
     const w = tasks.workers().find((x) => x.host === first);
-    if (w && now() - w.seenAt < 45 && canTake(q, w) && roomFor(q, w) && planFor(q, w).pick) return true;
+    if (w && now() - w.seenAt < 45 && canTake(q, w) && !needsMac(q, w) && roomFor(q, w) && planFor(q, w).pick) return true;
   }
   return false;
 }
 
 /** Why a queued task waits when every Mac that could run it has no room; null when one has room or none can. */
 export function busyReason(q: Task, live: any[]): string | null {
-  const able = live.filter((w) => canTake(q, w));
+  const able = live.filter((w) => canTake(q, w) && !needsMac(q, w));
   if (!able.length || able.some((w) => roomFor(q, w))) return null;
   return `${able.map((w) => `${w.host} is busy${BUSY[w.busy] ? ` (${BUSY[w.busy]})` : ''}`).join('; ')}: it starts when ${able.length > 1 ? 'one has' : 'it has'} room`;
 }
@@ -414,7 +418,7 @@ function heartbeat(b: any) {
   }
   const repos = new Set<string>(b.repos ?? []);
   for (const q of tasks.queued()) {
-    if (!roomFor(q, b) || notOnServer(q, b)) continue;
+    if (!roomFor(q, b) || notOnServer(q, b) || needsMac(q, b)) continue;
     if (q.repoMode === 'ask') continue; // waiting for the user to say which project
     if (q.repoMode === 'folder' ? ![...repos].some((r) => r.startsWith(q.repo + '/')) : q.repoMode !== 'none' && q.repoMode !== 'new' && !repos.has(q.repo)) continue;
     if (q.tools.length && !q.tools.every((c) => (b.connectors ?? []).includes(c))) continue;

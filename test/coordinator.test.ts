@@ -180,6 +180,16 @@ test('the rented server gets every task it can run, and the Macs take the rest',
   const m = await ask('none', 'count my iMessages from last year');
   assert.equal(await beat(cloud), undefined);
   assert.equal(await beat(), m.id);
+  // What auto mode runs without a sandbox needs the user's own machines, which the server can't reach.
+  const smart = (prompt: string) => call('POST', '/api/tasks', { repo: 'none', prompt, vendor: 'codex', mode: 'smart' }).then((r) => r.body);
+  const s = await smart('ssh into the mini and tell me its uptime');
+  assert.deepEqual([s.mode, s.modeAuto], ['bypass', true]);
+  assert.equal(await beat(cloud), undefined);
+  assert.equal(await beat(mini), s.id);
+  const u = await smart('use cloud: sudo apt install jq');
+  assert.deepEqual([u.mode, u.hostPin], ['bypass', 'cloud']);
+  assert.equal(await beat(mini), undefined);
+  assert.equal(await beat(cloud), u.id);
   // With it out of memory a chat goes to the always-on Mac.
   const c = await ask('none', 'why do cats purr');
   assert.equal(await beat({ ...cloud, room: false, busy: 'memory', freeMemPct: 4 }), undefined);

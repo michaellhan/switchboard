@@ -59,7 +59,8 @@ It installs the agents, the worker and their sandbox. The sign-ins there are you
 Claude): `ssh -t ubuntu@SERVER-ADDRESS ./server-setup signin` takes you through them and starts the worker. Its worker is called `cloud`, the
 `server` in `config/repos.json`: every chat goes there, and every task in a project cloned there
 (`~/server-setup add sites/countries`). While it is off, full or not set up, the Macs take them. iPhone and Mac apps,
-your own data, new projects and tasks about a whole folder stay on the Macs.
+your own data, new projects, tasks about a whole folder and requests that auto mode runs with bypass permissions (they
+need a machine of yours, and the server can't reach the Macs) stay on the Macs, unless you say to use `cloud`.
 
 Clone only projects whose deploy works from there: one that needs a login or an ignored env file the server lacks
 would deploy a broken build.
