@@ -35,6 +35,9 @@ struct SwitchboardApp: App {
 
     init() {
         Notifier.shared.start()
+        #if os(iOS)
+        Presence.shared.start()
+        #endif
         Surfaces.shared.start(Store.shared)
         #if os(macOS)
         MenuBar.poll()
@@ -97,7 +100,7 @@ struct RootView: View {
         .tint(Theme.text)
         .environment(\.openRoute, OpenRoute(go: go))
         .onAppear { if !store.configured { go(.settings) } }
-        // Poll while the app is running; the daemon is on the local tailnet, so this is cheap. Behind other
+        // Poll while the app is running; the answers are small, so this is cheap. Behind other
         // apps it carries on at a slower pace: that is how a notification knows a task finished. An iPhone
         // stops when the app leaves the screen, as iOS would stop it anyway.
         .task(id: phase) {

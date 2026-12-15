@@ -35,15 +35,8 @@ struct Creds: Equatable {
     /// POST a JSON body; the answer as a dictionary. Throws what the server said for anything but a 2xx.
     @discardableResult
     func post(_ path: String, _ body: [String: Any], timeout: TimeInterval = 20) async throws -> [String: Any] {
-        guard let url = URL(string: (server.hasSuffix("/") ? String(server.dropLast()) : server) + path) else { throw APIError(message: "Set the server address in Settings.") }
-        var req = URLRequest(url: url, timeoutInterval: timeout)
-        req.httpMethod = "POST"
-        req.setValue(token, forHTTPHeaderField: "x-sb-token")
-        req.setValue("application/json", forHTTPHeaderField: "content-type")
-        req.httpBody = try JSONSerialization.data(withJSONObject: body)
-        let (data, resp) = try await URLSession.shared.data(for: req)
+        let (data, code) = try await SBNet.send(path, method: "POST", body: try JSONSerialization.data(withJSONObject: body), type: "application/json", to: SBCredentials(server: server, token: token), timeout: timeout)
         let json = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
-        let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(code) else {
             if code == 401 { throw APIError(message: "The token was rejected. Check it in Settings.") }
             if code == 404 { throw APIError(message: "The server doesn't know about push yet. Update switchboard on the Mac that runs it.") }
@@ -116,6 +109,12 @@ final class PushCenter: ObservableObject {
         UIApplication.shared.registerForRemoteNotifications()
         #endif
         if let deviceToken, sent?.creds != target || sent?.token != deviceToken { await send() }
+    }
+
+    /// Say it again, through the door this time, so the daemon knows which phone the token belongs to.
+    func resend() async {
+        sent = nil
+        await sync()
     }
 
     /// The system's token for this device and app.

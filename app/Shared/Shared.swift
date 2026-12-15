@@ -219,27 +219,13 @@ struct SBClient {
         return SBClient(credentials: c, timeout: timeout)
     }
 
-    private func url(_ path: String) throws -> URL {
-        let base = credentials.server.hasSuffix("/") ? String(credentials.server.dropLast()) : credentials.server
-        guard let u = URL(string: base + path), u.host != nil else { throw SBError.notPaired }
-        return u
-    }
-
     /// Sends a request and returns the answer with its status; throws only when the server can't be reached.
-    private func send(_ req: URLRequest, body: Data? = nil) async throws -> (Data, Int) {
-        var req = req
-        req.setValue(credentials.token, forHTTPHeaderField: "x-sb-token")
+    private func send(_ path: String, body: Data? = nil, type: String? = nil, timeout: TimeInterval? = nil) async throws -> (Data, Int) {
         do {
-            let data: Data, resp: URLResponse
-            if let body {
-                (data, resp) = try await URLSession.shared.upload(for: req, from: body)
-            } else {
-                (data, resp) = try await URLSession.shared.data(for: req)
-            }
-            return (data, (resp as? HTTPURLResponse)?.statusCode ?? 0)
+            return try await SBNet.send(path, method: body == nil ? "GET" : "POST", body: body, type: type, to: credentials, timeout: timeout ?? self.timeout)
         } catch let e as URLError {
             if e.code == .cancelled { throw CancellationError() }
-            throw SBError(message: "Can't reach switchboard (\(e.localizedDescription)) Is this device on Tailscale?")
+            throw SBError(message: SBNet.unreachable(e))
         }
     }
 
@@ -254,17 +240,13 @@ struct SBClient {
     }
 
     private func get(_ path: String) async throws -> Data {
-        let (data, code) = try await send(URLRequest(url: try url(path), timeoutInterval: timeout))
+        let (data, code) = try await send(path)
         return try checked(data, code)
     }
 
     /// POSTs JSON and returns the status code and the answer, whatever the code: the caller decides what a 404 means.
     func post(_ path: String, _ body: [String: Any]) async throws -> (code: Int, data: Data) {
-        var req = URLRequest(url: try url(path), timeoutInterval: timeout)
-        req.httpMethod = "POST"
-        req.setValue("application/json", forHTTPHeaderField: "content-type")
-        req.httpBody = try JSONSerialization.data(withJSONObject: body)
-        let (data, code) = try await send(req)
+        let (data, code) = try await send(path, body: try JSONSerialization.data(withJSONObject: body), type: "application/json")
         return (code, data)
     }
 
@@ -282,10 +264,7 @@ struct SBClient {
         c.queryItems = [URLQueryItem(name: "name", value: name)]
         // URLComponents leaves "+" as it is, and a server reads that as a space.
         let query = (c.percentEncodedQuery ?? "").replacingOccurrences(of: "+", with: "%2B")
-        var req = URLRequest(url: try url("/api/uploads?" + query), timeoutInterval: 180)
-        req.httpMethod = "POST"
-        req.setValue(mime.isEmpty ? "application/octet-stream" : mime, forHTTPHeaderField: "content-type")
-        let (answer, code) = try await send(req, body: data)
+        let (answer, code) = try await send("/api/uploads?" + query, body: data, type: mime.isEmpty ? "application/octet-stream" : mime, timeout: 180)
         guard let id = SBClient.id(in: try checked(answer, code)) else { throw SBError(message: "The server didn't keep the file.") }
         return id
     }

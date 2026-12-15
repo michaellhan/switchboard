@@ -89,6 +89,10 @@ final class Store: ObservableObject {
         }
         #endif
         token = Keychain.get()
+        #if os(iOS)
+        doorOpen = Door.saved?.server == server && !server.isEmpty
+        if Door.removed { shutOut() }
+        #endif
     }
 
     #if os(macOS)
@@ -117,8 +121,56 @@ final class Store: ObservableObject {
         prompts = []
         Uploaded.shared.clear()
         Notifier.shared.reset()
+        error = nil
+        #if os(iOS)
+        Door.removed = false
+        if Door.saved?.server != self.server { Door.forget() }
+        doorOpen = Door.saved != nil
+        doorTried = .distantPast
+        #endif
         Task { await refresh() }
     }
+
+    #if os(iOS)
+    /// This phone reaches the daemon from anywhere (Shared/Door.swift), so it doesn't need Tailscale.
+    @Published private(set) var doorOpen = false
+    private var doorTried = Date.distantPast
+
+    /// The Mac took this phone off its list: it forgets the address, the token and what it knew about the tasks.
+    private func shutOut() {
+        save(server: "", token: "")
+        SBShared.snapshot = nil
+        error = "This phone was removed from switchboard. Pair it again from Settings on your Mac."
+    }
+
+    /// After an answer: hand over this phone's key when the daemon doesn't have it yet. That works over the tailnet only.
+    private func openDoor() async {
+        let due = !doorOpen || Door.state.stale || Door.saved?.presence == nil
+        guard due, Date().timeIntervalSince(doorTried) > 600 || (Door.state.stale && Date().timeIntervalSince(doorTried) > 30) else { return }
+        doorTried = Date()
+        let c = SBCredentials(server: server, token: token)
+        let opened = (try? await Door.enrol(c, name: UIDevice.current.name)) ?? false
+        guard c.server == server else { return }
+        doorOpen = Door.saved != nil
+        if opened { await PushCenter.shared.resend() }
+    }
+
+    /// A new key in place of the old one, which the daemon then forgets. Returns what came of it.
+    func renewDoor() async -> String {
+        guard let old = Door.saved else { return "" }
+        let c = SBCredentials(server: server, token: token)
+        Door.saved = nil
+        do {
+            guard try await Door.enrol(c, name: UIDevice.current.name) else { throw APIError(message: "The daemon didn't take it.") }
+            await PushCenter.shared.resend() // under the new key, before the old one goes
+            _ = try? await SBNet.overTailnet("/api/gate/devices/\(old.id)/remove", method: "POST", body: Data("{}".utf8), type: "application/json", to: c)
+            return "Done. The old key no longer works."
+        } catch {
+            Door.saved = old
+            return error is URLError ? "Turn Tailscale on first, then try again." : error.localizedDescription
+        }
+    }
+    #endif
 
     /// switchboard://pair?url=…&token=… (the QR code another device shows in Settings).
     func pair(_ link: URL) {
@@ -137,16 +189,16 @@ final class Store: ObservableObject {
 
     // MARK: Requests
 
-    private func endpoint(_ path: String) throws -> URL {
-        guard let url = URL(string: server.hasSuffix("/") ? String(server.dropLast()) + path : server + path), url.host != nil else {
-            throw APIError(message: "Set the server address in Settings.")
-        }
-        return url
+    /// Sends a request, through the door or over the tailnet (Shared/Door.swift), and checks the answer.
+    func call(_ path: String, method: String = "GET", body: Data? = nil, type: String? = nil, timeout: TimeInterval = 15, progress: (@Sendable (Double) -> Void)? = nil) async throws -> Data {
+        guard configured else { throw APIError(message: "Set the server address in Settings.") }
+        let (data, code) = try await SBNet.send(path, method: method, body: body, type: type, to: SBCredentials(server: server, token: token), timeout: timeout, progress: progress)
+        try check(data, code)
+        return data
     }
 
     /// Throws what the server said went wrong, for an answer that isn't a 2xx.
-    private func check(_ data: Data, _ resp: URLResponse) throws {
-        let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+    private func check(_ data: Data, _ code: Int) throws {
         guard (200..<300).contains(code) else {
             if code == 401 { throw APIError(message: "The token was rejected. Check it in Settings.") }
             if code == 413 { throw APIError(message: "That file is too big. The limit is 25 MB.") }
@@ -156,16 +208,7 @@ final class Store: ObservableObject {
     }
 
     private func raw(_ path: String, method: String = "GET", body: [String: Any]? = nil, timeout: TimeInterval = 15) async throws -> Data {
-        var req = URLRequest(url: try endpoint(path), timeoutInterval: timeout)
-        req.httpMethod = method
-        req.setValue(token, forHTTPHeaderField: "x-sb-token")
-        if let body {
-            req.setValue("application/json", forHTTPHeaderField: "content-type")
-            req.httpBody = try JSONSerialization.data(withJSONObject: body)
-        }
-        let (data, resp) = try await URLSession.shared.data(for: req)
-        try check(data, resp)
-        return data
+        try await call(path, method: method, body: try body.map { try JSONSerialization.data(withJSONObject: $0) }, type: body == nil ? nil : "application/json", timeout: timeout)
     }
 
     func request<T: Decodable>(_ path: String, method: String = "GET", body: [String: Any]? = nil) async throws -> T {
@@ -201,12 +244,18 @@ final class Store: ObservableObject {
             // A filter that changed while this was on its way has its own request coming.
             if filtered, key == filterKey { found = nf }
             error = nil
+            #if os(iOS)
+            Task { await openDoor() }
+            #endif
         } catch is CancellationError {
         } catch let e as URLError where e.code == .cancelled {
         } catch let e as URLError {
-            error = "Can't reach switchboard (\(e.localizedDescription)) Is this device on Tailscale?"
+            error = SBNet.unreachable(e)
         } catch {
             self.error = error.localizedDescription
+            #if os(iOS)
+            if Door.removed { shutOut() }
+            #endif
         }
     }
 
@@ -463,28 +512,12 @@ final class Store: ObservableObject {
 
     /// Send a file's bytes ahead of the prompt or message that names it. `progress` hears 0...1 as it goes.
     func upload(_ data: Data, name: String, mime: String, progress: @escaping @Sendable (Double) -> Void) async throws -> Attachment {
-        var req = URLRequest(url: try endpoint("/api/uploads?" + Self.encoded(["name": name])), timeoutInterval: 180)
-        req.httpMethod = "POST"
-        req.setValue(token, forHTTPHeaderField: "x-sb-token")
-        req.setValue(mime.isEmpty ? "application/octet-stream" : mime, forHTTPHeaderField: "content-type")
-        let (body, resp) = try await URLSession.shared.upload(for: req, from: data, delegate: UploadWatch(progress))
-        try check(body, resp)
+        let body = try await call("/api/uploads?" + Self.encoded(["name": name]), method: "POST", body: data, type: mime.isEmpty ? "application/octet-stream" : mime, timeout: 180, progress: progress)
         return try JSONDecoder().decode(Attachment.self, from: body)
     }
 
     /// An uploaded file's bytes. The request needs the token, so nothing can load it from a bare address.
     func bytes(upload id: Int) async throws -> Data {
         try await raw("/api/uploads/\(id)", timeout: 60)
-    }
-}
-
-/// Hears how much of an upload has gone out.
-private final class UploadWatch: NSObject, URLSessionTaskDelegate {
-    private let progress: @Sendable (Double) -> Void
-    init(_ progress: @escaping @Sendable (Double) -> Void) { self.progress = progress }
-
-    func urlSession(_ session: URLSession, task: URLSessionTask, didSendBodyData bytesSent: Int64, totalBytesSent: Int64, totalBytesExpectedToSend: Int64) {
-        guard totalBytesExpectedToSend > 0 else { return }
-        progress(min(1, Double(totalBytesSent) / Double(totalBytesExpectedToSend)))
     }
 }

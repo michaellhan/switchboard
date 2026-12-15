@@ -34,10 +34,13 @@ struct SettingsView: View {
                     }
                     Text(store.fromThisMac
                         ? "Using this Mac's switchboard settings (~/.switchboard/client.json)."
-                        : "The address of the Mac that runs the switchboard daemon, and the token from its ~/.switchboard/daemon.env. Both devices need to be on the same Tailscale network.")
+                        : "The address of the Mac that runs the switchboard daemon, and the token from its ~/.switchboard/daemon.env. Both devices need to be on the same Tailscale network\(Self.once).")
                         .font(.caption)
                         .foregroundStyle(Theme.muted)
                         .fixedSize(horizontal: false, vertical: true)
+                    #if os(iOS)
+                    if store.configured { DoorRow() }
+                    #endif
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .card()
@@ -66,6 +69,7 @@ struct SettingsView: View {
 
                 #if os(macOS)
                 MenuBarSetting()
+                DoorDevices()
                 #endif
 
                 if store.configured, !store.prompts.isEmpty {
@@ -141,8 +145,14 @@ struct SettingsView: View {
         .onChange(of: store.server) { server = store.server; token = store.token }
     }
 
+    #if os(iOS)
+    private static let once = " to set this up"
+    #else
+    private static let once = ""
+    #endif
+
     private var status: String {
-        if !store.configured { return "Not set up" }
+        if !store.configured { return store.error ?? "Not set up" }
         if let e = store.error { return e }
         return store.state == nil ? "Connecting…" : "Connected"
     }

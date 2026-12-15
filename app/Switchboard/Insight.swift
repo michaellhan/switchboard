@@ -252,20 +252,7 @@ extension Store {
 
     /// A call that may take a while: publishing or taking down a page can mean fetching the site first.
     private func patient<T: Decodable>(_ path: String, body: [String: Any]) async throws -> T {
-        let base = server.hasSuffix("/") ? String(server.dropLast()) : server
-        guard let url = URL(string: base + path), url.host != nil else { throw APIError(message: "Set the server address in Settings.") }
-        var req = URLRequest(url: url, timeoutInterval: 180)
-        req.httpMethod = "POST"
-        req.setValue(token, forHTTPHeaderField: "x-sb-token")
-        req.setValue("application/json", forHTTPHeaderField: "content-type")
-        req.httpBody = try JSONSerialization.data(withJSONObject: body)
-        let (data, resp) = try await URLSession.shared.data(for: req)
-        let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-        guard (200..<300).contains(code) else {
-            if code == 401 { throw APIError(message: "The token was rejected. Check it in Settings.") }
-            let msg = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? String
-            throw APIError(message: msg ?? "The server answered \(code).")
-        }
+        let data = try await call(path, method: "POST", body: try JSONSerialization.data(withJSONObject: body), type: "application/json", timeout: 180)
         return try JSONDecoder().decode(T.self, from: data)
     }
 }

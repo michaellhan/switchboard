@@ -107,7 +107,10 @@ test('share sheet: takes text, links, pictures and files, ten at most, and sends
   assert.match(shared, /static let maxFiles = 10/);
   assert.match(shared, /\["repo": "auto", "prompt": prompt\]/);
   assert.match(shared, /"\/api\/uploads\?" \+ query/);
-  assert.match(shared, /forHTTPHeaderField: "x-sb-token"/);
+  // Everything goes out through one function, which adds the token or the phone's signature.
+  assert.match(shared, /SBNet\.send\(/);
+  assert.doesNotMatch(shared, /URLSession/);
+  assert.match(read('Shared/Door.swift'), /c\.token, forHTTPHeaderField: "x-sb-token"/);
   // Pictures are made smaller by the one ImagePrep the app's own attachments use.
   assert.ok(existsSync(join(app, 'Shared/ImagePrep.swift')));
   assert.doesNotMatch(read('Switchboard/Attachments.swift'), /enum ImagePrep/);

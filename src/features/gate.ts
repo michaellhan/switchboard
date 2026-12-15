@@ -208,7 +208,7 @@ export function gate(db: DatabaseSync, o: GateOpts): Server {
     up.end(body);
   };
 
-  const s = createServer({ maxHeaderSize: 16 * 1024, headersTimeout: 10_000, requestTimeout: 180_000, keepAliveTimeout: 30_000 },
+  const s = createServer({ maxHeaderSize: 16 * 1024, headersTimeout: 10_000, requestTimeout: 600_000, keepAliveTimeout: 30_000 },
     (req, res) => { handle(req, res).catch(() => { if (!res.destroyed) res.destroy(); }); });
   s.maxConnections = 200;
   s.on('clientError', (_e, sock) => sock.destroy());
