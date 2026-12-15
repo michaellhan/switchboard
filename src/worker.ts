@@ -572,9 +572,13 @@ const TASK_RULES = [
   'If you changed files, end with one line "Commit: <subject>": the commit subject for the change, under 72 characters, saying what changed.',
 ].join('\n');
 
+/** Nothing else lists what is in the folder: most of it is downloads and scripts the user never wants to see. */
+const NAME_FILES = 'If you made a file for the user to keep, give its full path in the answer. Leave out working files (downloads, data, scripts, test screenshots).';
+
 const SCRATCH_RULES = [
   `There is no project for this task: this folder is scratch space on the user's ${MACHINE} (${HOST}). Put anything you make here.`,
-  'Answer or do what is asked, then finish with the answer itself (or a short summary and the file names), written for the user.',
+  'Answer or do what is asked, then finish with the answer itself (or a short summary), written for the user.',
+  NAME_FILES,
 ].join('\n');
 
 /** A task about a whole topic folder: it reads every project there and changes none. */
@@ -582,6 +586,7 @@ const folderRules = (dir: string, inside: string[]) => [
   `This task is about the user's projects in ${dir}: ${inside.join(', ')}. Read them (code, notes, data, logs, git history) as much as the task needs.`,
   `Change nothing in ${dir}: no edits, commits or pushes there. This folder is scratch space on the user's ${MACHINE}; put anything you make here.`,
   'Finish with the answer itself, written for the user.',
+  NAME_FILES,
 ].join('\n');
 
 type Plan = { vendor: string; account?: string; model: string; billing: string; reviewer?: any; budgetUsd: number; followup?: string[]; followupFiles?: Att[]; sameSession?: boolean;
@@ -767,9 +772,7 @@ async function runScratch(r: Run, t: Task, plan: Plan) {
     return r.done({ status: 'held', result: `${plan.vendor}${more ? ` account ${plan.account ?? MAIN}` : ''} hit its usage limit; press Retry ${more ? 'to carry on with another account' : 'after a reset'}` });
   }
   if (!res.ok) return r.done({ status: 'failed', result: res.error ?? 'no result' });
-  const files = readdirSync(dir).filter((f) => !f.startsWith('.'));
-  const where = files.length ? `\n\nFiles (${files.length}) in ${dir} on ${HOST}: ${files.slice(0, 12).join(', ')}${files.length > 12 ? ', …' : ''}` : '';
-  await r.done({ status: 'answered', result: (res.text.slice(0, 6000) + where).trim() });
+  await r.done({ status: 'answered', result: res.text.slice(0, 6000).trim() });
 }
 
 /** A new project: ~/projects/<topic>/<name> with a first commit, and a private GitHub repo it pushes to. */

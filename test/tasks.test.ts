@@ -38,6 +38,15 @@ test('tasks: approvals are decided once', () => {
   assert.equal(t.pendingApprovals().length, 0);
 });
 
+test('tasks: an old result loses its list of scratch files, and nothing else', () => {
+  const t = new Tasks(new Store(':memory:').db);
+  const shown = (result: string) => { const id = t.create({ repo: '', prompt: 'x', taskClass: 'feature' }, 1).id; t.update(id, { status: 'answered', result }, 2); return t.get(id)!.result; };
+  assert.equal(shown('Installed it.\n\nFiles (28) in /Users/someone/.switchboard/scratch/task-37 on macbook: chart.html, dk legacy.json, …'), 'Installed it.');
+  assert.equal(shown('Files (1) in /home/ubuntu/.switchboard/scratch/task-3 on cloud: a.py'), '');
+  const kept = 'Two things.\n\nFiles (2) in /Users/someone/projects/x on disk: a, b';
+  assert.equal(shown(kept), kept);
+});
+
 test('repo rules: every repo merges (markets too), hucrc is closed, exact beats glob', () => {
   assert.equal(repoRule(repos, 'sites/website').require_review, false);
   assert.equal(repoRule(repos, 'markets/kalshi').require_review, false);

@@ -1181,7 +1181,7 @@ function blocks(t, live, approvals) {
     if (u.problem) out.push({ k: 'e' + u.problem.id, cls: 'err', html: `${ICON('warn')}<span>${esc(u.problem.text)}</span>` });
     const group = last && t.group; // a race or a split has a card of its own for the result (multi.js)
     if (u.answer) {
-      const foot = now && u.ended ? now : u.result && !group ? `${/^Files \(/.test(u.result) ? '' : taskLamp(t)}<span>${inline(upper(u.result))}</span>` : '';
+      const foot = now && u.ended ? now : u.result && !group ? `${taskLamp(t)}<span>${inline(upper(u.result))}</span>` : '';
       out.push(answer(u.answer.growing ? 'partial' : 'e' + u.answer.id, u.answer.text, { label: last && planned ? 'Plan' : '', foot }));
     }
     if (u.result && (!u.answer || group)) out.push(answer('result', u.answer ? u.result : upper(u.result), { label: planned ? 'Plan' : TROUBLE.includes(t.status) ? STATUS[t.status] : '' }));

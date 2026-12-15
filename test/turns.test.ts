@@ -22,12 +22,11 @@ test('turns: everything before the answer is process; the merge goes under the a
   assert.equal(u.took, 9); // from the pick-up, not from when it was sent
 });
 
-test('turns: the answer is not shown again as the result, and the files it left are', () => {
+test('turns: the answer is not shown again as the result, even where the result was cut short', () => {
   const rows = log(['route', 'r'], ['text', '391'], ['status', 'answered']);
   assert.equal(turnsOf({ status: 'answered', result: '391' }, rows, false)[0].result, '');
-  assert.equal(turnsOf({ status: 'answered', result: '391\n\nFiles (1) in /x on mini: a.py' }, rows, false)[0].result, 'Files (1) in /x on mini: a.py');
   const big = 'x'.repeat(7000), cut = log(['route', 'r'], ['text', big], ['status', 'answered']);
-  assert.equal(turnsOf({ status: 'answered', result: big.slice(0, 6000) + '\n\nFiles (1) in /x on mini: a.py' }, cut, false)[0].result, 'Files (1) in /x on mini: a.py');
+  assert.equal(turnsOf({ status: 'answered', result: big.slice(0, 6000) }, cut, false)[0].result, '');
 });
 
 test('turns: a follow-up is a turn of its own, with the notes logged before its message', () => {

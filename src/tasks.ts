@@ -89,11 +89,14 @@ export interface Message {
  *  topic folder (repo is e.g. markets), read and not changed; ask: waiting for the user to say which. */
 export type RepoMode = 'pick' | 'guess' | 'new' | 'none' | 'folder' | 'ask';
 
+/** Results used to end with a list of everything in the task's scratch folder; it only got in the way, so old ones lose it here. */
+const withoutFiles = (s: string | null) => s && s.replace(/(^|\n\n)Files \(\d+\) in \/[^\n]*\/\.switchboard\/scratch\/task-\d+ on [^\n]*$/, '');
+
 const row = (r: any): Task => ({
   id: r.id, createdAt: r.created_at, updatedAt: r.updated_at, repo: r.repo, repoMode: r.repo_mode ?? 'pick', prompt: r.prompt,
   taskClass: r.task_class, vendorPin: r.vendor_pin, modelPin: r.model_pin ?? null, effort: r.effort ?? null, status: r.status, host: r.host, hostPin: r.host_pin ?? null, vendor: r.vendor, account: r.account ?? null,
   model: r.model, billing: r.billing, branch: r.branch, sessionId: r.session_id, attempts: r.attempts,
-  result: r.result, review: r.review, url: r.url, heartbeat: r.heartbeat,
+  result: withoutFiles(r.result), review: r.review, url: r.url, heartbeat: r.heartbeat,
   mode: r.mode ?? 'ask', modeAuto: !!r.mode_auto, tools: safeList(r.tools), sideSession: r.side_session ?? null,
   title: r.title ?? null, pinned: !!r.pinned, archived: !!r.archived, attachments: safeAtts(r.attachments),
   usage: r.secs || r.tokens_in || r.tokens_out || r.usd ? { secs: Math.round((r.secs ?? 0) * 10) / 10, tokensIn: r.tokens_in ?? 0, tokensOut: r.tokens_out ?? 0, usd: r.usd ?? 0 } : null,

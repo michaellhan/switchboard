@@ -174,7 +174,6 @@ struct Turn {
     /// While or after these, the last message may be one written along the way rather than the answer.
     private static let undone: Set<String> = ["queued", "running", "cancelled", "failed", "held"]
     private static let blank = #/\S\s*\n\s*\n\s*\S/#
-    private static let files = #/\n\n(Files \(\d+\) in [^\n]*)$/#
 
     private static func isText(_ e: TaskEvent) -> Bool { !notes.contains(e.kind) && !did.contains(e.kind) && !aside.contains(e.kind) }
     private static func trim(_ s: String) -> String { s.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -204,7 +203,7 @@ struct Turn {
         if last, !t.isLive, let r = t.result.map(Self.trim), !r.isEmpty {
             let said = answer.map { Self.trim($0.text) } ?? ""
             result = said.isEmpty ? r : r.hasPrefix(said) ? Self.trim(String(r.dropFirst(said.count)))
-                : Self.same(r, said) ? r.firstMatch(of: Self.files).map { String($0.1) } ?? "" : r
+                : Self.same(r, said) ? "" : r
         }
         pics = rows.filter { $0.kind == "picture" && !$0.attachments.isEmpty }
         if answer == nil, result.isEmpty, let end = rows.last(where: { !Self.notes.contains($0.kind) }), end.kind == "error" || end.kind == "limit" { problem = end }

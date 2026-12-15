@@ -288,7 +288,7 @@ struct AnswerView: View {
                 if let now = answer.now {
                     DoingLabel(now: now)
                 } else if !answer.foot.isEmpty {
-                    if !answer.foot.hasPrefix("Files (") { Lamp(color: outcome, size: 7) }
+                    Lamp(color: outcome, size: 7)
                     Text(answer.foot).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                 }
                 copy

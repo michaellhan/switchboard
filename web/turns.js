@@ -63,7 +63,7 @@
       if (last && !live && t.result) {
         const r = t.result.trim(), said = u.answer ? u.answer.text.trim() : '';
         u.result = !said ? r : r.startsWith(said) ? r.slice(said.length).trim()
-          : same(r, said) ? (r.match(/\n\n(Files \(\d+\) in [^\n]*)$/) || ['', ''])[1] : r;
+          : same(r, said) ? '' : r;
       }
       u.pics = rows.filter((e) => e.kind === 'picture' && (e.attachments || []).length);
       const end = rows.findLast((e) => !NOTES.has(e.kind));
