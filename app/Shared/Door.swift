@@ -151,8 +151,9 @@ enum Door {
         set { SBShared.defaults?.set(newValue, forKey: "doorRemoved") }
     }
 
-    /// Set by the app: asks for Face ID or the passcode, then returns what signs with the second key.
-    static var unlock: (@Sendable (_ key: Data, _ reason: String) async throws -> @Sendable (Data) throws -> Data)?
+    /// Set by the app: asks for Face ID or the passcode, then returns what signs with the second key. `again` asks
+    /// even if that was confirmed a moment ago.
+    static var unlock: (@Sendable (_ key: Data, _ reason: String, _ again: Bool) async throws -> @Sendable (Data) throws -> Data)?
 
     /// What is true for this run only.
     final class State: @unchecked Sendable {
@@ -177,7 +178,7 @@ enum Door {
         let hash = SHA256.hash(data: call.body ?? Data()).map { String(format: "%02x", $0) }.joined()
         let query = url.query(percentEncoded: true).map { "?" + $0 } ?? ""
         var prove: (@Sendable (Data) throws -> Data)?
-        var clocked = false
+        var why = "", clocked = false, askedAgain = false
 
         while true {
             let time = String(Int(Date().timeIntervalSince1970 + state.offset)), nonce = UUID().uuidString
@@ -193,7 +194,20 @@ enum Door {
                 state.stale = true
                 throw SBNet.Missed(error: URLError(.cannotConnectToHost), sent: false)
             }
-            if let prove { req.setValue(try prove(text).base64EncodedString(), forHTTPHeaderField: "x-sb-presence") }
+            if let sign = prove {
+                do {
+                    req.setValue(try sign(text).base64EncodedString(), forHTTPHeaderField: "x-sb-presence")
+                } catch {
+                    // The Secure Enclave didn't take an earlier confirmation (TKError -5, LAError -10): ask once more.
+                    guard !askedAgain, let unlock, let sealed = door.presence else {
+                        let e = error as NSError
+                        throw SBError(message: "This phone's key didn't accept Face ID, so nothing was sent. Try again, or make a new key in Settings with Tailscale on. (\(e.domain) \(e.code))")
+                    }
+                    askedAgain = true
+                    prove = try await unlock(sealed, why, true)
+                    continue
+                }
+            }
 
             let (data, code) = try await SBNet.run(req, call)
             let said = { (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:] }
@@ -206,7 +220,8 @@ enum Door {
             case 403 where prove == nil:
                 guard let reason = said()["presence"] as? String, let sealed = door.presence else { return (data, code) }
                 guard let unlock else { throw SBError(message: "This needs Face ID. Open Switchboard to do it.") }
-                prove = try await unlock(sealed, reason)
+                why = reason
+                prove = try await unlock(sealed, reason, false)
             case 404 where data.isEmpty:
                 // The door knows no such key, so it did nothing with the request.
                 state.stale = true
@@ -243,7 +258,7 @@ enum Door {
         let kept = old.flatMap { try? Key(dataRepresentation: $0.key) }.flatMap { (try? $0.signature(for: Data("sb1".utf8))) == nil ? nil : $0 }
         let key = try kept ?? make([.privateKeyUsage])
         // Without a passcode on the phone there is no such key; it is tried again the next time.
-        let presence = (kept == nil ? nil : old?.presence).flatMap { try? Key(dataRepresentation: $0) } ?? (try? make([.privateKeyUsage, .userPresence]))
+        let presence = (kept == nil ? nil : old?.presence).flatMap { try? Key(dataRepresentation: $0) } ?? (try? make(presenceFlags))
         var body: [String: Any] = ["key": key.publicKey.derRepresentation.base64EncodedString(), "name": name]
         if let presence { body["presence"] = presence.publicKey.derRepresentation.base64EncodedString() }
         let (data, code) = try await SBNet.overTailnet("/api/gate/devices", method: "POST", body: try JSONSerialization.data(withJSONObject: body), type: "application/json", to: c)
@@ -259,8 +274,16 @@ enum Door {
 
     /// Usable while the phone is locked, once it has been unlocked since it started: a widget and Deny need that.
     private static func make(_ flags: SecAccessControlCreateFlags) throws -> SecureEnclave.P256.Signing.PrivateKey {
-        guard let access = SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly, flags, nil) else { throw SBError(message: "This device couldn't make a key.") }
-        return try SecureEnclave.P256.Signing.PrivateKey(accessControl: access)
+        try SecureEnclave.P256.Signing.PrivateKey(accessControl: access(flags))
+    }
+
+    private static let presenceFlags: SecAccessControlCreateFlags = [.privateKeyUsage, .userPresence]
+    /// What the second key asks for before it signs. Face ID is asked for exactly this (Presence.swift).
+    static func presenceAccess() throws -> SecAccessControl { try access(presenceFlags) }
+
+    private static func access(_ flags: SecAccessControlCreateFlags) throws -> SecAccessControl {
+        guard let a = SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly, flags, nil) else { throw SBError(message: "This device couldn't make a key.") }
+        return a
     }
 }
 #endif

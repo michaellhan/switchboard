@@ -13,22 +13,26 @@ final class Presence {
     private var asking: Task<LAContext, Error>?
 
     func start() {
-        Door.unlock = { sealed, reason in
-            let context = try await Presence.shared.confirm(reason)
+        Door.unlock = { sealed, reason, again in
+            let context = try await Presence.shared.confirm(reason, again: again)
             return { text in
                 try SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: sealed, authenticationContext: context).signature(for: text).derRepresentation
             }
         }
         NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { _ in
-            Task { @MainActor in
-                Presence.shared.held?.context.invalidate()
-                Presence.shared.held = nil
-            }
+            // Right away: a task could wait until the app is back, and end a confirmation that is in use by then.
+            MainActor.assumeIsolated { Presence.shared.drop() }
         }
     }
 
-    /// `reason` reads on from the app's name on the system's prompt.
-    private func confirm(_ reason: String) async throws -> LAContext {
+    private func drop() {
+        held?.context.invalidate()
+        held = nil
+    }
+
+    /// `reason` reads on from the app's name on the system's prompt. `again`: the key refused what is held.
+    private func confirm(_ reason: String, again: Bool) async throws -> LAContext {
+        if again { drop() }
         if let held, Date().timeIntervalSince(held.at) < 120 { return held.context }
         // Two requests at once ask once.
         if let asking { return try await asking.value }
@@ -36,10 +40,10 @@ final class Presence {
             // Allow on a notification brings the app forward first; the system shows no prompt until it is there.
             for _ in 0..<50 where UIApplication.shared.applicationState != .active { try? await Task.sleep(for: .milliseconds(100)) }
             let context = LAContext()
-            // Unlocking the phone with Face ID a moment ago counts.
-            context.touchIDAuthenticationAllowableReuseDuration = 10
             do {
-                try await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason)
+                // Asked for the key's own lock, not for a policy like it, and never answered by the phone's last unlock:
+                // the context can say yes to either while the Secure Enclave still refuses to sign (TKError -5).
+                guard try await context.evaluateAccessControl(Door.presenceAccess(), operation: .useKeySign, localizedReason: reason) else { throw LAError(.authenticationFailed) }
             } catch {
                 throw APIError(message: (error as? LAError)?.code == .passcodeNotSet ? "Set a passcode on this phone first." : "Not confirmed, so nothing was sent.")
             }
