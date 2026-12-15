@@ -25,10 +25,14 @@ const DOWNLOADED = new RegExp(`\\bdownload\\b[\\s\\S]{0,300}?\\b(?:run(?:ning)?|
 const ASKS = new RegExp([
   '\\b(?:send|forward|reply to|respond to)\\b', '\\b(?:e-?mail|text|dm|message) (?:him|her|them|my|everyone)\\b',
   '\\b(?:post|tweet|publish|upload|share)\\b.{0,60}\\b(?:to|on|with)\\b',
-  '\\b(?:delete|remove|erase|wipe|purge|trash|empty|reset|overwrite|drop|destroy|terminate|get rid of|clean(?:ing)? (?:up|out))\\b.{0,60}(?:\\b(?:files?|folders?|downloads|desktop|documents|photos?|e-?mails?|messages?|branch(?:es)?|repos?(?:itory|itories)?|database|db|tables?|accounts?|backups?|servers?|instances?|buckets?|volumes?|containers?|data|disk)\\b|~/)',
+  '\\b(?:delete|remove|erase|wipe|purge|trash|empty|reset|overwrite|drop|destroy|terminate|get rid of|clean(?:ing)? (?:up|out))\\b.{0,60}(?:\\b(?:files?|folders?|downloads|desktop|documents|photos?|e-?mails?|messages?|branch(?:es)?|repos?(?:itory|itories)?|database|db|tables?|accounts?|backups?|servers?|instances?|buckets?|volumes?|containers?|data|disk|logs?|caches?|snapshots?|recordings?|history|contacts|calendars?|events?|notes|projects?|worktrees?|apps?|everything)\\b|~/)',
   '\\bfree(?:ing)? up\\b', '\\brm -\\w*[rf]', '\\breset --hard\\b', '\\bforce[- ]push', '\\bpush (?:--force|-f)\\b',
   '\\b(?:buy|purchase|sell|withdraw|deposit)\\b', '\\b(?:place|cancel|submit)\\b.{0,30}\\b(?:orders?|bets?|trades?)\\b', '\\bpay (?:for|my|the|him|her|them)\\b', '\\btrade (?:my|the|on)\\b',
 ].join('|'), 'i');
+
+// Words that may mean something is lost, whatever it is. "Remove the old header" is only code, so these don't settle it:
+// they keep the rules from taking the sandbox away, and the model says whether anything is.
+const LOSES = /\b(?:delet\w*|remov\w*|eras\w*|wip(?:e|es|ed|ing)|purg\w*|trash\w*|prun\w*|clear\w*|clean\w*|empty\w*|reset\w*|overwrit\w*|overrid\w*|replac\w*|destroy\w*|terminat\w*|uninstall\w*|discard\w*|drop\w*|revok\w*|rm|get rid of|nuke\w*)\b/i;
 
 // Said about the thing, not asked of the agent: "don't ssh into…", "explain how to…", "a script that runs sudo".
 const NOT_IT = /\b(?:don'?t|do not|never|without|no need to|instead of|not|avoid|how to|how do(?:es)? (?:i|you|we|it)|what (?:is|are|does)|why|explain\w*|describe\w*|should|ready to|i (?:did|ran|have|had|already|just|will)|i'?ll)\b[^,]*$|\b(?:script|readme|docs?|documentation|section|tests?|functions?|examples?|instructions?|guides?|tutorial|paragraph|essay|article|page|error|button|command)\b.{0,60}\b(?:that|which|for|to|on|about|says?|saying|when)\b.*$/i;
@@ -48,7 +52,7 @@ export const cantUndo = (...said: string[]) => ASKS.test(said.map(own).join('\n'
 /** What the rules alone make of a request. Automations go by this: nobody is there to see a model's guess. */
 export function modeFor(...said: string[]): Picked {
   const text = said.map(own).join('\n');
-  if (cantUndo(text)) return STAY;
+  if (cantUndo(text) || LOSES.test(text)) return STAY;
   for (const part of text.split(/[!?;\n]+|\.(?=\s|$)|,\s|\b(?:and then|then|and|but)\b/)) {
     for (const [re, why] of NEEDS) {
       const m = re.exec(part);
@@ -74,7 +78,9 @@ It can't, and needs to run without the sandbox, when doing what is asked means t
 Not a reason: writing or changing code or docs about such things, changing how a bot, app or site behaves (that is code), asking how they work, opinions and research, a website's look on a phone or desktop, using a browser, running a plain command, deploying the project, a file the user attached or named for reading.
 Go by what the request itself names. One that doesn't say what it is about ("check", "yes, stop them", "did that work?") gets null: don't guess what it means. When you aren't sure, say null.
 
-Answer with JSON only: {"needs": null} or {"needs": "<finish the sentence 'It ...' in at most 9 plain words, e.g. checks the bot running on the mini>"}`;
+Also say whether doing it loses or sends something that can't be taken back: "loses" is true when the agent is asked to delete, clear out, overwrite or uninstall anything that isn't the project's own code, to send or post something to anyone, to cancel something of the user's, or to spend or trade money. Looking, restarting, stopping, installing, updating and adding lose nothing. When you aren't sure, say true.
+
+Answer with JSON only: {"needs": null} or {"needs": "<finish the sentence 'It ...' in at most 9 plain words, e.g. checks the bot running on the mini>", "loses": true or false}`;
 
 /** Asks the quick model about the requests the rules say nothing about, and keeps its answers: what the composer
  *  showed is what the task gets. */
@@ -105,7 +111,8 @@ export class Judge {
   private async model(text: string): Promise<Picked> {
     const about = this.about().trim();
     const out = (await this.ask!(SYSTEM + (about ? `\n\nAbout this user's machines: ${about}` : ''), `The request:\n"""\n${text}\n"""`)).text;
-    const needs = JSON.parse(out.slice(out.indexOf('{'), out.lastIndexOf('}') + 1)).needs;
+    const { needs, loses } = JSON.parse(out.slice(out.indexOf('{'), out.lastIndexOf('}') + 1));
+    if (loses !== false) return STAY; // not said counts as a yes
     if (typeof needs !== 'string' || !needs.trim() || /^(?:null|none|no|nothing)\b/i.test(needs.trim())) return STAY;
     const why = needs.replace(/\s+/g, ' ').trim().replace(/^it\s+/i, '').replace(/[.\s]+$/, '').slice(0, 90);
     return { mode: 'bypass', why: `it ${why.charAt(0).toLowerCase()}${why.slice(1)}` };

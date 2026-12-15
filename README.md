@@ -174,7 +174,7 @@ The dashboard and the apps share one set of features:
   the sandbox, and so does one from the share sheet, a watcher's fix and the later steps of a chain, whose text isn't
   all yours. Pick "Auto, always sandboxed", "Ask first", "Bypass permissions" or "Plan only" to decide yourself; the
   composer remembers it. How: `src/mode.ts` (set phrases first, then one quick question to the model that picks
-  projects); `bin/mode-eval.ts` measures it on `test/mode-cases.json`.
+  projects, which also has to say that nothing is lost); `bin/mode-eval.ts` measures it on `test/mode-cases.json`.
 - **Auto project**: leave the project on Auto and switchboard works out where the request belongs. It goes by a
   project's name in the request, a link to a page a project serves (your site's address and the page), the name of a folder
   only one project has (`cram` inside the website), and your closest past chats; when those agree it just runs.
