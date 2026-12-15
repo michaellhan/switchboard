@@ -351,6 +351,7 @@ struct ApprovalCard: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .card(padding: 12)
+        .landingRing("a\(approval.id)")
     }
 }
 
@@ -392,6 +393,10 @@ struct TaskDetailView: View {
     @State private var chase = 0
     /// A message taken back before the agent had it, on its way into the reply box.
     @State private var returned: SessionMessage?
+    /// The approval the transcript should stop at instead of its end, by block id, and the card to ring: a
+    /// notification was tapped (Spot in Surfaces.swift).
+    @State private var aim: String?
+    @State private var landed: String?
     /// Where the reply box starts on screen.
     @State private var replyTop: CGFloat = .greatestFiniteMagnitude
     @State private var column: CGFloat = 744
@@ -504,6 +509,11 @@ struct TaskDetailView: View {
         .onChange(of: feed.now) { rebuild() }
         .task(id: "\(id) \(live)") { await feed.follow(id, live: live, store: store, seen: { events.last?.id ?? 0 }, reload: { await load() }) }
         .onChange(of: asking) { rebuild() }
+        .environment(\.landed, landed)
+        .onReceive(Nav.shared.$spot) { spot in
+            guard let spot, spot.task == id else { return }
+            Task { await land(spot) }
+        }
         // A running task is followed more closely than a finished one.
         .task(id: id) {
             while !Task.isCancelled {
@@ -593,11 +603,13 @@ struct TaskDetailView: View {
             .scrollDismissesKeyboard(.interactively)
             .onChange(of: chase) { old, _ in
                 // It opens at the end without a move; after that it glides there.
-                if old == 0 { proxy.scrollTo("end", anchor: .bottom) }
+                if old == 0, aim == nil { proxy.scrollTo("end", anchor: .bottom) }
                 // New blocks are laid out a beat after they're set; go to the end once they have their height.
                 Task { @MainActor in
                     try? await Task.sleep(for: .milliseconds(60))
-                    withAnimation(old == 0 || still ? nil : .easeOut(duration: 0.24)) { proxy.scrollTo("end", anchor: .bottom) }
+                    withAnimation(old == 0 || still ? nil : .easeOut(duration: 0.24)) {
+                        if let aim { proxy.scrollTo(aim, anchor: .center) } else { proxy.scrollTo("end", anchor: .bottom) }
+                    }
                 }
             }
             .safeAreaInset(edge: .top, spacing: 0) {
@@ -869,6 +881,29 @@ struct TaskDetailView: View {
         } catch {
             if task == nil { problem = error.localizedDescription }
         }
+    }
+
+    /// Opened from a notification, a widget or a link: go to what waits for an answer, or to the latest message,
+    /// wherever this conversation had been scrolled to and whatever was open over it.
+    private func land(_ spot: Spot) async {
+        if Nav.shared.spot == spot { Nav.shared.spot = nil }
+        panel = nil
+        // The notification can be ahead of the last poll.
+        await store.refresh()
+        await load()
+        rebuild()
+        let questions = store.questions.filter { $0.task_id == id }
+        // One that was answered meanwhile isn't there any more; another may be waiting.
+        let approval = approvals.first { $0.id == spot.approval } ?? (spot.question == nil ? approvals.first : nil)
+        let question = questions.first { $0.id == spot.question } ?? questions.first
+        let card = approval.map { "a\($0.id)" } ?? question.map { "q\($0.id)" }
+        // A question sits above the reply box, always in view; an approval is in the transcript.
+        aim = approval == nil ? nil : card
+        chase += 1
+        landed = card
+        try? await Task.sleep(for: .seconds(1.8))
+        if landed == card { landed = nil }
+        aim = nil
     }
 
     /// Draw the conversation again if it changed. New blocks ease in once the first load is on screen, and the

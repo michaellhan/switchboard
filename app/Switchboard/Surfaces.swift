@@ -12,18 +12,64 @@ extension Store {
     static let shared = Store()
 }
 
+/// A task opened from outside its window (a notification, a widget, the Live Activity): land on what it waits for,
+/// the question or approval named here or else whichever is waiting, and with nothing waiting on its latest message.
+struct Spot: Equatable {
+    let task: Int
+    var question: Int?
+    var approval: Int?
+    private let at = Date() // the same notification twice is two taps
+
+    init(task: Int, question: Int? = nil, approval: Int? = nil) {
+        self.task = task
+        self.question = question
+        self.approval = approval
+    }
+}
+
+/// The question ("q12") or approval ("a5") a tap just landed on: its card is ringed for a moment.
+private struct LandedKey: EnvironmentKey { static let defaultValue: String? = nil }
+extension EnvironmentValues {
+    var landed: String? {
+        get { self[LandedKey.self] }
+        set { self[LandedKey.self] = newValue }
+    }
+}
+
+/// The ring itself.
+private struct LandingRing: ViewModifier {
+    @Environment(\.landed) private var landed
+    let id: String
+    func body(content: Content) -> some View {
+        content.overlay {
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(Theme.warn, lineWidth: 2)
+                .opacity(landed == id ? 1 : 0)
+                .animation(.easeOut(duration: 0.3), value: landed)
+                .allowsHitTesting(false)
+        }
+    }
+}
+extension View {
+    func landingRing(_ id: String) -> some View { modifier(LandingRing(id: id)) }
+}
+
 /// Where a link, a widget or the menu bar item asks the window to go. RootView follows it.
 @MainActor
 final class Nav: ObservableObject {
     static let shared = Nav()
     @Published var want: Route?
+    /// Where in its conversation a task was just opened at; TaskDetailView goes there and clears it.
+    @Published var spot: Spot?
 
     /// Follows switchboard://task/12, switchboard://new, switchboard://quota and switchboard://open. False for
     /// any other link (a pairing link is the store's to read).
     func open(_ url: URL) -> Bool {
         guard let target = SBLink.target(url) else { return false }
         switch target {
-        case .task(let id): want = .task(id)
+        case .task(let id):
+            spot = Spot(task: id)
+            want = .task(id)
         case .compose: want = .compose
         case .quota: want = .quota
         case .open: break

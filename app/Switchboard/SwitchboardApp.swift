@@ -109,11 +109,14 @@ struct RootView: View {
                 try? await Task.sleep(for: .seconds(phase == .active ? 5 : 10))
             }
         }
-        // A tapped notification opens its task.
-        .onReceive(notifier.$opened) { id in
-            guard let id else { return }
-            notifier.opened = nil
-            go(.task(id))
+        // A tapped notification opens its task, at the question or approval it was about.
+        .onReceive(notifier.$opened) { spot in
+            guard let spot else { return }
+            // Cleared once this value is in place: @Published says so just before it is.
+            Task { @MainActor in if notifier.opened == spot { notifier.opened = nil } }
+            Nav.shared.spot = spot
+            // Already in that conversation: it stays, and moves to the spot.
+            if compact ? path != [.task(spot.task)] : route != .task(spot.task) { go(.task(spot.task)) }
         }
         // A link, a widget or the menu bar item asks for a pane.
         .onReceive(Nav.shared.$want) { want in

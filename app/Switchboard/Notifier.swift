@@ -14,8 +14,8 @@ enum Ask {
 final class Notifier: NSObject, ObservableObject, UNUserNotificationCenterDelegate {
     static let shared = Notifier()
 
-    /// The task whose notification was just tapped; RootView opens it.
-    @Published var opened: Int?
+    /// The task, and the question or approval in it, whose notification was just tapped; RootView opens it.
+    @Published var opened: Spot?
     /// What the system says: nil until it has been asked.
     @Published private(set) var status: UNAuthorizationStatus?
     /// The Settings switch as last set; nil when it never was (then it is on once notifications are allowed).
@@ -110,17 +110,18 @@ final class Notifier: NSObject, ObservableObject, UNUserNotificationCenterDelega
             post(id: "approval-\(a.id)", title: "\(Names.vendor(a.vendor, state)) needs your OK", body: String(a.summary.prefix(240)), task: a.task_id, approval: a.id)
         }
         for q in resp.questions where !questions.contains(q.id) {
-            post(id: "question-\(q.id)", title: "\(q.vendor.isEmpty ? "The agent" : Names.vendor(q.vendor, state)) has a question", body: String((q.questions.first?.question ?? "").prefix(240)), task: q.task_id)
+            post(id: "question-\(q.id)", title: "\(q.vendor.isEmpty ? "The agent" : Names.vendor(q.vendor, state)) has a question", body: String((q.questions.first?.question ?? "").prefix(240)), task: q.task_id, question: q.id)
         }
     }
 
-    private func post(id: String, title: String, body: String, task: Int?, approval: Int? = nil) {
+    private func post(id: String, title: String, body: String, task: Int?, approval: Int? = nil, question: Int? = nil) {
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body
         content.sound = .default
         var info: [String: Any] = [:]
         if let task { info["task"] = task }
+        if let question { info["question"] = question }
         if let approval {
             info["approval"] = approval
             content.categoryIdentifier = Ask.category
@@ -150,13 +151,14 @@ final class Notifier: NSObject, ObservableObject, UNUserNotificationCenterDelega
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler done: @escaping () -> Void) {
         let info = response.notification.request.content.userInfo, action = response.actionIdentifier
         let task = (info["task"] as? NSNumber)?.intValue, approval = (info["approval"] as? NSNumber)?.intValue
+        let question = (info["question"] as? NSNumber)?.intValue
         Task { @MainActor in
             switch action {
             case Ask.allow, Ask.deny:
                 // Answered from the notification, without opening the app.
                 if let approval { await ApprovalAnswer.send(approval, allow: action == Ask.allow, task: task) }
             case UNNotificationDefaultActionIdentifier:
-                if let task { self.opened = task }
+                if let task { self.opened = Spot(task: task, question: question, approval: approval) }
             default:
                 break
             }

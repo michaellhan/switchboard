@@ -199,6 +199,7 @@ struct QuestionCard: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .card(padding: 12)
+        .landingRing("q\(ask.id)")
         .disabled(sending)
     }
 
