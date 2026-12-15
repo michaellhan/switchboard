@@ -20,7 +20,7 @@ final class Guessing: ObservableObject {
 
     typealias Ask = (_ text: String, _ draft: Bool) async throws -> RepoGuess
     private var answers: [String: RepoGuess] = [:]
-    private var cur = ""
+    private var cur = "", box = ""
     private var last: (text: String, whole: Bool)?
     private var timer: Task<Void, Never>?
     private var finishing: Set<String> = []
@@ -28,11 +28,11 @@ final class Guessing: ObservableObject {
 
     /// The box says this now: `raw` as typed, `text` the request in it (no command in front, trimmed).
     func typed(_ raw: String, _ text: String, ask: @escaping Ask) {
-        let same = text == cur && !lost // a space after the last word: the same request, now with that word done
+        let same = text == cur && !lost, still = same && raw == box // a space after the last word: the same request, still typing
+        box = raw
         if !same {
             cur = text
             lost = false
-            timer?.cancel()
             if text.isEmpty {
                 put(nil)
                 nextDraft = ""
@@ -42,10 +42,11 @@ final class Guessing: ObservableObject {
                 put(nil)
             }
         }
+        if !still { timer?.cancel() }
         tell()
         guard !text.isEmpty, answers[text] == nil else { return }
         if Self.wordDone(raw), text.split(whereSeparator: \.isWhitespace).count >= Self.words, drafted != text, !finishing.contains(text) { draft(text, ask) }
-        guard !same else { return }
+        guard !still else { return }
         timer = Task {
             try? await Task.sleep(for: Self.blink)
             if !Task.isCancelled { finish(ask) }

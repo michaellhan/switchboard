@@ -17,7 +17,7 @@
 
   function guessing({ ask, show, later = setTimeout, cancel = clearTimeout }) {
     const answers = new Map();            // whole requests answered so far
-    let cur = '', last = null, timer = 0; // the request as it stands; the latest answer: { text, guess, whole }
+    let cur = '', box = '', last = null, timer = 0; // the request as it stands; the latest answer: { text, guess, whole }
     const finishing = new Set();          // whole requests being asked about
     let drafted = '', drafting = false, nextDraft = '', nextWhole = false, lost = false;
 
@@ -55,18 +55,19 @@
     return {
       /** The box says this now: `raw` as typed, `text` the request in it (no command in front, trimmed). */
       typed(raw, text) {
-        const same = text === cur && !lost; // a space after the last word: the same request, now with that word done
+        const same = text === cur && !lost, still = same && raw === box; // a space after the last word: the same request, still typing
+        box = raw;
         if (!same) {
           cur = text; lost = false;
-          cancel(timer);
           if (!text) { last = null; nextDraft = ''; }
           else if (answers.has(text)) last = { text, guess: answers.get(text), whole: true };
           else if (last && !(grew(last.text, text) && tells(last.guess))) last = null;
         }
+        if (!still) cancel(timer);
         tell();
         if (!text || answers.has(text)) return;
         if (wordDone(raw) && words(text) >= WORDS && drafted !== text && !finishing.has(text)) draft(text);
-        if (!same) timer = later(finish, BLINK);
+        if (!still) timer = later(finish, BLINK);
       },
       /** The latest guess for what is in the box, whole or not. */
       get guess() { return last ? last.guess : null; },

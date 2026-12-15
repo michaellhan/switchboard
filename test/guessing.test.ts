@@ -29,7 +29,7 @@ test('guessing: asked after a word without waiting, and about the whole request 
   assert.deepEqual([b.asks[1].text, b.asks[1].draft], ['fix the solver tables', false]);
   await b.asks[1].ok('poker/preflop');
   assert.deepEqual(b.now(), ['poker/preflop', false]);
-  b.type('fix the solver tables '); // the same request: nothing more to ask
+  b.type('fix the solver tables '); b.blink(); // the same request: nothing more to ask
   assert.equal(b.asks.length, 2);
 });
 
@@ -87,4 +87,11 @@ test('guessing: half a sentence shows no guess in the dark; the finished request
   assert.deepEqual(b.now(), ['a/b', true]); // no better idea: the last one stays
   b.blink(); await b.asks[4].ok('a/c', { conf: 0.5 });
   assert.deepEqual(b.now(), ['a/c', false]);
+});
+
+test('guessing: a space is a key too: the whole request waits for it, and a redraw is not a key', () => {
+  let due = 0;
+  const g = (globalThis as any).guessing({ ask: () => new Promise(() => {}), show: () => {}, later: () => ++due, cancel: () => {} });
+  g.typed('fix', 'fix'); g.typed('fix ', 'fix'); g.typed('fix ', 'fix'); g.typed('fix t', 'fix t');
+  assert.equal(due, 3);
 });
