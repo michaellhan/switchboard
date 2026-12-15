@@ -351,9 +351,9 @@ final class Store: ObservableObject {
         return (task["id"] as? NSNumber)?.intValue
     }
 
-    /// Which project switchboard would put this prompt in (or a new one, or none).
-    func guess(prompt: String) async throws -> RepoGuess {
-        try await request("/api/tasks/guess?" + Self.encoded(["task": prompt]))
+    /// Which project switchboard would put this prompt in (or a new one, or none). draft: it is still being typed.
+    func guess(prompt: String, draft: Bool) async throws -> RepoGuess {
+        try await request("/api/tasks/guess?" + Self.encoded(draft ? ["task": prompt, "draft": "1"] : ["task": prompt]))
     }
 
     func preview(prompt: String, cls: String) async throws -> Decision {

@@ -43,11 +43,11 @@ struct RepoGuess: Codable {
     let why: String
     /// What switchboard would ask about when not sure (empty from an older daemon).
     var choices: [String]? = nil
-    var prompt: String? = nil
+    /// The picker model's own confidence, when it was asked.
+    var conf: Double? = nil
     var short: String { repo.split(separator: "/").last.map(String.init) ?? repo }
     /// Not sure, so it asks which project before the task starts.
     var willAsk: Bool { !sure && (choices?.count ?? 0) > 1 }
-    enum CodingKeys: String, CodingKey { case mode, repo, sure, why, choices }
 }
 
 struct Decision: Codable {

@@ -178,7 +178,8 @@ The dashboard and the apps share one set of features:
   type a name, a page or a link, and an answer it can't place is asked again rather than run on the guess you turned
   down. Your answers are remembered and shown to the model next time.
   The line under the box names the project while you type: after each word a quick model is asked about the text so
-  far, and 0.2 s after the last key the whole request is (`web/guess.js`, `app/Switchboard/Guessing.swift`). A name,
+  far, and 0.2 s after the last key the whole request is (`web/guess.js`, `app/Switchboard/Guessing.swift`). A guess
+  for half a sentence only shows when it is fairly sure. A name,
   a link or a page needs no model and takes about 0.1 s; the rest takes about 0.8 s, 9 in 10 under 1.3 s. A second model is asked
   alongside the first. When the first isn't sure, the two agreeing settles it; otherwise the second one's pick leads
   the list and it asks. A source that hasn't answered in 1.5 s gets company from the next one. All of it is set in

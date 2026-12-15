@@ -1,16 +1,19 @@
 // When to ask which project a request belongs to, while it is being typed. Nothing waits for a pause: after each
 // word the picker is asked about the text so far (a draft: one quick model), and as soon as the keys stop for a blink
-// it is asked about the whole request. The last answer stays up until a newer one lands, and an answer for text that
-// has changed since is never taken for the finished request's. The apps' copy is app/Switchboard/Guessing.swift.
+// it is asked about the whole request. An answer for text that has changed since only shows when it says something
+// ("fix the" belongs nowhere yet), stays up until a newer one lands, and is never taken for the finished request's.
+// The apps' copy is app/Switchboard/Guessing.swift.
 //
 // ask(text, draft) → a promise of a guess. show({ guess, open, failed }): guess is the latest one for this request
 // (null: none yet), open while the answer for the text as it stands is still to come, failed is why it won't.
 (() => {
-  const BLINK = 200, WORDS = 3, ASKING = 2; // ms without a key; words before a draft says anything; whole requests asked at once
+  const BLINK = 200, WORDS = 3, ASKING = 4; // ms without a key; words before a draft says anything; whole requests asked at once
   const wordDone = (raw) => /[\s.,;:!?)\]"']$/.test(raw);
   const words = (t) => t.split(/\s+/).filter(Boolean).length;
   /** One is the other with more typed, or the end taken back. */
   const grew = (a, b) => a.startsWith(b) || b.startsWith(a);
+  /** Worth showing while there is more to come: half a sentence that needs no project says nothing. */
+  const tells = (g) => g.mode !== 'none' && (g.sure || (g.conf || 0) >= 0.7);
 
   function guessing({ ask, show, later = setTimeout, cancel = clearTimeout }) {
     const answers = new Map();            // whole requests answered so far
@@ -23,7 +26,10 @@
       if (isWhole) { answers.set(text, guess); if (answers.size > 50) answers.delete(answers.keys().next().value); }
       if (!cur || !grew(cur, text)) return;                                          // another request by now
       if (last && last.text === cur && last.whole) return;                           // already answered
-      if (last && text !== cur && grew(last.text, cur) && last.text.length > text.length) return; // older than what is up
+      if (text !== cur || !isWhole) {
+        if (!tells(guess)) return;
+        if (last && last.text.length > text.length) return;                          // older than what is up
+      }
       last = { text, guess, whole: isWhole };
       tell();
     }
@@ -55,7 +61,7 @@
           cancel(timer);
           if (!text) { last = null; nextDraft = ''; }
           else if (answers.has(text)) last = { text, guess: answers.get(text), whole: true };
-          else if (last && !grew(last.text, text)) last = null;
+          else if (last && !(grew(last.text, text) && tells(last.guess))) last = null;
         }
         tell();
         if (!text || answers.has(text)) return;

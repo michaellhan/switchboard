@@ -8,8 +8,8 @@ struct ComposeView: View {
     /// "" = Auto (switchboard picks a project, or names a new one), "none" = no repo, "new" = a new project named below.
     @State private var repo = ""
     @State private var newName = ""
-    @State private var guess: RepoGuess?
-    @State private var guessing = false
+    @StateObject private var guessing = Guessing()
+    private var guess: RepoGuess? { guessing.guess }
     @State private var cls = ""
     @State private var vendor = ""
     @State private var model = ""
@@ -154,15 +154,9 @@ struct ComposeView: View {
         }
         .task { await catalog.load(store) }
         .onChange(of: repo) { if repo == "new", newName.isEmpty, let g = guess, g.mode == "new" { newName = g.repo } }
-        // Auto: ask the daemon which project it's for. The Run lands where this says (the daemon keeps the answer).
-        .task(id: "guess|\(trimmed)") {
-            guard !trimmed.isEmpty else { guess = nil; guessing = false; return }
-            if guess?.prompt == trimmed { return }
-            try? await Task.sleep(for: .milliseconds(1200))
-            guard !Task.isCancelled else { return }
-            guessing = true
-            defer { guessing = false }
-            if var g = try? await store.guess(prompt: trimmed), !Task.isCancelled { g.prompt = trimmed; guess = g }
+        // Auto: ask the daemon which project it's for. The Run lands where this ends up (the daemon keeps the answer).
+        .onChange(of: "\(repo)|\(prompt)", initial: true) {
+            if repo.isEmpty || trimmed.isEmpty { guessing.typed(prompt, trimmed) { try await store.guess(prompt: $0, draft: $1) } }
         }
         // Ask the router who would take it (and which connectors the prompt turns on), a moment after typing stops.
         .task(id: "\(runVendor)|\(cls)|\(trimmed)") {
@@ -328,16 +322,17 @@ struct ComposeView: View {
             default: return (nil, Theme.faint, false)
             }
             if trimmed.isEmpty { return (nil, Theme.faint, false) }
-            if let g = guess, g.prompt == trimmed {
+            if let g = guess {
+                let open = guessing.open // for the text a moment ago; the pick for what is there now is still to come
                 let why = g.why.isEmpty ? "" : " · \(g.why)"
-                let ask = g.willAsk ? " · not sure, so it will ask you which project before it starts (or pick one)" : ""
+                let ask = !open && g.willAsk ? " · not sure, so it will ask you which project before it starts (or pick one)" : ""
                 let line = g.mode == "none" ? "No repo: it answers here\(why)\(ask)"
                     : g.mode == "new" ? "New project \(g.repo)\(why)\(ask)"
                     : g.mode == "folder" ? "Reads all of \(g.repo), changes nothing\(why)\(ask)"
-                    : "Goes to \(g.repo)\(why)\(ask.isEmpty && !g.sure ? " · pick another if that's wrong" : ask)"
-                return (line, g.sure ? Theme.ok : Theme.warn, false)
+                    : "Goes to \(g.repo)\(why)\(ask.isEmpty && !g.sure && !open ? " · pick another if that's wrong" : ask)"
+                return (line, open ? Theme.faint : g.sure ? Theme.ok : Theme.warn, open)
             }
-            return (guessing ? "Picking a project…" : nil, Theme.faint, true)
+            return (guessing.open ? "Picking a project…" : nil, Theme.faint, true)
         }()
         if let text {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -463,7 +458,6 @@ struct ComposeView: View {
             uploads.clear()
             repo = ""
             newName = ""
-            guess = nil
             plan = nil
             problem = nil
             // An older daemon doesn't say which task it made: the newest one is it.
