@@ -11,6 +11,7 @@ test('dictation: names, fillers and a change of mind are put right', () => {
   assert.equal(corrected(says('Open the PostHog chart.'), a), 'Open the PostHog chart.');
   assert.equal(corrected(says('Send it at 3.'), h('um send it at two no wait three')), 'Send it at 3.');
   assert.equal(corrected(says('1. Call Ann\n2. Book the room\n3. Send the notes'), h('first call Ann second book the room third send the notes')), '1. Call Ann\n2. Book the room\n3. Send the notes');
+  assert.equal(corrected(says('Two things. 1. Call Ann\n2. Book the room'), h('two things first call Ann second book the room')), 'Two things.\n1. Call Ann\n2. Book the room');
   assert.equal(corrected('```json\n{"text":"fix the  worktree"}\n```', h('fix the work tree')), 'fix the worktree'); // wrapped, and one word of two
 });
 

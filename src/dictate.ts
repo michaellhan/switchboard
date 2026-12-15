@@ -54,7 +54,9 @@ export function corrected(answer: string, h: Heard): string | null {
   let text: unknown;
   try { text = JSON.parse(answer.slice(answer.indexOf('{'), answer.lastIndexOf('}') + 1)).text; } catch { return null; }
   if (typeof text !== 'string') return null;
-  const out = text.replace(/[ \t]+/g, ' ').replace(/ ?\n ?/g, '\n').trim();
+  let out = text.replace(/[ \t]+/g, ' ').replace(/ ?\n ?/g, '\n').trim();
+  // A list's first item belongs on a line of its own too, not behind the words that lead into it.
+  if (/\n2\. /.test(out)) out = out.replace(/([^\n]) 1\. /, '$1\n1. ');
   return out && faithful(out, h) ? out : null;
 }
 
