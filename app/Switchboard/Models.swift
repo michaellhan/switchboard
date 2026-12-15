@@ -337,9 +337,9 @@ struct Approval: Codable, Identifiable, Hashable {
 struct TasksResp: Decodable {
     let tasks: [TaskItem]
     let workers: [Worker]
-    let approvals: [Approval]
+    var approvals: [Approval]
     /// Questions agents are waiting on (Control.swift); older daemons send none.
-    let questions: [AgentQuestion]
+    var questions: [AgentQuestion]
     let repos: [String]
     /// Connectors a Claude worker has signed in (Gmail, Google Calendar, Google Drive…).
     let connectors: [String]

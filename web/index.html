@@ -610,6 +610,22 @@ function saveToken(e) {
 }
 
 let lastState = null, lastTasks = null;
+// Approvals and questions answered here ("a3", "q8"): the card goes at the click, before the daemon has heard, and a
+// list that was already on its way doesn't bring it back.
+const gone = new Set();
+function withoutGone(d) {
+  d.approvals = (d.approvals || []).filter((a) => !gone.has(`a${a.id}`));
+  d.questions = (d.questions || []).filter((q) => !gone.has(`q${q.id}`));
+  return d;
+}
+/** Takes a card away at once, and puts it back if `send` fails. kind: "approvals" or "questions". */
+async function clearing(kind, id, send) {
+  const was = lastTasks[kind], key = kind[0] + id;
+  gone.add(key); withoutGone(lastTasks); drawList(); redrawLog();
+  try { await send(); }
+  catch (e) { gone.delete(key); lastTasks[kind] = was; withoutGone(lastTasks); drawList(); redrawLog(); oops(e); }
+  loadTasks();
+}
 let open = null, openAfter = 0, openLog = [], openVendor = '';
 
 // ---- the composer ----
@@ -1353,8 +1369,8 @@ onEnter($('smsg'), ask);
 $('sform').onsubmit = (e) => { e.preventDefault(); ask(); };
 $('aside').addEventListener('keydown', (e) => { if (e.key === 'Escape' && $('pop-say').hidden) toggleSide(false); });
 async function decide(id, decision) {
-  try { await api(`/api/approvals/${id}/decide`, { method: 'POST', body: JSON.stringify({ decision }) }); } catch (e) { oops(e); }
-  loadTasks();
+  if (gone.has(`a${id}`)) return;
+  await clearing('approvals', id, () => api(`/api/approvals/${id}/decide`, { method: 'POST', body: JSON.stringify({ decision }) }));
 }
 async function act(id, action) {
   if (action === 'cancel' && !confirm(`Cancel task #${id}?`)) return;
@@ -1763,7 +1779,7 @@ async function load() {
 }
 async function loadTasks() {
   const before = lastTasks;
-  try { lastTasks = await api(`/api/tasks?limit=${listLimit}${listQ ? `&q=${encodeURIComponent(listQ)}` : ''}${showArchived ? '&archived=1' : ''}`); } catch (e) { if (e.needToken) askToken(!!localStorage.sbToken); else setHTML($('tasks'), `<p class="dim pad">${esc(e.message)}</p>`); return; }
+  try { lastTasks = withoutGone(await api(`/api/tasks?limit=${listLimit}${listQ ? `&q=${encodeURIComponent(listQ)}` : ''}${showArchived ? '&archived=1' : ''}`)); } catch (e) { if (e.needToken) askToken(!!localStorage.sbToken); else setHTML($('tasks'), `<p class="dim pad">${esc(e.message)}</p>`); return; }
   const group = $('repos'), have = new Set([...group.children].map((o) => o.value));
   for (const r of lastTasks.repos) if (!have.has(r)) group.append(new Option(r, r));
   const folders = $('folders'), haveF = new Set([...folders.children].map((o) => o.value));

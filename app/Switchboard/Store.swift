@@ -56,6 +56,12 @@ final class Store: ObservableObject {
     @Published private(set) var loadingMore = false
     /// Prompts kept to use again (the composers' "/" menu).
     @Published private(set) var prompts: [SavedPrompt] = []
+    /// Approvals and questions answered here: their cards go at the tap, before the daemon has heard, and a list
+    /// that was already on its way doesn't bring them back.
+    private var goneApprovals: Set<Int> = []
+    private var goneQuestions: Set<Int> = []
+    /// What was picked and typed on a question whose answer didn't get through, for the card that comes back.
+    var unsent: [Int: UnsentAnswer] = [:]
 
     var configured: Bool { URL(string: server)?.host != nil }
     var pendingApprovals: Int { tasks?.approvals.count ?? 0 }
@@ -191,7 +197,7 @@ final class Store: ObservableObject {
             let (ns, nt, nf) = try await (s, t, f)
             state = ns
             Notifier.shared.watch(nt, state: ns)
-            tasks = nt
+            tasks = withoutGone(nt)
             // A filter that changed while this was on its way has its own request coming.
             if filtered, key == filterKey { found = nf }
             error = nil
@@ -277,9 +283,43 @@ final class Store: ObservableObject {
     }
 
     func decide(_ approval: Int, allow: Bool) async {
+        let was = tasks?.approvals
+        goneApprovals.insert(approval)
+        tasks = tasks.map(withoutGone)
         do {
             let _: Empty = try await request("/api/approvals/\(approval)/decide", method: "POST", body: ["decision": allow ? "allow" : "deny"])
-        } catch { self.error = error.localizedDescription }
+            await refresh()
+        } catch {
+            goneApprovals.remove(approval)
+            if let was { tasks?.approvals = was.filter { !goneApprovals.contains($0.id) } }
+            await refresh()
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func withoutGone(_ t: TasksResp) -> TasksResp {
+        var t = t
+        t.approvals.removeAll { goneApprovals.contains($0.id) }
+        t.questions.removeAll { goneQuestions.contains($0.id) }
+        return t
+    }
+
+    /// Takes a question's card away at once, and puts it back, with what was answered, if `send` fails.
+    func clearing(question: Int, unsent kept: UnsentAnswer, _ send: () async throws -> Void) async {
+        let was = tasks?.questions
+        goneQuestions.insert(question)
+        unsent[question] = nil
+        tasks = tasks.map(withoutGone)
+        do {
+            try await send()
+        } catch {
+            var kept = kept
+            kept.problem = error.localizedDescription
+            unsent[question] = kept
+            goneQuestions.remove(question)
+            if let was { tasks?.questions = was.filter { !goneQuestions.contains($0.id) } }
+        }
+        // Answered somewhere else, or no longer waiting: this takes a card that came back away again.
         await refresh()
     }
 

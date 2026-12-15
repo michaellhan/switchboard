@@ -122,6 +122,13 @@ struct AgentQuestion: Decodable, Identifiable, Hashable {
     let questions: [AskPart]
 }
 
+/// The options picked and the answers typed on a question card, and why they didn't get through.
+struct UnsentAnswer {
+    var picked: [Int: [String]]
+    var typed: [Int: String]
+    var problem: String?
+}
+
 extension Store {
     /// Questions agents are waiting on, oldest first.
     var questions: [AgentQuestion] { tasks?.questions ?? [] }
@@ -133,10 +140,12 @@ extension Store {
     }
 
     /// One answer per question, in order: the options picked and, or instead, something typed.
-    func answer(question: Int, _ answers: [(picked: [String], other: String)]) async throws {
+    /// The card goes at once; it comes back with what was `kept` if the answer doesn't get through.
+    func answer(question: Int, _ answers: [(picked: [String], other: String)], kept: UnsentAnswer) async {
         let body: [[String: Any]] = answers.map { ["picked": $0.picked, "other": $0.other] }
-        let _: Empty = try await request("/api/questions/\(question)/answer", method: "POST", body: ["answers": body])
-        await refresh()
+        await clearing(question: question, unsent: kept) {
+            let _: Empty = try await request("/api/questions/\(question)/answer", method: "POST", body: ["answers": body])
+        }
     }
 
     /// The model or the effort for a task's next turn; "" goes back to Auto. A nil one is left as it is.
@@ -201,6 +210,10 @@ struct QuestionCard: View {
         .card(padding: 12)
         .landingRing("q\(ask.id)")
         .disabled(sending)
+        .onAppear {
+            guard let kept = store.unsent[ask.id] else { return }
+            (picked, typed, problem) = (kept.picked, kept.typed, kept.problem)
+        }
     }
 
     @ViewBuilder private func part(_ i: Int, _ part: AskPart) -> some View {
@@ -291,14 +304,7 @@ struct QuestionCard: View {
         guard !sending, complete else { return }
         sending = true
         defer { sending = false }
-        do {
-            try await store.answer(question: ask.id, answers)
-            problem = nil
-        } catch {
-            problem = error.localizedDescription
-            // Answered somewhere else, or no longer waiting: the next refresh takes the card away.
-            await store.refresh()
-        }
+        await store.answer(question: ask.id, answers, kept: UnsentAnswer(picked: picked, typed: typed))
     }
 }
 

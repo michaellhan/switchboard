@@ -81,7 +81,7 @@ drawReply = function (t, messages, live) {
 
 // ---- questions: a card in the sidebar's "Needs you" and above the task's reply box ----
 // What is picked and typed so far, by question id; kept out of the HTML so typing survives the refreshes.
-const qState = new Map(), qBusy = new Set();
+const qState = new Map();
 const qPending = (taskId) => ((lastTasks || {}).questions || []).filter((q) => taskId == null || q.task_id === taskId);
 function qParts(q) {
   let s = qState.get(q.id);
@@ -93,19 +93,19 @@ function qParts(q) {
 const qTaps = (q) => q.questions.length === 1 && !q.questions[0].multi;
 const ARROW = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg>';
 function questionCard(q) {
-  const st = qParts(q), dis = qBusy.has(q.id) ? ' disabled' : '', taps = qTaps(q);
+  const st = qParts(q), taps = qTaps(q);
   const body = q.questions.map((x, i) => {
     const s = st[i];
-    const opts = x.options.map((o, j) => `<button type="button" class="qopt" aria-pressed="${s.picked.includes(o.label)}"${dis} onclick="qPick(${q.id},${i},${j})"><span><b>${esc(o.label)}</b>${
+    const opts = x.options.map((o, j) => `<button type="button" class="qopt" aria-pressed="${s.picked.includes(o.label)}" onclick="qPick(${q.id},${i},${j})"><span><b>${esc(o.label)}</b>${
       o.description ? `<small>${esc(o.description)}</small>` : ''}</span>${x.multi ? ICON('check') : ''}</button>`).join('');
     // "Something else" is the text box itself: type in it, and Return (or its arrow) sends.
-    const other = `<label class="qother"><input class="qtext" data-q="${q.id}" data-i="${i}" placeholder="${x.options.length ? 'Something else…' : 'Type your answer'}" aria-label="${x.options.length ? 'Something else' : 'Your answer'}" autocomplete="off"${dis}>${
-      taps ? `<button type="button" class="send" aria-label="Send"${dis} onclick="qSend(${q.id})">${ARROW}</button>` : ''}</label>`;
+    const other = `<label class="qother"><input class="qtext" data-q="${q.id}" data-i="${i}" placeholder="${x.options.length ? 'Something else…' : 'Type your answer'}" aria-label="${x.options.length ? 'Something else' : 'Your answer'}" autocomplete="off">${
+      taps ? `<button type="button" class="send" aria-label="Send" onclick="qSend(${q.id})">${ARROW}</button>` : ''}</label>`;
     return `<div class="qq">${x.header ? `<div class="label">${esc(x.header)}</div>` : ''}<div class="sum">${esc(x.question)}</div>${x.multi ? '<div class="dim">Pick any that apply.</div>' : ''}
       <div class="qopts">${opts}${other}</div></div>`;
   }).join('');
   return `<div class="card approval qcard"><div class="dim">${lamp('var(--warn)', true)} ${q.vendor ? name(q.vendor) : 'The agent'} asks · <a href="#task/${q.task_id}">#${q.task_id}</a></div>${body}${
-    taps ? '' : `<div class="actions"><button type="button" class="ink"${dis} onclick="qSend(${q.id})">Send</button></div>`}</div>`;
+    taps ? '' : `<div class="actions"><button type="button" class="ink" onclick="qSend(${q.id})">Send</button></div>`}</div>`;
 }
 const asksSide = document.createElement('div'), asks = document.createElement('div');
 asksSide.id = 'asks-side'; asks.id = 'asks';
@@ -113,7 +113,8 @@ $('approvals').after(asksSide);
 $('todos').before(asks);
 function drawQuestions() {
   const all = qPending();
-  for (const id of [...qState.keys()]) if (!all.some((q) => q.id === id)) qState.delete(id);
+  // One that was just sent keeps what was picked and typed, in case it has to come back.
+  for (const id of [...qState.keys()]) if (!gone.has(`q${id}`) && !all.some((q) => q.id === id)) qState.delete(id);
   // A redraw replaces the boxes: put the cursor back where it was.
   const a = document.activeElement, was = a && a.classList && a.classList.contains('qtext') ? { q: a.dataset.q, i: a.dataset.i, side: !!a.closest('#asks-side'), at: a.selectionStart } : null;
   setHTML(asksSide, all.length ? (((lastTasks || {}).approvals || []).length ? '' : '<div class="label">Needs you</div>') + all.map(questionCard).join('') : '');
@@ -130,7 +131,7 @@ function drawQuestions() {
 }
 function qPick(id, i, j) {
   const q = qPending().find((x) => x.id === id);
-  if (!q || qBusy.has(id)) return;
+  if (!q) return;
   const x = q.questions[i], s = qParts(q)[i], label = x.options[j].label;
   if (x.multi) s.picked = s.picked.includes(label) ? s.picked.filter((l) => l !== label) : [...s.picked, label];
   else { s.picked = [label]; s.text = ''; }
@@ -139,15 +140,10 @@ function qPick(id, i, j) {
 }
 async function qSend(id) {
   const q = qPending().find((x) => x.id === id);
-  if (!q || qBusy.has(id)) return;
+  if (!q) return;
   const answers = qParts(q).map((s, i) => { const other = s.text.trim(); return { picked: other && !q.questions[i].multi ? [] : s.picked, other }; });
   if (answers.some((a) => !a.picked.length && !a.other)) { toast(q.questions.length > 1 ? 'Answer every question first' : 'Pick an option or type an answer'); return; }
-  qBusy.add(id); drawQuestions();
-  try { await api(`/api/questions/${id}/answer`, { method: 'POST', body: JSON.stringify({ answers }) }); qState.delete(id); }
-  catch (e) { oops(e); }
-  qBusy.delete(id);
-  await loadTasks();
-  drawQuestions();
+  await clearing('questions', id, async () => { await api(`/api/questions/${id}/answer`, { method: 'POST', body: JSON.stringify({ answers }) }); qState.delete(id); });
 }
 document.addEventListener('input', (e) => {
   const el = e.target;
