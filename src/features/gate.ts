@@ -12,6 +12,7 @@ import { createHash, createPublicKey, verify, type KeyObject } from 'node:crypto
 import { createServer, request, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { DatabaseSync } from 'node:sqlite';
 import { createGzip } from 'node:zlib';
+import { modeFor } from '../mode.ts';
 import type { Ctx, Feature } from './index.ts';
 import { push } from './push.ts';
 
@@ -36,6 +37,10 @@ export const mayPass = (method: string, path: string) => !!ROUTES[method]?.test(
 // --- what needs the user's face ---------------------------------------------------
 const holds = (x: any, yes: (k: string, v: any) => boolean, deep = 0): boolean =>
   !!x && typeof x === 'object' && deep < 8 && Object.entries(x).some(([k, v]) => yes(k, v) || holds(v, yes, deep + 1));
+// An automation left on the default mode goes by the rules in src/mode.ts. Tasks may be judged by a model as well, so
+// there the daemon says it (x-sb-door, below).
+const ruled = (x: any, deep = 0): boolean => !!x && typeof x === 'object' && deep < 8 && ((x.mode === 'smart' && typeof x.prompt === 'string' && modeFor(x.prompt).mode === 'bypass') || Object.values(x).some((v) => ruled(v, deep + 1)));
+const saved = (row: any): any[] => Object.values(row ?? {}).map((v) => { try { return typeof v === 'string' && /^[[{]/.test(v) ? JSON.parse(v) : null; } catch { return null; } });
 const unboxed = (x: any) => holds(x, (k, v) => k === 'mode' && v === 'bypass');
 
 /** Why a request needs Face ID or the passcode, in the words the phone shows; null when it doesn't. These are the
@@ -53,13 +58,16 @@ export function needsPresence(db: DatabaseSync, path: string, body: any): string
   m = /\/automations\/(\w+)(?:\/(\w+))?(?:\/(\w+))?$/.exec(path);
   if (m) {
     const [, kind, id, what] = m;
+    // A watcher's fix and a step after another one keep their sandbox unless bypass was picked by hand.
+    const start = kind !== 'watchers' && id !== 'then';
+    if (start && ruled(body)) return 'Let an agent work without a sandbox';
     // A watcher's command runs on a Mac as it is.
     if (holds(body, (k, v) => k === 'command' && !!String(v ?? '').trim())) return 'Save a command that runs on your Mac';
     if (kind === 'chains' && id === 'then' && one('SELECT mode FROM tasks WHERE id=?', String(body?.taskId))?.mode === 'bypass') return 'Send work to an agent that has no sandbox';
     // One saved to work without a sandbox: to start it, or to change what it does.
     if (['schedules', 'templates', 'chains', 'watchers'].includes(kind) && /^\d+$/.test(id ?? '') && [undefined, 'run', 'check', 'continue'].includes(what)) {
       const t = one(`SELECT * FROM auto_${kind} WHERE id=?`, id);
-      if (t && /"mode"\s*:\s*"bypass"/.test(JSON.stringify(t).replace(/\\"/g, '"'))) return 'Let an agent work without a sandbox';
+      if (t && (/"mode"\s*:\s*"bypass"/.test(JSON.stringify(t).replace(/\\"/g, '"')) || (start && ruled(saved(t))))) return 'Let an agent work without a sandbox';
     }
   }
   m = /\/multi\/(\d+)\/retry$/.exec(path);
@@ -185,17 +193,20 @@ export function gate(db: DatabaseSync, o: GateOpts): Server {
     if (createHash('sha256').update(body).digest('hex') !== hash) return say(res, 400, { error: 'The request was changed on the way.' });
     devices.saw(d, Math.floor(now));
 
+    let proven = false;
     if (method === 'POST' && path !== '/api/uploads') {
       let j: any = {};
       try { j = body.length ? JSON.parse(body.toString('utf8')) : {}; } catch { return say(res, 400, { error: 'bad json' }); }
       if (path === '/api/devices') devices.pushes(d, j?.token);
       const why = needsPresence(db, path, j);
       if (why && !d.presence) return say(res, 403, { error: 'Set a passcode on this phone first, or do this on the Mac.' });
-      if (why && !checks(d.presence!, text, h('x-sb-presence'))) return say(res, 403, { error: 'This needs Face ID or your passcode.', presence: why });
+      // Sent along unasked, it still has to be right: the daemon takes it as proof for a mode it picks itself.
+      proven = !!d.presence && !!h('x-sb-presence') && checks(d.presence, text, h('x-sb-presence'));
+      if (why && !proven) return say(res, 403, { error: 'This needs Face ID or your passcode.', presence: why });
     }
 
     const up = request({ host: '127.0.0.1', port: o.port, method, path: url, headers: {
-      host: o.host ?? `127.0.0.1:${o.port}`, 'x-sb-token': o.token, 'x-forwarded-for': `door:${id.slice(0, 8)}`, 'content-length': body.length,
+      host: o.host ?? `127.0.0.1:${o.port}`, 'x-sb-token': o.token, 'x-forwarded-for': `door:${id.slice(0, 8)}`, 'x-sb-door': proven ? 'face' : 'no-face', 'content-length': body.length,
       ...(req.headers['content-type'] ? { 'content-type': req.headers['content-type'] } : {}),
     } }, (r) => {
       const out: Record<string, string | string[]> = { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' };

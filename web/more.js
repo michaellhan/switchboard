@@ -13,6 +13,7 @@
     if (x.matches('pick-list')) {
       if (x.id === 'mdl') return !!(byId('pin') && byId('pin').value);
       if (x.id === 'uncm') return pressed(byId('unc'));
+      if (x.id === 'mode' && x.classList.contains('hot')) return true; // auto mode that became bypass
       if (x.id === 'racego') return pressed(byId('race'));
       return x.options.length > 0 && x.value !== x.options[0].value;
     }

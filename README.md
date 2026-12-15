@@ -167,6 +167,14 @@ The dashboard and the apps share one set of features:
   switch the permission mode, and take the request or message along if you type it behind them. `/model` and `/effort`
   list their choices, as does `/project` on a new task. `/quota`, `/usage`, `/automations` and `/memory` open those
   pages. A message that starts with any other `/word` is sent as it is, and a saved prompt with a command's name wins.
+- **Auto mode** is the default: no questions, the agent works in a sandbox and its own reviewer decides what else is safe.
+  When the request needs more than that (install software, work on another Mac or your phone, change a system setting), it
+  runs with bypass permissions instead, and the chip and a line under the box say so and why before you run it. A later
+  message in the task can do the same. A request to send, delete, overwrite, force-push or pay for something always keeps
+  the sandbox, and so does one from the share sheet, a watcher's fix and the later steps of a chain, whose text isn't
+  all yours. Pick "Auto, always sandboxed", "Ask first", "Bypass permissions" or "Plan only" to decide yourself; the
+  composer remembers it. How: `src/mode.ts` (set phrases first, then one quick question to the model that picks
+  projects); `bin/mode-eval.ts` measures it on `test/mode-cases.json`.
 - **Auto project**: leave the project on Auto and switchboard works out where the request belongs. It goes by a
   project's name in the request, a link to a page a project serves (your site's address and the page), the name of a folder
   only one project has (`cram` inside the website), and your closest past chats; when those agree it just runs.
@@ -200,8 +208,8 @@ The dashboard and the apps share one set of features:
   under 10% of its memory free or runs 4 tasks over its slots; with the server away another Mac takes them.
 - **Private data** (Messages, WhatsApp, Contacts, Mail, Safari, other apps' files): agents can't read it by default. A
   task that names it, or an agent that runs into it, puts up an Allow card; allow it and only that task's agent can,
-  until the task ends. In bypass mode there is no card when you typed the request and it names the data;
-  automations always ask. Reviewers, side chats and other tasks never get it. It works once Switchboard is switched
+  until the task ends. There is no card when you picked bypass permissions yourself, typed the request and
+  it names the data; automations, and auto mode that became bypass, always ask. Reviewers, side chats and other tasks never get it. It works once Switchboard is switched
   on in System Settings → Privacy & Security → Full Disk Access on that Mac: the app, not Codex or Claude, opens the
   data for the agent, so one switch covers them all. While it is off the task tells you so. The switch applies to
   anything that starts the app's `--agent-job`, so other programs running as you could use it too. How: `src/access.ts`.

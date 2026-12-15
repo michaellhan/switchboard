@@ -116,7 +116,7 @@ test('automation: a schedule and a request are checked before they are saved', (
   const o = { classes: ['bugfix', 'chore'], denied: (r: string) => r === 'bots/secret' };
   assert.deepEqual(cleanJob({ prompt: ' tidy up ', repo: 'auto', class: 'chore', vendor: 'codex', model: 'gpt-5', mode: 'auto' }, o),
     { prompt: 'tidy up', repo: '', class: 'chore', vendor: 'codex', model: 'gpt-5', mode: 'auto' });
-  assert.deepEqual(cleanJob({ prompt: 'x', repo: 'none', class: 'nope', model: 'orphan' }, o), { prompt: 'x', repo: 'none', class: '', vendor: '', model: '', mode: 'ask' });
+  assert.deepEqual(cleanJob({ prompt: 'x', repo: 'none', class: 'nope', model: 'orphan' }, o), { prompt: 'x', repo: 'none', class: '', vendor: '', model: '', mode: 'auto' });
   assert.throws(() => cleanJob({ prompt: '' }, o), (e: any) => e.code === 400);
   assert.throws(() => cleanJob({ prompt: 'x', repo: 'bots/secret' }, o), /closed/);
   assert.throws(() => cleanJob({ prompt: 'x', repo: '../etc' }, o), (e: any) => e.code === 400);
@@ -294,7 +294,7 @@ test('automation: a due schedule queues a task, with where it came from, and mov
   r.a.saveSchedule(null, { name: 'Unpinned', spec: { type: 'every', n: 5, unit: 'minutes' }, job: { prompt: 'x', repo: '' } });
   r.wait(5);
   await r.a.tick();
-  assert.deepEqual(r.submitted[1], { repo: '', prompt: 'x', class: undefined, vendor: undefined, model: undefined, mode: 'ask', automation: true });
+  assert.deepEqual(r.submitted[1], { repo: '', prompt: 'x', class: undefined, vendor: undefined, model: undefined, mode: 'auto', automation: true });
 });
 
 test('automation: a schedule never runs beside its previous run', async () => {

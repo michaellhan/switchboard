@@ -50,7 +50,8 @@ preference). Free-text tasks are classified by keywords for now.
 ## API
 
 - `GET /api/state`: vendor verdicts, latest snapshots, routing for every class, overflow ledger, reader health
-- `GET /api/route?task=...&class=...`: one decision with reasons
+- `GET /api/route?task=...&class=...`: one decision with reasons. `?mode=1&task=...` instead answers `{mode: auto|bypass, why}`,
+  what `mode: "smart"` comes to for that request
 - `POST /api/quota/claude`: status-line body (`{rate_limits: ...}`), header `x-sb-host`
 - `POST /api/refresh`: poll Codex and Antigravity now
 - `GET /api/history/<vendor>/<window>`: 8 days of readings, for tuning thresholds
@@ -130,6 +131,13 @@ Tasks (all need the `x-sb-token` header when `SB_TOKEN` is set, reads included):
   `GET /api/devices` (tokens shortened), `GET /api/push/status` → `{configured, why, devices, activities, lastError, ...}`,
   `POST /api/push/test {token?}` sends a test to that device, or to all. Live Activities: `POST /api/devices/activity
   {taskId, token, env?}` registers an activity's push token for a task, `POST /api/devices/activity/end {taskId}` ends it.
+- Permission mode: `mode` on `POST /api/tasks`, `.../message` and an automation's job is `ask | auto | bypass | plan`, or
+  `smart`, the composers' default: `auto`, or `bypass` when the request needs more than a sandbox gives (`src/mode.ts`:
+  `modeFor`'s phrases, then the project picker's model with `extra.mode_judge`; no answer in 3 s means `auto`). What can't
+  be undone (send, delete, overwrite, force-push, pay) is never moved out of `auto`. The task stores the mode it came to
+  and `modeAuto: true`, so a later message can raise `auto` to `bypass`; `POST /api/tasks/:id/mode` clears it. No `mode`
+  means `auto` that never changes. An automation goes by `modeFor` on the saved prompt only, and stays `auto` when text
+  from outside was added to it. At the door, a request that comes to `bypass` needs the second key: 403 `{presence}`.
 - Model and effort: `POST /api/tasks` also takes `model` (for a subscription it must be one that vendor offers, and it
   pins the task to that vendor; a model alone is enough) and `effort` (`low|medium|high|max`, left out for the vendor's
   default). `GET /api/models` lists `{efforts, vendors:[{id, name, models:[{id, role?}], efforts, listed, extra}]}`.

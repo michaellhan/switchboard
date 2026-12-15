@@ -86,8 +86,8 @@ export class Automations {
 
   // --- starting tasks, and the record of what was started ---------------------
   /** Queue a task for an automation: the normal task path, plus a line in its log saying what started it. */
-  private async start(job: Job, prompt: string, origin: Origin, extra = ''): Promise<Task> {
-    const task = await this.env.submit(taskBody(job, prompt));
+  private async start(job: Job, prompt: string, origin: Origin, extra = '', outside = false): Promise<Task> {
+    const task = await this.env.submit(taskBody(job, prompt, outside));
     const label = `Started by ${origin.kind}: ${origin.name}${extra}`;
     this.env.note(task.id, label);
     this.db.prepare('INSERT OR REPLACE INTO auto_origins (task_id, kind, ref_id, name, label) VALUES (?,?,?,?,?)').run(task.id, origin.kind, origin.id, origin.name, label);
@@ -303,7 +303,7 @@ export class Automations {
         : insert(step.prompt, 'previous', prev ? previousText(prev, this.env.answer(prev.id)) : '(the step before left no result)', 'Result of the previous step');
       const origin = c.origin ?? { kind: 'chain' as const, id: c.id, name: c.name };
       let task: Task | null = null, why = '';
-      try { task = await this.start(step, prompt, origin, ` · step ${i + 1} of ${c.steps.length}`); } catch (e: any) { why = String(e?.message ?? e); }
+      try { task = await this.start(step, prompt, origin, ` · step ${i + 1} of ${c.steps.length}`, i > 0); } catch (e: any) { why = String(e?.message ?? e); }
       // The chain may have been stopped, or given another step, while the task was being queued.
       const now = this.chain(c.id);
       if (!now) return;
@@ -492,7 +492,7 @@ export class Automations {
       if (action.first) this.addRun('watcher', id, { note: `Broke, but no fix task was started: ${action.why}` });
     } else if (action.do === 'trip') {
       try {
-        const task = await this.start(w.job, insert(w.job.prompt, 'evidence', check.evidence.slice(0, 6000), 'What the check found'), { kind: 'watcher', id, name: w.name });
+        const task = await this.start(w.job, insert(w.job.prompt, 'evidence', check.evidence.slice(0, 6000), 'What the check found'), { kind: 'watcher', id, name: w.name }, '', true);
         this.addRun('watcher', id, { task: task.id, note: `Broke: ${first(check.evidence)}` });
         this.env.notify(`switchboard watcher: ${w.name} broke`, `${first(check.evidence, 160)}. Fix task #${task.id} is queued.`);
       } catch (e: any) {

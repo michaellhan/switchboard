@@ -26,6 +26,7 @@ import { shapeEvent, exportLine } from './follow.ts';
 import { Brain } from './brain/db.ts';
 import { Recall, warmEmbed } from './brain/embed.ts';
 import { Picker, type PickerSource } from './picker.ts';
+import { Judge, type Picked } from './mode.ts';
 import type { Snapshot } from './pace.ts';
 import { FEATURES, each, type Ctx } from './features/index.ts';
 import { asEffort, catalog, pinModel } from './control.ts';
@@ -484,7 +485,7 @@ guesser.onError = (m) => console.error(m);
 // The picker model and the sources that stand in for it (config extra.repo_picker); see src/picker.ts. The second
 // opinion is another model, asked alongside and heard only when the first isn't sure.
 const picker = new Picker();
-async function askPicker(system: string, user: string, second = false) {
+async function askPicker(system: string, user: string, second = false, what = 'repo picker') {
   const cfg = loadCfg(), pc = cfg.extra?.repo_picker;
   if (!pc) throw new Error('no repo picker configured');
   if (second && !pc.second) throw new Error('no second picker configured');
@@ -492,8 +493,21 @@ async function askPicker(system: string, user: string, second = false) {
   const chain: PickerSource[] = second ? [pc.second] : [pc, ...(Array.isArray(pc.fallback) ? pc.fallback : [])];
   return picker.ask(chain, system, user, {
     sources: extras(cfg), patience: pc.patience_ms, deadline: second ? pc.second_wait_ms : pc.deadline_ms, log: (m) => console.error(m),
-    spent: (source, usd) => { store.db.prepare('INSERT INTO spend (at, vendor, usd, note) VALUES (?,?,?,?)').run(now(), source, usd, 'repo picker'); },
+    spent: (source, usd) => { store.db.prepare('INSERT INTO spend (at, vendor, usd, note) VALUES (?,?,?,?)').run(now(), source, usd, what); },
   });
+}
+// What the default mode comes to for a request: auto, or bypass (src/mode.ts).
+const judge = new Judge((system, user) => (loadCfg().extra?.mode_judge ? askPicker(system, user, false, 'mode') : Promise.resolve({ text: '{"needs":null}' })));
+judge.about = () => String(loadCfg().extra?.mode_judge?.about ?? '');
+judge.onError = (m) => console.error(m);
+/** From the iPhone's door, without Face ID or the passcode: what runs without a sandbox needs it, picked by hand or not. */
+const noFace = (req: IncomingMessage) => req.headers['x-sb-door'] === 'no-face';
+function needsFace(picked: Picked) {
+  if (picked.mode === 'bypass') throw Object.assign(new Error('This needs Face ID or your passcode.'), { code: 403, presence: 'Let an agent work without a sandbox' });
+}
+function refused(req: IncomingMessage, res: ServerResponse, picked: Picked): boolean {
+  if (!noFace(req)) return false;
+  try { needsFace(picked); return false; } catch (e: any) { send(res, e.code, { error: e.message, presence: e.presence }); return true; }
 }
 guesser.second = loadCfg().extra?.repo_picker?.second ? (system, user) => askPicker(system, user, true) : null;
 guesser.secondWait = loadCfg().extra?.repo_picker?.second_wait_ms ?? guesser.secondWait;
@@ -596,12 +610,12 @@ const bad = (msg: string) => Object.assign(new Error(msg), { code: 400 });
 // A request carries an id of its own (`once`), so an app whose answer got lost can send it again: the same id is the
 // same task, whether that one is made already or still being made.
 const sent = new Map<string, Promise<Task>>();
-function submitOnce(b: any, t: number, from: string | null): Promise<Task> {
+function submitOnce(b: any, t: number, from: string | null, faceless = false): Promise<Task> {
   const id = typeof b?.once === 'string' && /^[\w-]{8,64}$/.test(b.once) ? b.once : '';
-  if (!id) return submitTask(b, t, from);
+  if (!id) return submitTask(b, t, from, faceless);
   let made = sent.get(id);
   if (!made) {
-    made = submitTask(b, t, from);
+    made = submitTask(b, t, from, faceless);
     sent.set(id, made);
     made.catch(() => sent.delete(id));
     if (sent.size > 200) sent.delete(sent.keys().next().value!);
@@ -609,10 +623,13 @@ function submitOnce(b: any, t: number, from: string | null): Promise<Task> {
   return made;
 }
 
-async function submitTask(b: any, t: number, from: string | null = null): Promise<Task> {
+async function submitTask(b: any, t: number, from: string | null = null, faceless = false): Promise<Task> {
   let repo = String(b.repo ?? '').trim();
   const prompt = String(b.prompt ?? '').trim();
   if (!prompt) throw bad('empty prompt');
+  // smart, the composer's default: auto mode, or bypass when the request needs it. Asked alongside the project. A request
+  // that names no mode (the share sheet, whose text is often a page's) gets auto mode and no more.
+  const smart = b.mode === 'smart', picking = smart ? judge.pick(prompt) : null;
   // '' or auto = switchboard picks (and asks when it isn't sure); none = no repo; folder:topic = every project
   // in a topic folder, read-only; new:topic/name = create it.
   let repoMode: RepoMode = 'pick', repoWhy = '';
@@ -655,17 +672,18 @@ async function submitTask(b: any, t: number, from: string | null = null): Promis
   }
   const effort = asEffort(b.effort);
   if (!effort && b.effort != null && b.effort !== '' && b.effort !== 'auto') throw bad('effort is low, medium, high or max (leave it out for the vendor\'s default)');
-  const mode = asMode(b.mode);
+  const picked = await picking, mode = picked?.mode ?? (b.mode == null || b.mode === '' ? 'auto' : asMode(b.mode));
+  if (picked && faceless) needsFace(picked);
   // Connectors only exist in Claude Code, so a task pinned elsewhere gets them only if they were picked by hand.
   if (pin && repoMode !== 'ask') { const why = cannotRun(pin, repo, repoMode); if (why) throw bad(why); }
   const tools = pin && pin !== 'claude' && !Array.isArray(b.tools) ? [] : pickTools(b.tools, prompt, connectors());
   if (tools.length && pin && pin !== 'claude') throw bad(`${tools.join(', ')} only work${tools.length > 1 ? '' : 's'} with Claude: set "Who runs it" to Auto or Claude`);
   const attachments = tasks.freeUploads(b.attachments);
-  const task = tasks.create({ repo, repoMode, prompt: prompt.slice(0, 20000), taskClass: cls, vendorPin: pin, modelPin, effort, mode, tools, attachments, parent: Number.isInteger(b.parent) ? b.parent : null }, t);
+  const task = tasks.create({ repo, repoMode, prompt: prompt.slice(0, 20000), taskClass: cls, vendorPin: pin, modelPin, effort, mode, modeAuto: smart, tools, attachments, parent: Number.isInteger(b.parent) ? b.parent : null }, t);
   const where = repoMode === 'none' ? 'no repo' : repoMode === 'new' ? `new project ${repo}` : repoMode === 'folder' ? `all of ${repo} (read-only)` : repoMode === 'ask' ? `project to be picked (best guess ${repo || 'no repo'})` : repo;
   if (uncNote) tasks.addEvent(task.id, 'info', uncNote, t);
   if (repoWhy) tasks.addEvent(task.id, 'info', `${repoMode === 'new' ? 'no existing project fits' : repoMode === 'none' ? 'no repo needed' : repoMode === 'folder' ? `all of ${repo}` : repoMode === 'ask' ? `best guess ${repo || 'no repo'}` : `picked ${repo}`}: ${repoWhy}`, t);
-  tasks.addEvent(task.id, 'info', `submitted: ${where}, class ${cls}${pin ? `, pinned to ${pin}${modelPin ? ` · ${modelPin}` : ''}` : ''}${effort ? `, ${effort} effort` : ''}${mode !== 'ask' ? `, ${mode} mode` : ''}${tools.length ? `, with ${tools.join(', ')}` : ''}${attachments.length ? `, ${attachments.length} file${attachments.length > 1 ? 's' : ''} attached` : ''}`, t);
+  tasks.addEvent(task.id, 'info', `submitted: ${where}, class ${cls}${pin ? `, pinned to ${pin}${modelPin ? ` · ${modelPin}` : ''}` : ''}${effort ? `, ${effort} effort` : ''}${mode !== 'ask' ? `, ${mode} mode${picked?.why ? ` because ${picked.why}` : ''}` : ''}${tools.length ? `, with ${tools.join(', ')}` : ''}${attachments.length ? `, ${attachments.length} file${attachments.length > 1 ? 's' : ''} attached` : ''}`, t);
   place(task, task.prompt, from, t);
   each((f) => f.onStatus?.(ctx, task, ''));
   each((f) => f.onSubmit?.(ctx, task, b));
@@ -727,7 +745,7 @@ async function handleTasks(req: IncomingMessage, res: ServerResponse, p: string,
     return true;
   }
   if (req.method === 'POST' && p === '/api/tasks') {
-    try { send(res, 200, await submitOnce(await json(), t, hostAt.get(addressOf(req)) ?? null)); } catch (e: any) { if (e?.code !== 400) throw e; send(res, 400, { error: e.message }); }
+    try { send(res, 200, await submitOnce(await json(), t, hostAt.get(addressOf(req)) ?? null, noFace(req))); } catch (e: any) { if (e?.code !== 400 && e?.code !== 403) throw e; send(res, e.code, { error: e.message, ...(e.presence ? { presence: e.presence } : {}) }); }
     return true;
   }
   if (m) {
@@ -773,9 +791,11 @@ async function handleTasks(req: IncomingMessage, res: ServerResponse, p: string,
     if (action === 'fork') {
       const b = await json();
       const prompt = String(b.prompt ?? task.prompt).trim().slice(0, 20000) || task.prompt;
+      const picked = task.modeAuto ? await judge.pick(prompt) : null;
+      if (picked && refused(req, res, picked)) return true;
       // A copy of a task still waiting on 'which project' goes with its best guess.
       const copy = tasks.create({ repo: task.repo, repoMode: task.repoMode === 'ask' ? (task.repo ? 'guess' : 'none') : task.repoMode, prompt, taskClass: task.taskClass, vendorPin: task.vendorPin, modelPin: task.modelPin, effort: task.effort,
-        mode: task.mode, tools: task.tools, attachments: copyUploads(task.attachments, t) }, t);
+        mode: picked?.mode ?? task.mode, modeAuto: task.modeAuto, tools: task.tools, attachments: copyUploads(task.attachments, t) }, t);
       tasks.addEvent(copy.id, 'info', `submitted: a new run of #${id}`, t);
       place(copy, prompt, hostAt.get(addressOf(req)) ?? null, t);
       each((f) => f.onSubmit?.(ctx, copy, { fork: id }));
@@ -802,16 +822,22 @@ async function handleTasks(req: IncomingMessage, res: ServerResponse, p: string,
       const attachments = kind === 'side' ? [] : tasks.freeUploads(b.attachments, id);
       const text = String(b.text ?? '').trim() || (attachments.length ? 'See the attached.' : '');
       if (!text) { send(res, 400, { error: 'empty message' }); return true; }
-      const mode = b.mode && MODES.includes(b.mode) ? asMode(b.mode) : null;
       if (kind === 'side') { send(res, 200, { message: tasks.addMessage(id, 'side', text, t), task }); return true; }
-      if (mode && mode !== task.mode) { tasks.update(id, { mode }, t); tasks.addEvent(id, 'info', `mode: ${task.mode} → ${mode}`, t); }
+      // A task whose mode was picked for it goes to bypass when a later message needs that; it doesn't go back by itself.
+      const smart = b.mode === 'smart', mine = b.mode && MODES.includes(b.mode) ? asMode(b.mode) : null;
+      const picked = smart || (!mine && task.modeAuto && task.mode === 'auto') ? await judge.pick(task.prompt, text) : null;
+      if (picked && refused(req, res, picked)) return true;
+      const cur = tasks.get(id) ?? task; // it may have ended while that was looked at
+      const mode = mine ?? (picked && (smart || picked.mode === 'bypass') ? picked.mode : null);
+      if (mine || smart) tasks.update(id, { modeAuto: smart }, t);
+      if (mode && mode !== cur.mode) { tasks.update(id, { mode }, t); tasks.addEvent(id, 'info', `mode: ${cur.mode} → ${mode}${picked?.why ? ` because ${picked.why}` : ''}`, t); }
       place(tasks.get(id)!, text, hostAt.get(addressOf(req)) ?? null, t);
       const message = tasks.addMessage(id, kind, text, t, attachments);
-      if (!ACTIVE.includes(task.status) && task.status !== 'queued') {
-        tasks.requeued(id, task, true);
+      if (!ACTIVE.includes(cur.status) && cur.status !== 'queued') {
+        tasks.requeued(id, cur, true);
         tasks.update(id, { status: 'queued', result: null }, t);
         tasks.addEvent(id, 'status', 'queued', t);
-        each((f) => f.onStatus?.(ctx, tasks.get(id)!, task.status));
+        each((f) => f.onStatus?.(ctx, tasks.get(id)!, cur.status));
       }
       send(res, 200, { message, task: tasks.get(id) });
       return true;
@@ -834,7 +860,7 @@ async function handleTasks(req: IncomingMessage, res: ServerResponse, p: string,
     }
     if (action === 'mode') {
       const mode = asMode((await json()).mode);
-      if (mode !== task.mode) { tasks.update(id, { mode }, t); tasks.addEvent(id, 'info', `mode: ${task.mode} → ${mode}`, t); }
+      if (mode !== task.mode) { tasks.update(id, { mode, modeAuto: false }, t); tasks.addEvent(id, 'info', `mode: ${task.mode} → ${mode}`, t); }
       send(res, 200, tasks.get(id));
       return true;
     }
@@ -1019,6 +1045,8 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     const cfg = loadCfg();
     const left = Math.max(0, (cfg.overflow?.monthly_cap_usd ?? 0) - store.spentThisMonth(now(), undefined, Object.keys(extras(cfg))));
     const text = url.searchParams.get('task') ?? '';
+    // The composer asks apart from the rest, since a model may be asked: what its default mode comes to for this request.
+    if (url.searchParams.get('mode')) return send(res, 200, await judge.pick(text.trim()));
     return send(res, 200, { ...route({ text, cls: url.searchParams.get('class') ?? undefined }, verdicts(cfg), cfg, left), tools: pickTools('auto', text, connectors()) });
   }
   if (req.method === 'GET' && p.startsWith('/api/history/')) {

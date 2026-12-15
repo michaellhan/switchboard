@@ -120,6 +120,7 @@
   .send:not(:disabled):hover { transform: scale(1.06); }
   .send:not(:disabled):active { transform: scale(0.96); }
   #result { margin: 16px 4px 0; }
+  #modenote { margin: 8px 4px 0; }
 
   .card { background: var(--surface); border: 1px solid var(--rule); border-radius: 12px; padding: 14px; }
   .card .label { margin: 0 0 6px; }
@@ -484,7 +485,7 @@
           <pick-list id="cls" aria-label="Kind of task"><option value="">Auto kind</option></pick-list>
           <pick-list id="pin" aria-label="Who runs it"><option value="">Auto by quota</option><option value="claude">Claude</option><option value="codex">Codex</option><option value="agy">Antigravity</option></pick-list>
           <pick-list id="mdl" hidden aria-label="Model"></pick-list>
-          <pick-list id="mode" aria-label="Permission mode" title="How much it may do without asking"><option value="ask">Ask first</option><option value="auto">Auto mode</option><option value="bypass">Bypass permissions</option><option value="plan">Plan only</option></pick-list>
+          <pick-list id="mode" aria-label="Permission mode" title="How much it may do without asking"><option value="smart">Auto mode</option><option value="auto">Auto, always sandboxed</option><option value="ask">Ask first</option><option value="bypass">Bypass permissions</option><option value="plan">Plan only</option></pick-list>
           <pick-list id="tools" hidden aria-label="Connected tools"></pick-list>
           <button type="button" class="toggle" id="unc" aria-pressed="false" hidden title="Run on an uncensored (abliterated) model"><i></i>Uncensored</button>
           <pick-list id="uncm" hidden aria-label="Uncensored model"></pick-list>
@@ -495,6 +496,7 @@
       </form>
       <p id="where" class="where" hidden></p>
       <div id="result"></div>
+      <p class="dim" id="modenote" hidden></p>
     </section>
     <section id="p-task" hidden>
       <header class="thead" id="thead"></header>
@@ -510,7 +512,7 @@
             <button type="button" class="ghost sq" id="clip-say" aria-label="Attach images or files" title="Attach images or files (or paste, or drop them here)"><svg class="ic"><use href="#i-clip"/></svg></button>
             <input type="file" id="file-say" multiple hidden>
             <button type="button" class="ghost sq" id="slash-say" aria-label="Commands and saved prompts" title="Commands and saved prompts (or type /)">/</button>
-            <pick-list id="tmode" aria-label="Permission mode" title="How much it may do without asking"><option value="ask">Ask first</option><option value="auto">Auto mode</option><option value="bypass">Bypass permissions</option><option value="plan">Plan only</option></pick-list>
+            <pick-list id="tmode" aria-label="Permission mode" title="How much it may do without asking"><option value="auto">Auto mode</option><option value="ask">Ask first</option><option value="bypass">Bypass permissions</option><option value="plan">Plan only</option></pick-list>
             <span class="grow"></span>
             <button type="submit" class="send" id="saysend" aria-label="Send message" disabled>
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg><i class="sq"></i>
@@ -699,7 +701,7 @@ function preview() {
   const task = asked(), cls = $('cls').value, [pin, mdl] = chosen();
   $('send').disabled = !$('task').value.trim() || !whereOk() || attBusy('new');
   localStorage.sbDraftNew = $('task').value;
-  $('mode').classList.toggle('hot', $('mode').value === 'bypass');
+  guessMode(task);
   guessWhere();
   const e = ((lastState || {}).extra || {})[pin];
   if (uncAuto() && task && !cls) {
@@ -727,21 +729,47 @@ function preview() {
       autoTools = d.tools || [];
       const uses = toolsChosen();
       $('result').innerHTML = (uses.length
-        ? `<div class="patch">${jack({ vendor: 'claude', model: 'has your connectors' })}</div><p class="dim">Uses ${esc(uses.join(', '))}: runs on Claude. It can read without asking; sending or changing anything asks you first${$('mode').value === 'bypass' ? ' (not in bypass mode)' : ''}.</p>`
-        : `<div class="patch">${patch(d.pick, d.reviewer)}</div><p class="dim">Kind: ${pretty(d.taskClass)}</p>` + d.reasons.map((r) => `<p class="dim">${esc(r)}</p>`).join(''))
-        + (MODE_NOTE[$('mode').value] ? `<p class="dim">${MODE_NOTE[$('mode').value]}</p>` : '');
+        ? `<div class="patch">${jack({ vendor: 'claude', model: 'has your connectors' })}</div><p class="dim">Uses ${esc(uses.join(', '))}: runs on Claude. It can read without asking; sending or changing anything asks you first${modeNow() === 'bypass' ? ' (not in bypass mode)' : ''}.</p>`
+        : `<div class="patch">${patch(d.pick, d.reviewer)}</div><p class="dim">Kind: ${pretty(d.taskClass)}</p>` + d.reasons.map((r) => `<p class="dim">${esc(r)}</p>`).join(''));
     } catch {}
   }, 700);
 }
 $('task').addEventListener('input', preview);
 $('task').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && (e.metaKey || e.ctrlKey || matchMedia('(pointer: fine)').matches)) { e.preventDefault(); if (!$('send').disabled) $('ask').requestSubmit(); } });
 for (const id of ['cls', 'mdl', 'tools']) $(id).addEventListener('change', preview);
-$('mode').value = localStorage.sbMode || 'ask';
-$('mode').addEventListener('change', () => { localStorage.sbMode = $('mode').value; preview(); });
+localStorage.removeItem('sbMode'); // from when asking first was the default
+$('mode').value = localStorage.sbModePick || 'smart';
+$('mode').addEventListener('change', () => { localStorage.sbModePick = $('mode').value; preview(); });
+
+// Auto mode, the default, becomes bypass when the request needs more than a sandbox gives (src/mode.ts): asked of the
+// daemon when typing stops, and shown on the chip and under the box before it runs.
+let smart = { task: '', mode: 'auto', why: null }, smartTimer;
+const modeNow = () => ($('mode').value === 'smart' ? smart.mode : $('mode').value);
+function drawMode() {
+  const bypass = modeNow() === 'bypass', label = bypass ? 'Auto: bypass permissions' : 'Auto mode', first = $('mode').options[0];
+  if (first.text !== label) first.text = label;
+  $('mode').classList.toggle('hot', bypass);
+  const note = $('mode').value !== 'smart' ? MODE_NOTE[$('mode').value] : bypass ? `Bypass permissions, because ${esc(smart.why)}: no sandbox and no questions. Pick “Auto, always sandboxed” to keep the sandbox.` : '';
+  $('modenote').hidden = !note;
+  $('modenote').innerHTML = note || '';
+}
+function guessMode(task) {
+  clearTimeout(smartTimer);
+  if (!task || $('mode').value !== 'smart') smart = { task: '', mode: 'auto', why: null };
+  else if (task !== smart.task) smartTimer = setTimeout(async () => {
+    try {
+      const d = await (await fetch(`/api/route?mode=1&task=${encodeURIComponent(task)}`)).json();
+      if (asked() !== task || $('mode').value !== 'smart' || !d.mode) return;
+      smart = { task, mode: d.mode, why: d.why };
+      drawMode();
+    } catch {}
+  }, 600);
+  drawMode();
+}
 
 // Permission modes, and the connectors (Gmail, Calendar, Drive…) a task may use. Connectors run on Claude.
 const MODE_NOTE = {
-  auto: 'Auto mode: no questions. The agent\'s own reviewer decides what is safe to run.',
+  auto: 'Always sandboxed: the agent\'s own reviewer decides what is safe to run, whatever the request needs.',
   bypass: 'Bypass permissions: no sandbox and no questions. It can change anything on the Mac that runs it.',
   plan: 'Plan only: it reads, changes nothing, and ends with a plan. Say go ahead to run it.',
 };
@@ -1190,7 +1218,7 @@ function usageBits(u) {
 }
 function drawHead(t, messages) {
   const title = titleOf(t), side = messages.filter((m) => m.kind === 'side'), ds = t.diffStat;
-  const bits = [t.effort && `${esc(t.effort)} effort`, t.repoMode === 'ask' ? 'which project? (waiting for you)' : t.repoMode === 'folder' ? `all of ${esc(t.repo)}` : t.repo ? esc(t.repo) : (t.repoMode === 'none' ? 'no repo' : ''), t.host && esc(t.host), t.branch && esc(t.branch), t.mode !== 'ask' && MODE_NAME[t.mode],
+  const bits = [t.effort && `${esc(t.effort)} effort`, t.repoMode === 'ask' ? 'which project? (waiting for you)' : t.repoMode === 'folder' ? `all of ${esc(t.repo)}` : t.repo ? esc(t.repo) : (t.repoMode === 'none' ? 'no repo' : ''), t.host && esc(t.host), t.branch && esc(t.branch), t.mode !== 'auto' && MODE_NAME[t.mode],
     (t.tools || []).length && `uses ${esc(t.tools.map((c) => c.replace(/^Google /, '')).join(', '))}`, ...usageBits(t.usage), `#${t.id}`].filter(Boolean);
   setHTML($('thead'), `<a class="ghost backb" href="#" aria-label="Back to tasks">${ICON('back')}</a><div class="tt"><h1 title="${esc(title)}">${esc(title)}</h1>
     <div class="tsub">${taskLamp(t)}<b>${STATUS[t.status] || esc(t.status)}</b>${t.vendor ? `<span class="sep">·</span><span>${name(t.vendor)} <code>${esc(t.model || '')}</code>${t.account && t.account !== 'main' ? ` as ${esc(t.account)}` : ''}</span>` : ''}${bits.map((b) => `<span class="sep">·</span><span>${b}</span>`).join('')}</div></div>
@@ -1344,9 +1372,9 @@ async function sendNow(id, message) {
   try { await api(`/api/tasks/${id}/hurry`, { method: 'POST', body: JSON.stringify({ message }) }); } catch (e) { oops(e); }
   loadTasks();
 }
-// A plan the user accepts: the same session carries it out, asking first as usual.
+// A plan the user accepts: the same session carries it out, in the default mode.
 async function goAhead(id) {
-  try { await api(`/api/tasks/${id}/message`, { method: 'POST', body: JSON.stringify({ text: 'Go ahead with the plan.', mode: 'ask' }) }); } catch (e) { oops(e); }
+  try { await api(`/api/tasks/${id}/message`, { method: 'POST', body: JSON.stringify({ text: 'Go ahead with the plan.', mode: 'smart' }) }); } catch (e) { oops(e); }
   loadTasks();
 }
 
@@ -1703,7 +1731,7 @@ function editAsNew(t) {
   const want = t.repoMode === 'none' ? 'none' : t.repoMode === 'folder' ? `folder:${t.repo}` : t.repoMode === 'guess' || t.repoMode === 'ask' ? '' : t.repo;
   $('repo').value = [...$('repo').options].some((o) => o.value === want) ? want : '';
   $('newname').hidden = true;
-  $('mode').value = t.mode;
+  $('mode').value = t.modeAuto ? 'smart' : t.mode;
   location.hash = '#new';
   preview();
   $('task').focus();

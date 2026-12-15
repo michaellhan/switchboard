@@ -103,6 +103,6 @@ export function opening(t: { prompt: string; attempts: number; sessionId: string
 export const MODE_RULES: Record<Mode, string> = {
   ask: '',
   auto: '',
-  bypass: 'You are running without a sandbox or approval prompts on the user\'s own ' + MACHINE + '. Stay on this task: touch nothing outside it that you were not asked to.',
+  bypass: 'You are running without a sandbox or approval prompts on the user\'s own ' + MACHINE + '. Stay on this task: touch nothing outside it that you were not asked to. Outside the project, send, post, delete or buy only what the request itself says to; if the task would take more, end your turn and ask.',
   plan: 'Plan mode: change nothing. Read what you need, then end with the full plan as your final message: the steps, the files each touches, and anything you would need decided. The user will read it and tell you to go ahead.',
 };

@@ -35,6 +35,7 @@ export interface Task {
   url: string | null;    // merged commit (old tasks: PR URL)
   heartbeat: number | null;
   mode: Mode;            // permission mode; can change while it runs
+  modeAuto: boolean;     // picked by switchboard (src/mode.ts), not by the user: a later message may take it to bypass
   tools: string[];       // connectors turned on for it (Gmail, Google Calendar, …); these run on Claude
   sideSession: string | null; // the side chat's own session, forked from the task's
   title: string | null;  // the user's own name for it; otherwise clients show the prompt's first line
@@ -93,7 +94,7 @@ const row = (r: any): Task => ({
   taskClass: r.task_class, vendorPin: r.vendor_pin, modelPin: r.model_pin ?? null, effort: r.effort ?? null, status: r.status, host: r.host, hostPin: r.host_pin ?? null, vendor: r.vendor, account: r.account ?? null,
   model: r.model, billing: r.billing, branch: r.branch, sessionId: r.session_id, attempts: r.attempts,
   result: r.result, review: r.review, url: r.url, heartbeat: r.heartbeat,
-  mode: r.mode ?? 'ask', tools: safeList(r.tools), sideSession: r.side_session ?? null,
+  mode: r.mode ?? 'ask', modeAuto: !!r.mode_auto, tools: safeList(r.tools), sideSession: r.side_session ?? null,
   title: r.title ?? null, pinned: !!r.pinned, archived: !!r.archived, attachments: safeAtts(r.attachments),
   usage: r.secs || r.tokens_in || r.tokens_out || r.usd ? { secs: Math.round((r.secs ?? 0) * 10) / 10, tokensIn: r.tokens_in ?? 0, tokensOut: r.tokens_out ?? 0, usd: r.usd ?? 0 } : null,
   diffStat: safeObj(r.diff_stat),
@@ -109,7 +110,7 @@ const msg = (r: any): Message => ({ id: r.id, taskId: r.task_id, at: r.at, kind:
 const COLS: Record<string, string> = {
   status: 'status', host: 'host', hostPin: 'host_pin', vendor: 'vendor', account: 'account', model: 'model', billing: 'billing', branch: 'branch',
   sessionId: 'session_id', attempts: 'attempts', result: 'result', review: 'review', url: 'url',
-  heartbeat: 'heartbeat', taskClass: 'task_class', mode: 'mode', sideSession: 'side_session',
+  heartbeat: 'heartbeat', taskClass: 'task_class', mode: 'mode', modeAuto: 'mode_auto', sideSession: 'side_session',
   title: 'title', pinned: 'pinned', archived: 'archived', vendorPin: 'vendor_pin', modelPin: 'model_pin', effort: 'effort',
   parent: 'parent', group: 'grp', repo: 'repo', repoMode: 'repo_mode',
 };
@@ -151,17 +152,17 @@ export class Tasks {
       CREATE TABLE IF NOT EXISTS prompts (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, text TEXT NOT NULL, at INTEGER NOT NULL);
     `);
     for (const col of ['title TEXT', 'pinned INTEGER NOT NULL DEFAULT 0', 'archived INTEGER NOT NULL DEFAULT 0', "attachments TEXT NOT NULL DEFAULT '[]'",
-      'secs REAL NOT NULL DEFAULT 0', 'tokens_in INTEGER NOT NULL DEFAULT 0', 'tokens_out INTEGER NOT NULL DEFAULT 0', 'usd REAL NOT NULL DEFAULT 0', 'diff_stat TEXT', 'effort TEXT']) {
+      'secs REAL NOT NULL DEFAULT 0', 'tokens_in INTEGER NOT NULL DEFAULT 0', 'tokens_out INTEGER NOT NULL DEFAULT 0', 'usd REAL NOT NULL DEFAULT 0', 'diff_stat TEXT', 'effort TEXT', 'mode_auto INTEGER NOT NULL DEFAULT 0']) {
       try { this.db.exec(`ALTER TABLE tasks ADD COLUMN ${col}`); } catch {} // already there
     }
     try { this.db.exec("ALTER TABLE messages ADD COLUMN attachments TEXT NOT NULL DEFAULT '[]'"); } catch {}
     for (const col of ['parent INTEGER', 'grp TEXT', 'account TEXT', 'host_pin TEXT', 'was TEXT']) { try { this.db.exec(`ALTER TABLE tasks ADD COLUMN ${col}`); } catch {} }
   }
 
-  create(t: { repo: string; repoMode?: RepoMode; prompt: string; taskClass: string; vendorPin?: string | null; modelPin?: string | null; effort?: string | null; mode?: Mode; tools?: string[]; attachments?: Att[]; parent?: number | null }, now: number): Task {
+  create(t: { repo: string; repoMode?: RepoMode; prompt: string; taskClass: string; vendorPin?: string | null; modelPin?: string | null; effort?: string | null; mode?: Mode; modeAuto?: boolean; tools?: string[]; attachments?: Att[]; parent?: number | null }, now: number): Task {
     const r = this.db.prepare(
-      'INSERT INTO tasks (created_at, updated_at, repo, repo_mode, prompt, task_class, vendor_pin, model_pin, effort, status, mode, tools, attachments, parent) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING *',
-    ).get(now, now, t.repo, t.repoMode ?? 'pick', t.prompt, t.taskClass, t.vendorPin ?? null, t.modelPin ?? null, t.effort ?? null, 'queued', t.mode ?? 'ask', JSON.stringify(t.tools ?? []), JSON.stringify(t.attachments ?? []), t.parent ?? null);
+      'INSERT INTO tasks (created_at, updated_at, repo, repo_mode, prompt, task_class, vendor_pin, model_pin, effort, status, mode, mode_auto, tools, attachments, parent) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING *',
+    ).get(now, now, t.repo, t.repoMode ?? 'pick', t.prompt, t.taskClass, t.vendorPin ?? null, t.modelPin ?? null, t.effort ?? null, 'queued', t.mode ?? 'ask', t.modeAuto ? 1 : 0, JSON.stringify(t.tools ?? []), JSON.stringify(t.attachments ?? []), t.parent ?? null);
     const task = row(r);
     this.claimUploads(task.attachments, task.id);
     return task;

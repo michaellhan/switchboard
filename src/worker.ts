@@ -532,15 +532,15 @@ class Run {
     this.ev('approval', 'no answer within 30 minutes: denied');
     return false;
   }
-  /** Open private data on this Mac to the agent: asks the user, except in bypass mode when their own words (named)
-   *  already asked for it. Returns why not, or null once it is open; off: only a switch on this Mac changes that. */
+  /** Open private data on this Mac to the agent: asks the user, except when they picked bypass mode and their own
+   *  words (named) already asked for it. Returns why not, or null once it is open; off: only a switch on this Mac changes that. */
   async openAccess(o: { vendor: string; model: string }, what: string, named: boolean): Promise<{ no: string; off?: boolean } | null> {
     const can = await canAccess();
     if (can !== 'open') {
       this.ev('info', `private data (${what}) is closed on ${HOST}: ${can === 'off' ? 'Full Disk Access is off for Switchboard' : can === 'server' ? 'it is a server, and the data is on your Mac' : 'no Switchboard app there that can open it'}`);
       return { no: howToOpen(HOST, can), off: true };
     }
-    if (!(named && this.mode === 'bypass')) {
+    if (!(named && this.mode === 'bypass' && !this.t.modeAuto)) {
       this.ev('approval', `asking: open private data on ${HOST} (${what})`);
       const ok = await this.approve(o.vendor, `Open private data on ${HOST}: ${what}`.slice(0, 300),
         `This task's agent (${o.vendor}/${o.model}) could then read files macOS keeps private on ${HOST}, such as Messages, Contacts and other apps' data, until the task ends. What it reads goes to that model.`);

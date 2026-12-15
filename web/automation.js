@@ -163,7 +163,7 @@
       <pick-list data-f="class" aria-label="Kind of task">${opt('', 'Auto kind', job.class)}${classes.map((c) => opt(c, c.replace(/_/g, ' '), job.class)).join('')}</pick-list>
       <pick-list data-f="vendor" aria-label="Who runs it">${opt('', 'Auto by quota', job.vendor)}${['claude', 'codex', 'agy'].map((v) => opt(v, NAMES[v], job.vendor)).join('')}${extra.map(([id, e]) => opt(id, e.name, job.vendor)).join('')}</pick-list>
       <pick-list data-f="model" aria-label="Model" data-keep="${esc(job.model || '')}" hidden></pick-list>
-      <pick-list data-f="mode" aria-label="Permission mode" title="How much it may do without asking">${[['ask', 'Ask first'], ['auto', 'Auto mode'], ['bypass', 'Bypass permissions'], ['plan', 'Plan only']].map(([v, l]) => opt(v, l, job.mode || 'ask')).join('')}</pick-list>
+      <pick-list data-f="mode" aria-label="Permission mode" title="How much it may do without asking">${[['smart', 'Auto mode'], ['auto', 'Auto, always sandboxed'], ['ask', 'Ask first'], ['bypass', 'Bypass permissions'], ['plan', 'Plan only']].map(([v, l]) => opt(v, l, job.mode || 'smart')).join('')}</pick-list>
     </div>`;
   }
   // An extra source (OpenRouter, a local model…) needs its model picked too.
@@ -188,7 +188,7 @@
   const DAYS = [[1, 'Mon'], [2, 'Tue'], [3, 'Wed'], [4, 'Thu'], [5, 'Fri'], [6, 'Sat'], [0, 'Sun']];
   function scheduleForm(s) {
     const spec = (s && s.spec) || { type: 'daily', time: '09:00' };
-    const job = (s && s.job) || { prompt: '', repo: '', class: '', vendor: '', model: '', mode: 'ask' };
+    const job = (s && s.job) || { prompt: '', repo: '', class: '', vendor: '', model: '', mode: 'smart' };
     const days = spec.type === 'weekly' ? spec.days : [1, 2, 3, 4, 5];
     // A one-off starts at the next half hour that is at least an hour away, on the daemon's clock.
     const clockAt = (secs) => new Intl.DateTimeFormat('sv-SE', { timeZone: A.tz, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }).format(new Date(secs * 1000)).replace(' ', 'T');
@@ -280,7 +280,7 @@
   }
 
   function watcherForm(w) {
-    const v = w || { kind: 'url', url: '', everyMin: 5, failures: 3, contains: '', failFrom: 500, timeoutSec: 15, cooldownMin: 60, dailyCap: 3, job: { prompt: '', repo: '', mode: 'ask' } };
+    const v = w || { kind: 'url', url: '', everyMin: 5, failures: 3, contains: '', failFrom: 500, timeoutSec: 15, cooldownMin: 60, dailyCap: 3, job: { prompt: '', repo: '', mode: 'smart' } };
     const cmd = w && w.kind === 'command' ? w : { repo: '', command: '', host: '', everyMin: 30, timeoutMin: 10 };
     const url = w && w.kind === 'url' ? w : { url: '', everyMin: 5, failures: 3, contains: '', failFrom: 500, timeoutSec: 15 };
     const repos = [...new Set([...((lastTasks || {}).repos || []), ...(cmd.repo ? [cmd.repo] : [])])];
@@ -326,7 +326,7 @@
     const live = LIVE.includes(t.status);
     const d = sheet(`After #${id}, then…`, `
       <p class="dim">${live ? `Runs when “${esc(first(titleOf(t), 60))}” finishes, with its result. If that task fails or is stopped, this waits for you.` : `“${esc(first(titleOf(t), 60))}” has finished, so this starts now, with its result.`}</p>
-      <textarea data-f="prompt" placeholder="Now write the tests for it…" aria-label="The next request" style="margin-top:10px"></textarea>${jobFields({ repo: 'same', mode: t.mode }, { same: true })}
+      <textarea data-f="prompt" placeholder="Now write the tests for it…" aria-label="The next request" style="margin-top:10px"></textarea>${jobFields({ repo: 'same', mode: t.modeAuto ? 'smart' : t.mode }, { same: true })}
       <p class="dim">The result is put where you write <code>{{previous}}</code>, or added at the end.</p>`, {
       ok: live ? 'Run it after' : 'Run it now',
       onOk: async () => { await post('/api/automations/chains/then', { taskId: id, ...readJob(d) }); toast(live ? `Runs after #${id}` : 'Started'); loadTasks(); },

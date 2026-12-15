@@ -316,6 +316,10 @@
       "ou/glm-5.3-flash-uncensored",
       "local/sb-gemma4:12b"
     ],
+    "mode_judge": {
+      "_doc": "Auto mode becomes bypass permissions when a request looks like it needs more than the sandbox gives (src/mode.ts). The rules there read the plain cases; repo_picker's model is asked about the rest with `about`, what it should know of the user's machines. Remove this block to go by the rules alone. Check a change with bin/mode-eval.ts.",
+      "about": "A Mac mini (\"the mini\") and a rented Linux server run things live, reached by ssh. The Kalshi and Polymarket trading bots, the confessions poster and switchboard itself run on the mini; byegram's server runs on the Linux server. Asking how one of those is doing now, what it earned, or to check, fix or restart the running one means looking there."
+    },
     "repo_picker": {
       "_doc": "Picks the project when a task's repo is left on Auto and the request itself doesn't settle it (a project's name, a link to its page, a folder only it has): this source's chat model reads the request, a card for each repo (what it is, its folders, where it is live, recent commits), the closest past chats and where earlier requests were filed. Someone is watching it answer, so it is a model that replies without thinking first, from OpenRouter's quickest host that keeps no data. fallback: asked in order as well when the one before takes longer than patience_ms, and at once when it can't answer (out of credit, no key, an outage); the first answer wins, and after deadline_ms none is waited for. Spend counts toward the shared monthly cap. With no source answering, a local guess is used and the user is asked. Compare models with bin/guess-eval.ts before changing this: gpt-oss-120b is as quick but files a third of requests wrong without asking (2026-12-15).",
       "source": "openrouter",

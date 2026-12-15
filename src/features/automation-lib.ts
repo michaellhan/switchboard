@@ -1,7 +1,8 @@
 // The parts of Automations that are plain arithmetic: when a schedule runs next, what a schedule reads as in
 // words, filling the blanks in a prompt, and a watcher's trip / quiet / recover rules. No database, no clock of
 // its own: every function is handed the time, so the tests can move it.
-import { MODES, asMode, type Mode } from '../session.ts';
+import { MODES, asMode } from '../session.ts';
+import { modeFor, type AskedMode } from '../mode.ts';
 
 export const bad = (msg: string) => Object.assign(new Error(msg), { code: 400 });
 
@@ -179,7 +180,7 @@ export function whenText(t: number, now: number, tz: string): string {
 // --- the request an automation runs ---------------------------------------------
 
 /** A saved request: the same choices the composer offers. repo '' = Auto, 'none' = no repo; class, vendor '' = Auto. */
-export interface Job { prompt: string; repo: string; class: string; vendor: string; model: string; mode: Mode }
+export interface Job { prompt: string; repo: string; class: string; vendor: string; model: string; mode: AskedMode }
 
 export function cleanJob(raw: any, o: { classes: string[]; denied: (repo: string) => boolean; what?: string }): Job {
   const prompt = String(raw?.prompt ?? '').trim().slice(0, 20000);
@@ -194,12 +195,15 @@ export function cleanJob(raw: any, o: { classes: string[]; denied: (repo: string
   const cls = String(raw?.class ?? '');
   const vendor = /^\w{1,32}$/.test(String(raw?.vendor ?? '')) ? String(raw.vendor) : '';
   const model = vendor && /^[\w.:\/-]{1,80}$/.test(String(raw?.model ?? '')) ? String(raw.model) : '';
-  return { prompt, repo, class: o.classes.includes(cls) ? cls : '', vendor, model, mode: MODES.includes(raw?.mode) ? asMode(raw.mode) : 'ask' };
+  return { prompt, repo, class: o.classes.includes(cls) ? cls : '', vendor, model, mode: raw?.mode === 'smart' ? 'smart' : MODES.includes(raw?.mode) ? asMode(raw.mode) : 'auto' };
 }
 
-/** What POST /api/tasks takes for a job, with its prompt as given. */
-export function taskBody(job: Job, prompt: string): Record<string, unknown> {
-  return { repo: job.repo, prompt, class: job.class || undefined, vendor: job.vendor || undefined, model: job.model || undefined, mode: job.mode, automation: true };
+/** What POST /api/tasks takes for a job, with its prompt as given. The default mode goes by what was saved, never by what
+ *  was put into it since; outside: the prompt carries text the user didn't write (a check's output, an agent's answer),
+ *  so it keeps its sandbox. */
+export function taskBody(job: Job, prompt: string, outside = false): Record<string, unknown> {
+  const mode = job.mode === 'smart' ? (outside ? 'auto' : modeFor(job.prompt).mode) : job.mode;
+  return { repo: job.repo, prompt, class: job.class || undefined, vendor: job.vendor || undefined, model: job.model || undefined, mode, automation: true };
 }
 
 // --- blanks ------------------------------------------------------------------

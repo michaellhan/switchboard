@@ -54,7 +54,7 @@
   const MODE = {
     plan: 'Plan only: it reads, changes nothing and ends with a plan',
     ask: 'Ask first: it checks with you before anything risky',
-    auto: 'Auto mode: no questions, its own reviewer decides',
+    auto: 'Auto mode: its own reviewer decides, and no sandbox when the request needs that',
     bypass: 'Bypass permissions: no sandbox and no questions',
   };
   const modes = (takes, run) => Object.entries(MODE).map(([name, says]) => ({ name, says, takes, run: (rest) => run(name, rest) }));
@@ -65,7 +65,7 @@
     { name: 'now', says: 'Send it now, not after the current step', takes: 'message', must: true, when: () => openLive, run: (text) => say(true, { text }) },
     { name: 'stop', says: 'Stop the task', when: () => openLive, run: () => stopTask() },
     { name: 'changes', also: ['diff'], says: 'Show what it changed', when: () => lastTask && lastTask.diffStat, run: () => toggleDiff(true) },
-    ...modes('message', (mode, text) => { if (text) return say(false, { text, mode }); set('tmode', mode); toast(`${MODE_NAME[mode] || mode} from the next turn`.replace(/^./, (x) => x.toUpperCase())); }),
+    ...modes('message', (mode, text) => { if (text) return say(false, { text, mode: mode === 'auto' ? 'smart' : mode }); set('tmode', mode); toast(`${MODE_NAME[mode] || mode} from the next turn`.replace(/^./, (x) => x.toUpperCase())); }),
     { name: 'model', says: 'The model for the next turn', takes: 'name', must: true, when: () => !$('tmdl').hidden, choices: () => optionsOf('tmdl'), run: (v) => set('tmdl', v) },
     { name: 'effort', says: 'How hard it thinks from the next turn on', takes: 'level', must: true, when: () => !$('teff').hidden, choices: () => optionsOf('teff'), run: (v) => set('teff', v) },
     { name: 'retry', says: 'Run it again from here', when: () => lastTask && ['held', 'failed', 'cancelled', 'no_changes'].includes(lastTask.status), run: () => act(open, 'retry') },
@@ -86,7 +86,7 @@
     ...Object.entries((lastState || {}).extra || {}).flatMap(([id, e]) => e.models.map((m) => ({ value: `${id}/${m}`, label: m, note: e.name })))];
   const new_ = [
     { name: 'btw', also: ['side', 'sidechat'], says: 'A quick question: it answers here and touches no project', takes: 'question', must: true, run: (q) => { set('repo', 'none'); then(q); } },
-    ...modes('request', (mode, text) => { set('mode', mode); then(text); }),
+    ...modes('request', (mode, text) => { set('mode', mode === 'auto' ? 'smart' : mode); then(text); }),
     { name: 'project', also: ['repo'], says: 'Pick the project', takes: 'name', must: true, choices: () => optionsOf('repo'), run: (v) => set('repo', v) },
     { name: 'model', says: 'Pick who runs it and on which model', takes: 'name', must: true, choices: vendorModels, run: (v) => {
       const [vendor, ...model] = v.split('/');
