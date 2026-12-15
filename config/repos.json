@@ -32,6 +32,8 @@
   ],
   "home_mac": "macbook",
   "_home_mac_doc": "the Mac you use: where a request from the phone that says \"this Mac\", or names your own data (Messages, Downloads), runs",
+  "server_mac": "mini",
+  "_server_mac_doc": "the Mac that is always on: a request without a project runs there, at once, however busy it is",
   "limits": {
     "macbook": {
       "max_running": 2,

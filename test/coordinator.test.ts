@@ -125,6 +125,37 @@ test('a task only busy Macs can take says which Mac it waits for and why, and st
   await call('POST', `/api/tasks/${t.id}/cancel`);
 });
 
+test('a chat with no project starts on the server at once, however busy the Macs are', async () => {
+  for (const x of (await call('GET', '/api/tasks')).body.tasks) if (x.status === 'queued') await call('POST', `/api/tasks/${x.id}/cancel`);
+  const beat = async (over: any) => (await call('POST', '/api/worker/heartbeat', worker({ room: false, busy: 'cpu', ...over }))).body.task?.id;
+  const ask = async (prompt: string) => (await call('POST', '/api/tasks', { repo: 'none', prompt, vendor: 'codex' })).body;
+  const result = async (id: number) => (await call('GET', `/api/tasks/${id}`)).body.task.result;
+  const mini = { host: 'mini', maxRunning: 3 };
+  await beat(mini);
+
+  // Both Macs are over their CPU limit: the MacBook leaves it to the mini (config/repos.json server_mac), which takes it.
+  const a = await ask('explain the riemann hypothesis');
+  assert.equal(await beat({}), undefined);
+  assert.equal(await result(a.id), null); // it isn't waiting for anything
+  assert.equal(await beat(mini), a.id);
+  // Full task slots don't hold one either, up to four over them.
+  const b = await ask('what is a monad');
+  assert.equal(await beat({ ...mini, busy: 'slots', running: [a.id, 901, 902, 903, 904, 905, 906] }), undefined);
+  assert.equal(await beat({ ...mini, busy: 'slots', running: [a.id, 901, 902] }), b.id);
+  // The mini has no memory left: the MacBook takes it, and with neither able it says why it waits.
+  const c = await ask('why is the sky blue');
+  assert.equal(await beat({ ...mini, busy: 'memory', freeMemPct: 5 }), undefined);
+  assert.equal(await beat({ busy: 'memory', freeMemPct: 5 }), undefined);
+  assert.match(await result(c.id), /^waiting: (?:\w+ is busy \(it is low on free memory\)(?:; )?){2}: it starts when one has room$/);
+  assert.equal(await beat({}), c.id);
+  // A task with a project still waits for a Mac with room.
+  const { body: d } = await call('POST', '/api/tasks', { repo: 'sites/website', prompt: 'tighten the header spacing', vendor: 'codex' });
+  assert.equal(await beat(mini), undefined);
+  assert.equal(await beat({}), undefined);
+  assert.match(await result(d.id), /^waiting: .*macbook is busy/);
+  for (const x of [a, b, c, d]) await call('POST', `/api/tasks/${x.id}/cancel`);
+});
+
 test('costs: learned from readings around solo tasks; router skips a vendor the task would run out', async () => {
   const { DatabaseSync } = await import('node:sqlite');
   const { Costs } = await import('../src/costs.ts');
@@ -167,8 +198,8 @@ test('a task runs on the Mac its words ask for, and a follow-up can move it ther
   const { body: t } = await call('POST', '/api/tasks', { repo: 'none', prompt: 'count my iMessages from last year', vendor: 'codex' });
   assert.equal(t.hostPin, 'macbook');
   assert.equal((await call('POST', '/api/worker/heartbeat', mini())).body.task, undefined);
-  // Low memory or no free slot holds it there; a busy CPU doesn't, since it has no project to build.
-  assert.equal((await call('POST', '/api/worker/heartbeat', worker({ room: false, busy: 'memory' }))).body.task, undefined);
+  // Memory nearly gone holds it there; a busy CPU doesn't, since it has no project to build.
+  assert.equal((await call('POST', '/api/worker/heartbeat', worker({ room: false, busy: 'memory', freeMemPct: 6 }))).body.task, undefined);
   assert.match((await call('GET', `/api/tasks/${t.id}`)).body.task.result, /^waiting: macbook is busy/);
   assert.equal((await call('POST', '/api/worker/heartbeat', worker({ room: false, busy: 'cpu' }))).body.task.id, t.id);
   await call('POST', `/api/tasks/${t.id}/update`, { status: 'answered', result: 'ok', sessionId: 's1' });

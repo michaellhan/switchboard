@@ -1081,7 +1081,11 @@ function waitingBubble(t, m) {
   return b;
 }
 // What a live task is doing: a word for it, or what it waits for from you. Other scripts add to it (control.js, follow.js).
-function nowDoing(t, approvals) { return approvals.length ? { wait: 'Waiting for your OK' } : { word: NOW_DOING[t.status] || 'Working' }; }
+// A queued task only waits for a Mac when the daemon says so; otherwise one picks it up within seconds.
+function nowDoing(t, approvals) {
+  if (approvals.length) return { wait: 'Waiting for your OK' };
+  return { word: t.status === 'queued' && !(t.result || '').startsWith('waiting: ') ? 'Starting' : NOW_DOING[t.status] || 'Working' };
+}
 function doingHTML(t, approvals) {
   const d = nowDoing(t, approvals);
   if (d.wait) return `${lamp('var(--warn)', true)}<span class="state">${d.wait}</span>`;

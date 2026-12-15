@@ -154,8 +154,10 @@ The dashboard and the apps share one set of features:
 - **Which Mac**: say it and the task runs there: "on this Mac" is the Mac you send it from (from the phone, `home_mac`
   in `config/repos.json`), "on the mini" or "on my MacBook" is that one. Said in a follow-up, it moves the task: the
   agent there gets a recap. A request about your own data (Messages, Downloads...) goes to `home_mac`. If that Mac is
-  asleep the task waits and says so. A request without a project starts on the Mac you named even when its CPU is busy
-  (not when memory or task slots are short). Nothing said: any Mac with room.
+  asleep the task waits and says so. Nothing said: any Mac with room.
+- **Chats** (requests without a project) don't wait for a free Mac: they start within seconds on `server_mac` in
+  `config/repos.json`, the Mac that is always on, however busy its CPU or task slots are. They are held only when it has
+  under 10% of its memory free or runs 4 tasks over its slots; with the server away another Mac takes them.
 - **Private data** (Messages, WhatsApp, Contacts, Mail, Safari, other apps' files): agents can't read it by default. A
   task that names it, or an agent that runs into it, puts up an Allow card; allow it and only that task's agent can,
   until the task ends. In bypass mode there is no card when you typed the request and it names the data;

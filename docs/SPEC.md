@@ -253,7 +253,7 @@ one instead of being added.
 
 A worker (`src/worker.ts`, launchd `local.switchboard-worker`) runs on each Mac. Every 10 s it reports which
 vendors are signed in, its repos, load and free memory; the daemon hands it the oldest queued task it can run,
-routed with the vendors it lacks masked out. Limits per host are in `config/repos.json`. A Mac over its limits says which one (CPU load, free memory, task slots), and a queued task that only busy Macs could run shows it (`waiting: macbook is busy (…)`).
+routed with the vendors it lacks masked out. Limits per host are in `config/repos.json`. A Mac over its limits says which one (CPU load, free memory, task slots), and a queued task that only busy Macs could run shows it (`waiting: macbook is busy (…)`). A task with no project is light, so it skips those limits and goes to `server_mac` (`roomFor`, `serverTakes` in `src/server.ts`).
 
 1. Worktree `~/.switchboard/wt/<id>` on branch `sb/task-<id>` from `origin/<base>`; dependency folders are
    symlinked from the main checkout.

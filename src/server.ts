@@ -265,14 +265,28 @@ function canTake(q: Task, w: any): boolean {
 
 const BUSY: Record<string, string> = { cpu: 'its CPU load is over its limit', memory: 'it is low on free memory', slots: 'it is running as many tasks as it takes' };
 
-/** A question or errand with no project, on the Mac the user named, starts there although its CPU is busy: the agent
- *  itself is light, and nothing is built or tested. Free memory and task slots still count. */
-const despiteCpu = (q: Task, w: any) => q.repoMode === 'none' && q.hostPin === w.host && !w.room && w.busy === 'cpu';
+// A chat is a question or errand with no project: the agent itself is light and nothing is built or tested, so it
+// doesn't wait for a Mac to be free. It starts next to long CPU jobs and full task slots, and is only held when a Mac
+// has almost no memory left or already runs this many tasks over its slots.
+const CHAT_MIN_FREE_MEM = 10, CHAT_OVER_SLOTS = 4;
+
+/** Whether this Mac can start the task now. */
+export const roomFor = (q: Task, w: any): boolean => !!w.room || (q.repoMode === 'none' && !!BUSY[w.busy]
+  && (w.freeMemPct ?? 0) >= CHAT_MIN_FREE_MEM && (w.running ?? []).length < (w.maxRunning ?? 2) + CHAT_OVER_SLOTS);
+
+/** A new chat runs on the server (config/repos.json server_mac), the Mac that is always on. Another Mac leaves it
+ *  there unless the server is away, can't take it, or has no agent with quota for it. */
+function serverTakes(q: Task, host: string): boolean {
+  const server = loadRepos().server_mac;
+  if (q.repoMode !== 'none' || q.host || !server || host === server) return false;
+  const w = tasks.workers().find((x) => x.host === server);
+  return !!w && now() - w.seenAt < 45 && canTake(q, w) && roomFor(q, w) && !!planFor(q, w).pick;
+}
 
 /** Why a queued task waits when every Mac that could run it has no room; null when one has room or none can. */
 export function busyReason(q: Task, live: any[]): string | null {
   const able = live.filter((w) => canTake(q, w));
-  if (!able.length || able.some((w) => w.room || despiteCpu(q, w))) return null;
+  if (!able.length || able.some((w) => roomFor(q, w))) return null;
   return `${able.map((w) => `${w.host} is busy${BUSY[w.busy] ? ` (${BUSY[w.busy]})` : ''}`).join('; ')}: it starts when ${able.length > 1 ? 'one has' : 'it has'} room`;
 }
 
@@ -386,13 +400,14 @@ function heartbeat(b: any) {
   }
   const repos = new Set<string>(b.repos ?? []);
   for (const q of tasks.queued()) {
-    if (!b.room && !despiteCpu(q, { ...b, host })) continue;
+    if (!roomFor(q, b)) continue;
     if (q.repoMode === 'ask') continue; // waiting for the user to say which project
     if (q.repoMode === 'folder' ? ![...repos].some((r) => r.startsWith(q.repo + '/')) : q.repoMode !== 'none' && q.repoMode !== 'new' && !repos.has(q.repo)) continue;
     if (q.tools.length && !q.tools.every((c) => (b.connectors ?? []).includes(c))) continue;
     if (q.taskClass === 'ios' && !b.xcode) continue;
     const pin = pinnedTo(q);
     if (pin ? pin !== host : q.host && q.host !== host && workerFresh(q.host)) continue; // the Mac the user said; else a retry prefers the one with its worktree
+    if (!pin && serverTakes(q, host)) continue;
     // A session stays with the vendor that holds it when that vendor can run at all.
     let d = q.sessionId && q.vendor && !q.vendorPin && !q.tools.length ? planFor({ ...q, vendorPin: q.vendor }, b) : planFor(q, b);
     if (!d.pick && q.sessionId && !q.vendorPin) d = planFor(q, b);

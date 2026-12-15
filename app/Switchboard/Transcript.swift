@@ -303,10 +303,12 @@ enum Transcript {
             let last = i == turns.count - 1
             var now: Doing?
             if last, t.isLive {
+                // A queued task only waits for a Mac when the daemon says so; otherwise one picks it up within seconds.
+                let soon = t.status == "queued" && !(t.result ?? "").hasPrefix("waiting: ")
                 let since = events.last { $0.kind == "status" || $0.kind == "user" }?.at ?? t.createdAt
                 now = !approvals.isEmpty ? Doing(word: "Waiting for your OK", waits: true, since: since)
                     : asking ? Doing(word: "Waiting for your answer", waits: true, since: since)
-                    : Doing(word: thinking && t.status == "running" ? "Thinking" : doing[t.status] ?? "Working", since: since)
+                    : Doing(word: soon ? "Starting" : thinking && t.status == "running" ? "Thinking" : doing[t.status] ?? "Working", since: since)
             }
             // Once the answer is in, what is left (tests, the merge, the deploy) goes on at the foot of its card.
             if !u.parts.isEmpty || (now != nil && !u.ended) {
