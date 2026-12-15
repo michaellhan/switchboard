@@ -236,8 +236,11 @@ enum Transcript {
         return out
     }
 
+    /// A message long enough to be cut short until it's opened.
+    static func isLong(_ text: String) -> Bool { text.count > 900 || text.split(omittingEmptySubsequences: false) { $0.isNewline }.count > 9 }
+
     private static func bubble(_ id: String, _ text: String, _ files: [Attachment]) -> Block {
-        Block(id: id, kind: .you(text, long: text.count > 900 || text.split(omittingEmptySubsequences: false) { $0.isNewline }.count > 9, files: files))
+        Block(id: id, kind: .you(text, long: isLong(text), files: files))
     }
 }
 

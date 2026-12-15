@@ -162,6 +162,19 @@ final class Uploads: ObservableObject {
         add(data: data, name: (stem.isEmpty ? "Image" : stem) + "." + kind.ext, mime: kind.mime, store: store)
     }
 
+    /// Files that are already up, from a message taken back to edit.
+    func add(again files: [Attachment], store: Store) {
+        note = nil
+        items.insert(contentsOf: files.map { Item(name: $0.name, mime: $0.mime, phase: .done($0)) }, at: 0)
+        for f in files where f.isImage {
+            Task { [weak self] in
+                guard let thumb = try? await Uploaded.shared.thumb(f.id, store: store), let self,
+                      let i = self.items.firstIndex(where: { $0.file?.id == f.id }) else { return }
+                self.items[i].thumb = thumb
+            }
+        }
+    }
+
     func retry(_ id: UUID, store: Store) {
         guard let i = index(id), items[i].failure != nil, items[i].data != nil else { return }
         jobs[id] = Task { [weak self] in await self?.send(id, store: store) }

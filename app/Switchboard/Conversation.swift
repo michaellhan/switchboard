@@ -275,14 +275,69 @@ struct Elapsed: View {
     }
 }
 
-/// The box under a task: message its session. While it works a message waits for the end of its turn, or goes
-/// straight in with ⌘Return; once it has finished, a message picks the session back up.
+/// A message the agent hasn't taken yet: a bubble at the foot of the conversation, with what can still be done about
+/// it. It goes in after the agent's current step; until then it can be copied, taken back to edit, or sent at once.
+struct WaitingBubble<Content: View>: View {
+    let message: SessionMessage
+    /// The agent is at work, so sending it now would cut that off.
+    let working: Bool
+    let copy: () -> Void
+    let takeBack: () async -> Void
+    let sendNow: () async -> Void
+    @ViewBuilder let bubble: () -> Content
+    @State private var busy = false
+
+    #if os(iOS)
+    private let height: CGFloat = 36
+    #else
+    private let height: CGFloat = 28
+    #endif
+
+    var body: some View {
+        VStack(alignment: .trailing, spacing: 4) {
+            bubble()
+            HStack(spacing: 2) {
+                if message.kind == "now" {
+                    Text("Sending…").font(.system(size: 13)).foregroundStyle(Theme.muted).padding(.horizontal, 8)
+                }
+                icon("doc.on.doc", "Copy", action: copy)
+                icon("xmark", "Take it back to edit") { act(takeBack) }
+                if working, message.kind != "now" {
+                    Button("Send now") { act(sendNow) }
+                        .buttonStyle(GhostButton(height: height))
+                        .help("Cut off what it's doing and send this now. Otherwise it goes in after the current step.")
+                }
+            }
+            .disabled(busy)
+        }
+        .frame(maxWidth: .infinity, alignment: .trailing)
+    }
+
+    private func icon(_ name: String, _ label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) { Image(systemName: name).font(.system(size: 12, weight: .medium)).frame(width: 14) }
+            .buttonStyle(GhostButton(height: height))
+            .help(label)
+            .accessibilityLabel(label)
+    }
+
+    private func act(_ job: @escaping () async -> Void) {
+        guard !busy else { return }
+        busy = true
+        Task {
+            await job()
+            busy = false
+        }
+    }
+}
+
+/// The box under a task: message its session. While it works a message goes in after its current step, or at once
+/// with ⌘Return; once it has finished, a message picks the session back up.
 struct ReplyBox: View {
     @EnvironmentObject var store: Store
     @Environment(\.horizontalSizeClass) private var sizeClass
     let task: TaskItem
-    /// Messages that haven't reached the agent yet.
-    let waiting: [SessionMessage]
+    /// A message just taken back, to edit: it goes into the box, which then clears this.
+    @Binding var returned: SessionMessage?
     /// The agent's checklist, shown above the box while it works.
     var todos: [Todo] = []
     let problem: String?
@@ -318,7 +373,6 @@ struct ReplyBox: View {
             if live, !todos.isEmpty {
                 TodoCard(todos: todos, tint: task.vendor.map(Tint.vendor) ?? Theme.warn).padding(.bottom, 8)
             }
-            if !waiting.isEmpty { queue }
             VStack(alignment: .leading, spacing: 8) {
                 AttachmentTray(uploads: uploads)
                 SuggestionList(suggest: suggest) { suggest.take($0, into: &draft) }
@@ -377,6 +431,11 @@ struct ReplyBox: View {
         .padding(.bottom, 12)
         .frame(maxWidth: .infinity)
         .draft($draft, key: Drafts.task(task.id))
+        .onChange(of: returned) {
+            guard let m = returned else { return }
+            returned = nil
+            putBack(m)
+        }
         .task(id: task.id) { await Catalog.shared.load(store) }
         .onChange(of: draft) { suggest.update(draft, repo: task.repo.isEmpty || ["folder", "ask", "none"].contains(task.repoMode ?? "") ? nil : task.repo, store: store) }
         // The transcript fades out behind the top of the box instead of ending at a hard edge.
@@ -403,7 +462,7 @@ struct ReplyBox: View {
         if uploads.failed { return (Uploads.failedNote, Theme.bad) }
         if uploads.busy { return ("Uploading… it can be sent once the files are up.", Theme.muted) }
         #if os(macOS)
-        return (live ? "↩ queues it for the next turn · ⌘↩ sends it now" : " ", Theme.muted)
+        return (live ? "↩ sends it after the current step · ⌘↩ sends it now" : " ", Theme.muted)
         #else
         return nil
         #endif
@@ -419,47 +478,22 @@ struct ReplyBox: View {
         .accessibilityLabel("Permission mode")
     }
 
-    /// Waiting messages, tucked in above the box, each with a way to take it back.
-    private var queue: some View {
-        let shape = UnevenRoundedRectangle(topLeadingRadius: 12, topTrailingRadius: 12, style: .continuous)
-        return VStack(spacing: 0) {
-            ForEach(waiting) { m in
-                HStack(spacing: 8) {
-                    Text(m.kind == "now" ? "Next" : "Queued")
-                        .font(.system(size: 12))
-                        .foregroundStyle(Theme.muted)
-                        .frame(width: 46, alignment: .leading)
-                    Text(m.text).lineLimit(1).truncationMode(.tail).frame(maxWidth: .infinity, alignment: .leading).help(m.text)
-                    if !m.attachments.isEmpty {
-                        HStack(spacing: 3) {
-                            Image(systemName: "paperclip").font(.system(size: 10, weight: .medium))
-                            Text("\(m.attachments.count)").monospacedDigit()
-                        }
-                        .font(.system(size: 12))
-                        .foregroundStyle(Theme.muted)
-                        .accessibilityLabel("\(m.attachments.count) file\(m.attachments.count == 1 ? "" : "s") attached")
-                    }
-                    if live, m.kind != "now" {
-                        Button("Send now") { Task { await sendNow(m) } }.buttonStyle(GhostButton(height: 26))
-                    }
-                    Button { Task { _ = await run { try await store.unqueue(task: task.id, message: m.id) } } } label: {
-                        Image(systemName: "xmark").font(.system(size: 10, weight: .semibold))
-                    }
-                    .buttonStyle(GhostButton(height: 26))
-                    .accessibilityLabel("Remove this message")
-                }
-                .font(.system(size: 13))
-                .frame(minHeight: 30)
-            }
+    /// A message taken back before the agent had it: its words and files go ahead of anything typed since.
+    private func putBack(_ m: SessionMessage) {
+        let typed = trimmed.isEmpty ? "" : draft
+        draft = [m.written, typed].filter { !$0.isEmpty }.joined(separator: "\n\n")
+        uploads.add(again: m.attachments, store: store)
+        typing = true
+        #if os(macOS)
+        // A field that takes the keyboard selects everything, and the next key would wipe it: the cursor goes after
+        // the returned words instead.
+        let end = (m.written as NSString).length
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(80))
+            guard let field = NSApp.keyWindow?.firstResponder as? NSTextView else { return }
+            field.setSelectedRange(NSRange(location: min(end, (field.string as NSString).length), length: 0))
         }
-        .padding(.leading, 12)
-        .padding(.trailing, 4)
-        .padding(.vertical, 3)
-        .background(Theme.inset, in: shape)
-        .overlay(shape.strokeBorder(Theme.rule, lineWidth: 1))
-        .padding(.horizontal, 12)
-        // Its bottom edge is the box's top hairline.
-        .padding(.bottom, -1)
+        #endif
     }
 
     private func send(now: Bool) async {
@@ -478,14 +512,6 @@ struct ReplyBox: View {
         sending = true
         defer { sending = false }
         _ = await run { await store.act(task.id, "cancel") }
-    }
-
-    /// A queued message, sent straight in instead: it steers the agent as it works.
-    private func sendNow(_ m: SessionMessage) async {
-        _ = await run {
-            try await store.unqueue(task: task.id, message: m.id)
-            try await store.message(task: task.id, text: m.text, how: "now", attachments: m.attachments.map(\.id))
-        }
     }
 
     private func setMode(_ mode: String, from old: String) {

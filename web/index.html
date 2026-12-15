@@ -212,19 +212,20 @@
   .next span { flex: 1; }
   @media (prefers-reduced-motion: reduce) { .shim { animation: none; -webkit-text-fill-color: currentColor; background: none; } .log > .in, .aside { animation: none !important; } }
 
-  /* The reply box floats over the foot of the conversation; waiting messages tuck in above it. */
+  /* A message the agent hasn't taken yet: a bubble at the foot of the conversation, with what can still be done about it. */
+  .wacts { display: flex; align-items: center; justify-content: flex-end; gap: 2px; margin: 4px 0 0; font-size: 13px; color: var(--muted); }
+  .wacts .ghost { height: 28px; }
+  .wacts .sq { width: 28px; padding: 0; justify-content: center; }
+  .wacts > span { padding: 0 8px; }
+  @media (hover: none) { .wacts { gap: 4px; } .wacts .ghost { height: 36px; } .wacts .sq { width: 36px; } }
+
+  /* The reply box floats over the foot of the conversation. */
   .reply { position: sticky; bottom: 0; z-index: 2; padding: 22px 0 calc(12px + env(safe-area-inset-bottom)); background: linear-gradient(transparent, var(--bg) 22px); }
   .reply textarea, .aside textarea { min-height: 24px; max-height: 220px; }
   .reply .grow { flex: 1; }
   .hint { margin: 8px 4px 0; font-size: 12px; color: var(--muted); min-height: 18px; }
   kbd { font: 11px var(--mono); padding: 1px 5px; border-radius: 5px; border: 1px solid var(--rule); background: var(--surface); }
   @media (hover: none) { .hint { display: none; } }
-  .pend { margin: 0 12px; border: 1px solid var(--rule); border-bottom: 0; border-radius: 12px 12px 0 0; background: var(--inset); padding: 3px 4px 3px 12px; }
-  .pend:empty { display: none; }
-  .qrow { display: flex; align-items: center; gap: 8px; min-height: 30px; font-size: 13px; }
-  .qrow small { color: var(--muted); font-size: 12px; flex: none; width: 46px; }
-  .qrow span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .qrow .ghost { height: 26px; }
   .jump { position: absolute; left: 50%; top: -16px; translate: -50% 0; width: 32px; height: 28px; padding: 0; display: grid; place-items: center; border: 0; border-radius: 8px; background: var(--surface); color: var(--muted); box-shadow: 0 0 0 1px var(--rule), 0 2px 8px rgb(0 0 0 / 0.1); opacity: 0; pointer-events: none; transition: opacity 0.15s, translate 0.15s; }
   .jump.show { opacity: 1; pointer-events: auto; top: -20px; }
   .send.stop { background: var(--text); }
@@ -319,7 +320,6 @@
 
   /* The agent's own checklist, above the reply box. */
   .todo { margin: 0 12px; border: 1px solid var(--rule); border-bottom: 0; border-radius: 12px 12px 0 0; background: var(--surface); font-size: 13px; }
-  .todo + .pend:not(:empty) { border-radius: 0; }
   .todo summary { list-style: none; display: flex; align-items: center; gap: 8px; padding: 7px 12px; cursor: pointer; color: var(--muted); }
   .todo summary::-webkit-details-marker { display: none; }
   .todo summary b { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; flex: none; }
@@ -486,7 +486,6 @@
       <div class="reply" id="reply" hidden>
         <button type="button" class="jump" id="jump" aria-label="Jump to the latest" onclick="toEnd(true)"><svg class="ic"><use href="#i-down"/></svg></button>
         <div id="todos"></div>
-        <div class="pend" id="pend"></div>
         <form class="composer" id="say">
           <div class="pop" id="pop-say" hidden></div>
           <div class="atts" id="atts-say"></div>
@@ -1025,6 +1024,15 @@ function bubble(k, text, atts) {
   raw.set(k, text);
   return { k, cls: 'turn', html: `${sentFiles(atts)}<div class="you${shut ? ' clip' : ''}">${esc(text)}</div>${long ? `<button type="button" class="more" onclick="unclip('${k}')">${shut ? 'Show more' : 'Show less'}</button>` : ''}` };
 }
+// Sent, but the agent hasn't taken it yet: it can be copied, taken back into the box to edit, or sent at once.
+function waitingBubble(t, m) {
+  const b = bubble('q' + m.id, m.text, m.attachments), now = m.kind === 'now';
+  b.html += `<div class="wacts">${now ? '<span>Sending…</span>' : ''}
+    <button type="button" class="ghost sq" aria-label="Copy this message" title="Copy" onclick="copySay(raw.get('q${m.id}'))">${ICON('copy')}</button>
+    <button type="button" class="ghost sq" aria-label="Take it back to edit" title="Take it back to edit" onclick="takeBack(${t.id},${m.id})">${ICON('x')}</button>
+    ${t.status === 'running' && !now ? `<button type="button" class="ghost" title="Cut off what it's doing and send this now. Otherwise it goes in after the current step." onclick="sendNow(${t.id},${m.id})">Send now</button>` : ''}</div>`;
+  return b;
+}
 function blocks(t, live, approvals) {
   const out = [bubble('p', t.prompt, t.attachments)];
   let grp = null, last = 'you', said = '';
@@ -1056,6 +1064,7 @@ function blocks(t, live, approvals) {
     out.push({ k: 'live', cls: 'working', html: approvals.length ? `${lamp('var(--warn)', true)}<span>Waiting for your OK</span>`
       : `<span class="shim">${NOW_DOING[t.status] || 'Working'}</span><span class="wt" data-since="${since}"></span>` });
   }
+  for (const m of lastMessages) if (m.kind !== 'side' && m.state === 'pending') out.push(waitingBubble(t, m));
   return out;
 }
 // Keyed redraw: only blocks that changed are touched, so selections, open steps and scroll survive the polling.
@@ -1146,12 +1155,8 @@ function drawReply(t, messages, live) {
   if (replyFor !== t.id) { replyFor = t.id; $('msg').value = localStorage['sbDraft' + t.id] || ''; clearAtts('say'); grow($('msg')); }
   if (document.activeElement !== $('tmode')) $('tmode').value = t.mode;
   $('tmode').classList.toggle('hot', $('tmode').value === 'bypass');
-  const waiting = messages.filter((m) => m.kind !== 'side' && m.state === 'pending');
-  setHTML($('pend'), waiting.map((m) => `<div class="qrow"><small>${m.kind === 'now' ? 'Next' : 'Queued'}</small><span title="${esc(m.text)}">${(m.attachments || []).length ? `${plural(m.attachments.length, 'file')} · ` : ''}${esc(m.text)}</span>
-    ${live && m.kind !== 'now' ? `<button type="button" class="ghost" onclick="sendNow(${t.id},${m.id})">Send now</button>` : ''}
-    <button type="button" class="ghost" aria-label="Remove this message" onclick="unqueue(${t.id},${m.id})">${ICON('x')}</button></div>`).join(''));
   $('msg').placeholder = live ? 'Message it while it works…' : t.mode === 'plan' && t.status === 'answered' ? 'Ask for changes to the plan…' : 'Follow up…';
-  setHTML($('sayhint'), live ? '<kbd>↩</kbd> queues it for the next turn · <kbd>⌘↩</kbd> sends it now' : '');
+  setHTML($('sayhint'), live ? '<kbd>↩</kbd> sends it after the current step · <kbd>⌘↩</kbd> sends it now' : '');
   sayReady();
 }
 // While it works and the box is empty, the button stops the task; a message later picks the session back up.
@@ -1186,18 +1191,31 @@ $('tmode').addEventListener('change', async () => {
   $('tmode').blur();
   loadTasks();
 });
-async function unqueue(id, message) {
-  try { await api(`/api/tasks/${id}/unqueue`, { method: 'POST', body: JSON.stringify({ message }) }); } catch (e) { oops(e); }
-  loadTasks();
-}
-// A queued message, sent straight in instead: it steers the agent as it works.
-async function sendNow(id, message) {
+// Take a message back before the agent has it: its words and files return to the box, ahead of anything typed since.
+async function takeBack(id, message) {
   const m = lastMessages.find((x) => x.id === message);
   if (!m) return;
   try {
-    await api(`/api/tasks/${id}/unqueue`, { method: 'POST', body: JSON.stringify({ message }) });
-    await api(`/api/tasks/${id}/message`, { method: 'POST', body: JSON.stringify({ text: m.text, how: 'now', attachments: (m.attachments || []).map((a) => a.id) }) });
+    const { ok } = await api(`/api/tasks/${id}/unqueue`, { method: 'POST', body: JSON.stringify({ message }) });
+    if (!ok) toast('Too late to take back: the agent already has it');
+    else {
+      const files = m.attachments || [], text = files.length && m.text === 'See the attached.' ? '' : m.text;
+      const join = (typed) => [text, typed.trim() ? typed : ''].filter(Boolean).join('\n\n');
+      if (open !== id) { const left = join(localStorage['sbDraft' + id] || ''); if (left) localStorage['sbDraft' + id] = left; }
+      else {
+        const box = $('msg');
+        box.value = join(box.value);
+        attachAgain('say', files);
+        box.focus();
+        box.setSelectionRange(text.length, text.length);
+      }
+    }
   } catch (e) { oops(e); }
+  loadTasks();
+}
+// Sent straight in instead: it cuts off what the agent is doing.
+async function sendNow(id, message) {
+  try { await api(`/api/tasks/${id}/hurry`, { method: 'POST', body: JSON.stringify({ message }) }); } catch (e) { oops(e); }
   loadTasks();
 }
 // A plan the user accepts: the same session carries it out, asking first as usual.
@@ -1373,6 +1391,16 @@ async function addFiles(w, files) {
       if (picked[w].includes(a)) attChanged(w);
     })();
   }
+}
+// Files that are already up, back in the box.
+function attachAgain(w, files) {
+  const back = files.map((f) => ({ key: ++attKey, name: f.name || 'file', state: 'ok', id: f.id, url: '' }));
+  picked[w].unshift(...back);
+  attChanged(w);
+  back.forEach((a, i) => {
+    if (!/^image\//.test(files[i].mime)) return;
+    tokenFetch(`/api/uploads/${a.id}`).then((r) => r.blob()).then((b) => { if (picked[w].includes(a)) { a.url = URL.createObjectURL(b); drawAtts(w); } }).catch(() => {});
+  });
 }
 function wireAttach(w, form, ta) {
   $('clip-' + w).onclick = () => $('file-' + w).click();

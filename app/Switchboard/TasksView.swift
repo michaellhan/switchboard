@@ -390,6 +390,8 @@ struct TaskDetailView: View {
     @State private var away = 0
     /// Counts up each time the transcript should go to its end.
     @State private var chase = 0
+    /// A message taken back before the agent had it, on its way into the reply box.
+    @State private var returned: SessionMessage?
     /// Where the reply box starts on screen.
     @State private var replyTop: CGFloat = .greatestFiniteMagnitude
     @State private var column: CGFloat = 744
@@ -567,6 +569,7 @@ struct TaskDetailView: View {
                             view(b, t).transition(.asymmetric(insertion: .opacity.combined(with: .offset(y: 5)), removal: .identity))
                         }
                         MultiCard(task: t, go: go)
+                        ForEach(waiting) { waitingView($0, t) }
                         // How far the end of the transcript sits below the top of the reply box, measured on
                         // screen so it holds whatever the scroll view makes of its insets.
                         Color.clear.frame(height: 1).id("end")
@@ -602,7 +605,7 @@ struct TaskDetailView: View {
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 if let t = task {
-                    ReplyBox(task: t, waiting: waiting, todos: todos, problem: sayProblem, run: { await say($0) }, sent: { chase += 1 })
+                    ReplyBox(task: t, returned: $returned, todos: todos, problem: sayProblem, run: { await say($0) }, sent: { chase += 1 })
                         .overlay(alignment: .top) { jump }
                         .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY.rounded() } action: { replyTop = $0 }
                 }
@@ -714,6 +717,23 @@ struct TaskDetailView: View {
     }
 
     // MARK: The conversation
+
+    private func waitingView(_ m: SessionMessage, _ t: TaskItem) -> some View {
+        let key = "q\(m.id)", long = Transcript.isLong(m.text)
+        return WaitingBubble(message: m, working: t.status == "running", copy: {
+            Clipboard.copy(m.text)
+            note("Copied")
+        }, takeBack: {
+            var ok = false
+            guard await say({ ok = try await store.unqueue(task: id, message: m.id) }) else { return }
+            if ok { returned = m } else { note("Too late to take back: the agent already has it") }
+        }, sendNow: {
+            _ = await say { try await store.hurry(task: id, message: m.id) }
+        }) {
+            Bubble(text: m.text, width: column * 0.82, files: m.attachments, shut: long ? !opened.contains(key) : nil) { flip(key) }
+        }
+        .padding(.top, 12)
+    }
 
     @ViewBuilder private func view(_ b: Block, _ t: TaskItem) -> some View {
         switch b.kind {

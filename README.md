@@ -168,6 +168,9 @@ The dashboard and the apps share one set of features:
 - Search the task list, pin, rename, archive, delete, run again, or edit and run as a new task (the ⋯ menu).
 - Copy any answer, or copy or download the whole conversation as Markdown.
 - An unsent message is kept as a draft.
+- A message sent while the agent works goes in after its current step, without stopping it (Antigravity takes it when
+  its turn ends). Until then it sits at the foot of the conversation: **X** brings its text and files back into the box
+  to edit, **Send now** (or ⌘↩ when you send it) cuts off what the agent is doing and sends it at once.
 - The answer appears as it is written (Claude and Codex). The model's reasoning is a folded "Thought for 12s" line
   that opens; Codex gives only the time.
 - An agent can show you pictures: whatever it saves to its outbox folder (`~/.switchboard/outbox/<task>/`, outside

@@ -91,6 +91,15 @@ export function claudePartials(o: Pick<RunOpts, 'onPartial'>, now: () => number 
   };
 }
 
+/** Asks Claude Code to check in after each tool call, the way the Agent SDK registers its hooks. A message written to
+ *  stdin before the check-in is answered reaches the model with that tool's result, inside the same turn. */
+export const CHECK_IN = {
+  type: 'control_request', request_id: 'sb-init',
+  request: { subtype: 'initialize', hooks: Object.fromEntries(['PostToolUse', 'PostToolUseFailure'].map((h) => [h, [{ hookCallbackIds: ['sb-opening'], timeout: 60 }]])) },
+};
+/** The longest a check-in holds the agent up (a message's files and links are fetched meanwhile); then it goes in at the next one. */
+const HOLD_MS = 20000;
+
 export const claudeDriver = (bin = 'claude'): Driver => ({
   vendor: 'claude',
   run: (o) => new Promise<RunResult>((resolve) => {
@@ -138,6 +147,12 @@ export const claudeDriver = (bin = 'claude'): Driver => ({
         }
         case 'control_request': {
           const r = d.request ?? {};
+          // Between two steps. A subagent's steps are not an opening: the message is for the agent itself.
+          if (r.subtype === 'hook_callback') {
+            if (!r.input?.agent_id) await Promise.race([o.onOpening?.().catch(() => {}), new Promise((ok) => setTimeout(ok, HOLD_MS).unref())]);
+            write({ type: 'control_response', response: { subtype: 'success', request_id: d.request_id, response: {} } });
+            break;
+          }
           if (r.subtype !== 'can_use_tool') {
             write({ type: 'control_response', response: { subtype: 'success', request_id: d.request_id, response: {} } });
             break;
@@ -175,7 +190,13 @@ export const claudeDriver = (bin = 'claude'): Driver => ({
       }
     });
 
+    if (o.onOpening) write(CHECK_IN);
     write({ type: 'user', message: { role: 'user', content: claudeContent(o) } });
+    o.onControl?.({ steer: async (text, files) => {
+      if (done || final || o.signal?.aborted || !p.stdin.writable) return false;
+      write({ type: 'user', message: { role: 'user', content: claudeContent({ prompt: text, files }) } });
+      return true;
+    } });
 
     p.on('close', (code) => {
       const text = final?.result ?? '';

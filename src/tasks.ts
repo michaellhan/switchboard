@@ -155,7 +155,7 @@ export class Tasks {
       try { this.db.exec(`ALTER TABLE tasks ADD COLUMN ${col}`); } catch {} // already there
     }
     try { this.db.exec("ALTER TABLE messages ADD COLUMN attachments TEXT NOT NULL DEFAULT '[]'"); } catch {}
-    for (const col of ['parent INTEGER', 'grp TEXT', 'account TEXT', 'host_pin TEXT']) { try { this.db.exec(`ALTER TABLE tasks ADD COLUMN ${col}`); } catch {} }
+    for (const col of ['parent INTEGER', 'grp TEXT', 'account TEXT', 'host_pin TEXT', 'was TEXT']) { try { this.db.exec(`ALTER TABLE tasks ADD COLUMN ${col}`); } catch {} }
   }
 
   create(t: { repo: string; repoMode?: RepoMode; prompt: string; taskClass: string; vendorPin?: string | null; modelPin?: string | null; effort?: string | null; mode?: Mode; tools?: string[]; attachments?: Att[]; parent?: number | null }, now: number): Task {
@@ -310,7 +310,7 @@ export class Tasks {
 
   // Atomically move a queued task to running for a host; false if someone else got it.
   claim(id: number, host: string, patch: Partial<Task>, now: number): boolean {
-    const r = this.db.prepare("UPDATE tasks SET status='running', host=?, heartbeat=?, updated_at=? WHERE id=? AND status='queued'")
+    const r = this.db.prepare("UPDATE tasks SET status='running', was=NULL, host=?, heartbeat=?, updated_at=? WHERE id=? AND status='queued'")
       .run(host, now, now, id);
     if (Number(r.changes) !== 1) return false;
     this.update(id, patch, now);
@@ -340,9 +340,9 @@ export class Tasks {
     return Number((this.db.prepare("SELECT COUNT(*) AS n FROM messages WHERE task_id=? AND state='pending' AND kind!='side'").get(taskId) as any).n);
   }
 
-  /** Hand a task's waiting messages to its worker: each is given out once. */
-  takeMessages(taskId: number): Message[] {
-    return (this.db.prepare("UPDATE messages SET state='sent' WHERE task_id=? AND state='pending' AND kind!='side' RETURNING *").all(taskId) as any[])
+  /** Hand a task's waiting messages to its worker: each is given out once. urgent: only those sent "now". */
+  takeMessages(taskId: number, urgent = false): Message[] {
+    return (this.db.prepare(`UPDATE messages SET state='sent' WHERE task_id=? AND state='pending' AND kind${urgent ? "='now'" : "!='side'"} RETURNING *`).all(taskId) as any[])
       .map(msg).sort((a, b) => a.id - b.id);
   }
 
@@ -364,6 +364,26 @@ export class Tasks {
   /** Take back a message that hasn't been delivered. */
   dropMessage(id: number, taskId: number): boolean {
     return Number(this.db.prepare("UPDATE messages SET state='dropped' WHERE id=? AND task_id=? AND state='pending'").run(id, taskId).changes) === 1;
+  }
+
+  /** Send a waiting message straight in instead. False if the agent already has it. */
+  hurryMessage(id: number, taskId: number): boolean {
+    return Number(this.db.prepare("UPDATE messages SET kind='now' WHERE id=? AND task_id=? AND state='pending' AND kind!='side'").run(id, taskId).changes) === 1;
+  }
+
+  /** A message put a finished task back in the queue: what it was before, in case the message is taken back. told: its
+   *  ending was already announced (it finished before the message came). */
+  requeued(id: number, was: { status: string; result: string | null }, told: boolean) {
+    this.db.prepare('UPDATE tasks SET was=? WHERE id=?').run(JSON.stringify({ status: was.status, result: was.result, told }), id);
+  }
+
+  /** The message that put it back was taken back before anything ran: the task is finished again, as it was. */
+  unrequeue(id: number, now: number): { told: boolean } | null {
+    const was = safeObj((this.db.prepare("SELECT was FROM tasks WHERE id=? AND status='queued'").get(id) as any)?.was);
+    if (!was?.status || this.waiting(id) > 0) return null;
+    this.update(id, { status: was.status, result: was.result }, now);
+    this.db.prepare('UPDATE tasks SET was=NULL WHERE id=?').run(id);
+    return { told: !!was.told };
   }
 
   addApproval(a: { taskId: number; vendor: string; summary: string; detail: string }, now: number): number {

@@ -7,8 +7,8 @@ export type Mode = 'ask' | 'auto' | 'bypass' | 'plan';
 export const MODES: Mode[] = ['ask', 'auto', 'bypass', 'plan'];
 export const asMode = (x: unknown): Mode => (MODES.includes(x as Mode) ? (x as Mode) : 'ask');
 
-/** queue: delivered when the agent's current turn ends (or as a follow-up once the task has finished).
- *  now: interrupts or steers the running turn. side: answered apart, without touching the task. */
+/** queue: delivered when the agent can next take input, between two of its steps or at the end of its turn (or as
+ *  a follow-up once the task has finished). now: cuts off what it is doing. side: answered apart, without touching the task. */
 export type MessageKind = 'queue' | 'now' | 'side';
 export const asKind = (x: unknown): MessageKind => (x === 'now' || x === 'side' ? x : 'queue');
 
