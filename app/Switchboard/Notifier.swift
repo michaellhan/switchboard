@@ -145,19 +145,22 @@ final class Notifier: NSObject, ObservableObject, UNUserNotificationCenterDelega
         return [.banner, .list, .sound]
     }
 
-    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
-        let info = response.notification.request.content.userInfo
-        let task = (info["task"] as? NSNumber)?.intValue
-        switch response.actionIdentifier {
-        case Ask.allow, Ask.deny:
-            // Answered from the notification, without opening the app.
-            guard let approval = (info["approval"] as? NSNumber)?.intValue else { return }
-            await ApprovalAnswer.send(approval, allow: response.actionIdentifier == Ask.allow, task: task)
-        case UNNotificationDefaultActionIdentifier:
-            guard let task else { return }
-            await MainActor.run { self.opened = task }
-        default:
-            break
+    // With the completion handler, not async: UIKit insists that it is called on the main thread, and Swift calls the
+    // async version's from wherever the function ended, which crashed the app on every tap.
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler done: @escaping () -> Void) {
+        let info = response.notification.request.content.userInfo, action = response.actionIdentifier
+        let task = (info["task"] as? NSNumber)?.intValue, approval = (info["approval"] as? NSNumber)?.intValue
+        Task { @MainActor in
+            switch action {
+            case Ask.allow, Ask.deny:
+                // Answered from the notification, without opening the app.
+                if let approval { await ApprovalAnswer.send(approval, allow: action == Ask.allow, task: task) }
+            case UNNotificationDefaultActionIdentifier:
+                if let task { self.opened = task }
+            default:
+                break
+            }
+            done()
         }
     }
 }
