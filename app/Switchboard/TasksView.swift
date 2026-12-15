@@ -747,7 +747,7 @@ struct TaskDetailView: View {
         bits.append(t.place)
         if let h = t.host { bits.append(h) }
         if let b = t.branch { bits.append(b) }
-        if t.mode != "ask" { bits.append(Modes.name[t.mode] ?? t.mode) }
+        if t.mode != "auto" { bits.append(Modes.name[t.mode] ?? t.mode) }
         if !t.tools.isEmpty { bits.append("uses " + t.tools.map(Connectors.short).joined(separator: ", ")) }
         bits.append("#\(t.id)")
         for bit in bits { out += dot + InsightPanel.piece(bit, repo: t.repo) }
@@ -797,8 +797,8 @@ struct TaskDetailView: View {
                     .font(.system(size: 13.5))
                     .foregroundStyle(Theme.muted)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                // The same session carries the plan out, asking first as usual.
-                Button("Go ahead") { Task { await say { try await store.message(task: id, text: "Go ahead with the plan.", mode: "ask") } } }
+                // The same session carries the plan out, in the default mode.
+                Button("Go ahead") { Task { await say { try await store.message(task: id, text: "Go ahead with the plan.", mode: "smart") } } }
                     .buttonStyle(InkButton())
             }
         }

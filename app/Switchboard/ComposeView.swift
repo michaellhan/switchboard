@@ -27,8 +27,10 @@ struct ComposeView: View {
     @AppStorage("uncensored") private var unc = false
     @AppStorage("uncensoredPick") private var uncPick = ""
     @State private var uncOver = false
-    /// How much it may do without asking (ask | auto | bypass | plan); the last pick is remembered.
-    @AppStorage("mode") private var savedMode = "ask"
+    /// How much it may do without asking (Modes.asked); the last pick is remembered.
+    @AppStorage("modePick") private var savedMode = "smart"
+    /// What auto mode, the default, comes to for what is typed.
+    @State private var smart: ModeGuess?
     /// The tools menu: "auto", "none", one connector's name, "drive" (the Drive family) or "all".
     @State private var tools = "auto"
     /// The files picked to go with the prompt.
@@ -72,7 +74,15 @@ struct ComposeView: View {
     private var extras: [(id: String, source: ExtraSource)] {
         (store.state?.extra ?? [:]).filter { !$0.value.models.isEmpty }.sorted { $0.key < $1.key }.map { ($0.key, $0.value) }
     }
-    private var mode: String { Modes.all.contains(savedMode) ? savedMode : "ask" }
+    private var mode: String { Modes.asked(savedMode) }
+    /// The mode it would run in.
+    private var modeNow: String { mode == "smart" ? smart?.mode ?? "auto" : mode }
+    private var modeLabel: String { mode == "smart" && modeNow == "bypass" ? "Auto: bypass permissions" : Modes.askedLabel(mode) }
+    private var modeNote: String? {
+        guard mode == "smart" else { return Modes.note[mode] }
+        guard modeNow == "bypass" else { return nil }
+        return "Bypass permissions, because \(smart?.why ?? "the request needs it"): no sandbox and no questions. Pick \u{201C}\(Modes.askedLabel("auto"))\u{201D} to keep the sandbox."
+    }
     private var connectors: [String] { store.tasks?.connectors ?? [] }
     private var driveFamily: [String] { connectors.filter { Connectors.drive.contains($0) } }
     /// The connectors picked by hand: nil when the daemon should read the prompt (Auto tools), [] for none.
@@ -122,7 +132,7 @@ struct ComposeView: View {
                 whereLine.padding(.horizontal, 4)
                 if multiOk { MultiHint(pick: $multi, ask: raceAsk, prompt: trimmed).padding(.horizontal, 4) }
                 route.padding(.horizontal, 4)
-                if let note = Modes.note[mode] {
+                if let note = modeNote {
                     Text(note).font(.caption).foregroundStyle(Theme.muted).padding(.horizontal, 4)
                 }
                 if let problem {
@@ -164,6 +174,13 @@ struct ComposeView: View {
             try? await Task.sleep(for: .milliseconds(700))
             guard !Task.isCancelled else { return }
             if let d = try? await store.preview(prompt: trimmed, cls: cls) { plan = d }
+        }
+        // Auto mode: whether this request needs more than a sandbox gives, shown on the chip before it runs.
+        .task(id: "\(mode)|\(trimmed)") {
+            guard mode == "smart", !trimmed.isEmpty else { smart = nil; return }
+            try? await Task.sleep(for: .milliseconds(600))
+            guard !Task.isCancelled else { return }
+            if let g = try? await store.mode(for: trimmed), !Task.isCancelled { smart = g }
         }
     }
 
@@ -250,9 +267,9 @@ struct ComposeView: View {
                             }
                             if !efforts.isEmpty, more || !effort.isEmpty { EffortChip(efforts: efforts, effort: $effort) }
                         }
-                        if more || mode != "ask" {
-                        menu(Modes.icon[mode] ?? "hand.raised", Modes.label[mode] ?? mode, tint: mode == "bypass" ? Theme.warn : Theme.text, selection: $savedMode) {
-                            ForEach(Modes.all, id: \.self) { Text(Modes.label[$0] ?? $0).tag($0) }
+                        if more || mode != "smart" || modeNow == "bypass" {
+                        menu(Modes.icon[modeNow] ?? "hand.raised", modeLabel, tint: modeNow == "bypass" ? Theme.warn : Theme.text, selection: Binding(get: { mode }, set: { savedMode = $0 })) {
+                            ForEach(Modes.asked, id: \.self) { Text(Modes.askedLabel($0)).tag($0) }
                         }
                         .help("How much it may do without asking")
                         }
@@ -356,7 +373,7 @@ struct ComposeView: View {
         } else if !uses.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
                 PatchLine(pick: Pick(vendor: "claude", model: "has your connectors", billing: nil))
-                Text("Uses \(uses.joined(separator: ", ")): runs on Claude. It can read without asking; sending or changing anything asks you first\(mode == "bypass" ? " (not in bypass mode)" : "").")
+                Text("Uses \(uses.joined(separator: ", ")): runs on Claude. It can read without asking; sending or changing anything asks you first\(modeNow == "bypass" ? " (not in bypass mode)" : "").")
                     .font(.caption)
                     .foregroundStyle(Theme.muted)
             }
@@ -387,7 +404,7 @@ struct ComposeView: View {
             repo = "none"
             then($0)
         }]
-        list += Command.modes(takes: "request") { savedMode = $0; then($1) }
+        list += Command.modes(takes: "request") { savedMode = $0 == "auto" ? "smart" : $0; then($1) }
         list.append(Command(name: "project", also: ["repo"], says: "Pick the project", icon: "folder", takes: "name", must: true, choices: {
             [Command.Choice(value: "", label: "Auto project"), Command.Choice(value: "none", label: "No repo"), Command.Choice(value: "new", label: "New project…")]
                 + (store.tasks?.repos ?? []).map { Command.Choice(value: $0, label: $0) } + folders.map { Command.Choice(value: "folder:\($0)", label: "All of \($0)") }
@@ -459,6 +476,7 @@ struct ComposeView: View {
             repo = ""
             newName = ""
             plan = nil
+            smart = nil
             problem = nil
             // An older daemon doesn't say which task it made: the newest one is it.
             if let id = made ?? store.tasks?.tasks.map(\.id).max() { go(.task(id)) }

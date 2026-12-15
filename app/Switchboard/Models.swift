@@ -272,7 +272,7 @@ struct TaskItem: Decodable, Identifiable, Hashable {
     enum CodingKeys: String, CodingKey {
         case repoMode
         case id, createdAt, updatedAt, repo, prompt, taskClass, vendorPin, modelPin, status, host, vendor, model, branch, result, url
-        case sentMode = "mode", sentTools = "tools", sideSession
+        case sentMode = "mode", sentTools = "tools", sideSession, modeAuto
         case named = "title", pinned, archived, attachments, usage, diffStat, effort, parent, group
     }
 
@@ -301,6 +301,7 @@ struct TaskItem: Decodable, Identifiable, Hashable {
         named = (try? c.decodeIfPresent(String.self, forKey: .named)) ?? nil
         pinned = flag(c, .pinned)
         archived = flag(c, .archived)
+        modeAuto = flag(c, .modeAuto)
         attachments = (try? c.decodeIfPresent([Attachment].self, forKey: .attachments)) ?? []
         usage = (try? c.decodeIfPresent(Usage.self, forKey: .usage)) ?? nil
         diffStat = (try? c.decodeIfPresent(DiffStat.self, forKey: .diffStat)) ?? nil
@@ -311,6 +312,8 @@ struct TaskItem: Decodable, Identifiable, Hashable {
 
     /// How much it may do without asking: ask | auto | bypass | plan.
     var mode: String { sentMode ?? "ask" }
+    /// Switchboard picked the mode from the request, nobody by hand.
+    let modeAuto: Bool
     /// The connectors it may use, e.g. "Gmail", "Google Calendar".
     var tools: [String] { sentTools ?? [] }
     /// A plan-only task that has answered: its result is a plan waiting for a go-ahead.
@@ -529,15 +532,30 @@ struct Empty: Codable {}
 
 /// Permission modes, and the connectors a task may use. Same words as the web dashboard.
 enum Modes {
-    static let all = ["ask", "auto", "bypass", "plan"]
+    /// The modes a task has.
+    static let all = ["auto", "ask", "bypass", "plan"]
+    /// The ones a new request can ask for. "smart", the default, is auto mode that the daemon turns into bypass when the
+    /// request needs more than a sandbox gives (src/mode.ts).
+    static let asked = ["smart", "auto", "ask", "bypass", "plan"]
+    static func askedLabel(_ mode: String) -> String {
+        mode == "smart" ? "Auto mode" : mode == "auto" ? "Auto, always sandboxed" : label[mode] ?? mode
+    }
+    /// A saved or sent choice, or the default when there is none this app knows.
+    static func asked(_ mode: String?) -> String { mode.flatMap { asked.contains($0) ? $0 : nil } ?? "smart" }
     static let label = ["ask": "Ask first", "auto": "Auto mode", "bypass": "Bypass permissions", "plan": "Plan only"]
     static let name = ["ask": "ask first", "auto": "auto mode", "bypass": "bypass permissions", "plan": "plan only"]
     static let note = [
-        "auto": "Auto mode: no questions. The agent's own reviewer decides what is safe to run.",
+        "auto": "Always sandboxed: the agent's own reviewer decides what is safe to run, whatever the request needs.",
         "bypass": "Bypass permissions: no sandbox and no questions. It can change anything on the Mac that runs it.",
         "plan": "Plan only: it reads, changes nothing, and ends with a plan. Say go ahead to run it.",
     ]
-    static let icon = ["ask": "hand.raised", "auto": "bolt", "bypass": "exclamationmark.shield", "plan": "list.bullet.clipboard"]
+    static let icon = ["ask": "hand.raised", "smart": "bolt", "auto": "bolt", "bypass": "exclamationmark.shield", "plan": "list.bullet.clipboard"]
+}
+
+/// What auto mode comes to for a request: auto, or bypass and why ("it installs software").
+struct ModeGuess: Decodable, Equatable {
+    let mode: String
+    let why: String?
 }
 
 enum Connectors {

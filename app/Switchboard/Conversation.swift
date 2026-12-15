@@ -550,7 +550,7 @@ struct ReplyBox: View {
                         MicButton(text: $draft, hearing: $hearing)
                         OptionsToggle(on: $more)
                         if more { PromptsChip(text: $draft, commands: commands) }
-                        if more || (modePick ?? task.mode) != "ask" { modeChip }
+                        if more || (modePick ?? task.mode) != "auto" { modeChip }
                         if more || !(task.modelPin ?? "").isEmpty || !(task.effort ?? "").isEmpty { NextTurnChips(task: task, run: run) }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -686,7 +686,7 @@ struct ReplyBox: View {
         }
         list += screen.filter { $0.name == "changes" }
         list += Command.modes(takes: "message") { mode, text in
-            if !text.isEmpty { Task { await post(text, mode: mode) }; return }
+            if !text.isEmpty { Task { await post(text, mode: mode == "auto" ? "smart" : mode) }; return }
             setMode(mode, from: modePick ?? task.mode)
             let name = Modes.name[mode] ?? mode
             note("\(name.prefix(1).uppercased())\(name.dropFirst()) from the next turn")

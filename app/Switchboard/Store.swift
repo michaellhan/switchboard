@@ -296,7 +296,7 @@ final class Store: ObservableObject {
     /// `tools` is "auto" (the daemon reads the prompt), "none", or a list of connector names. Returns the new
     /// task's id when the daemon says it.
     @discardableResult
-    func submit(repo: String, prompt: String, cls: String, vendor: String, model: String?, effort: String? = nil, uncensored: Bool = false, mode: String = "ask",
+    func submit(repo: String, prompt: String, cls: String, vendor: String, model: String?, effort: String? = nil, uncensored: Bool = false, mode: String = "smart",
                 tools: Any = "auto", attachments: [Int] = [], extra: [String: Any] = [:]) async throws -> Int? {
         var body: [String: Any] = ["repo": repo, "prompt": prompt, "mode": mode, "tools": tools]
         // Switches a feature adds to the composer, e.g. race or split.
@@ -358,6 +358,11 @@ final class Store: ObservableObject {
 
     func preview(prompt: String, cls: String) async throws -> Decision {
         try await request("/api/route?" + Self.encoded(["task": prompt, "class": cls]))
+    }
+
+    /// Whether auto mode stays auto for this request, or becomes bypass because it needs more than a sandbox gives.
+    func mode(for prompt: String) async throws -> ModeGuess {
+        try await request("/api/route?" + Self.encoded(["mode": "1", "task": prompt]))
     }
 
     func decide(_ approval: Int, allow: Bool) async {

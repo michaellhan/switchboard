@@ -115,7 +115,7 @@ extension Command {
     static func modes(takes: String, run: @escaping (String, String) -> Void) -> [Command] {
         [("plan", "Plan only: it reads, changes nothing and ends with a plan"),
          ("ask", "Ask first: it checks with you before anything risky"),
-         ("auto", "Auto mode: no questions, its own reviewer decides"),
+         ("auto", "Auto mode: its own reviewer decides, and no sandbox when the request needs that"),
          ("bypass", "Bypass permissions: no sandbox and no questions")].map { mode, says in
             Command(name: mode, says: says, icon: Modes.icon[mode] ?? "hand.raised", takes: takes) { run(mode, $0) }
         }

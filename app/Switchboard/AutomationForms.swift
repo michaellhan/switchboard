@@ -168,7 +168,7 @@ struct JobDraft: Equatable {
     var cls = ""
     var vendor = ""
     var model = ""
-    var mode = "ask"
+    var mode = "smart"
 
     init() {}
 
@@ -178,7 +178,7 @@ struct JobDraft: Equatable {
         cls = j?.cls ?? ""
         vendor = j?.vendor ?? ""
         model = j?.model ?? ""
-        mode = Modes.all.contains(j?.mode ?? "") ? j?.mode ?? "ask" : "ask"
+        mode = Modes.asked(j?.mode)
     }
 
     init(step s: AutoStep) {
@@ -187,7 +187,7 @@ struct JobDraft: Equatable {
         cls = s.cls ?? ""
         vendor = s.vendor ?? ""
         model = s.model ?? ""
-        mode = Modes.all.contains(s.mode ?? "") ? s.mode ?? "ask" : "ask"
+        mode = Modes.asked(s.mode)
     }
 
     var body: [String: Any] {
@@ -261,8 +261,8 @@ struct JobEditor: View {
                         ForEach(models, id: \.self) { Text($0).tag($0) }
                     }
                 }
-                ChipMenu(icon: Modes.icon[job.mode] ?? "hand.raised", text: Modes.label[job.mode] ?? job.mode, tint: job.mode == "bypass" ? Theme.warn : Theme.text, selection: $job.mode) {
-                    ForEach(Modes.all, id: \.self) { Text(Modes.label[$0] ?? $0).tag($0) }
+                ChipMenu(icon: Modes.icon[job.mode] ?? "hand.raised", text: Modes.askedLabel(job.mode), tint: job.mode == "bypass" ? Theme.warn : Theme.text, selection: $job.mode) {
+                    ForEach(Modes.asked, id: \.self) { Text(Modes.askedLabel($0)).tag($0) }
                 }
                 .help("How much it may do without asking")
             }
@@ -848,7 +848,7 @@ struct ThenSheet: View {
         self.task = task
         var j = JobDraft()
         j.repo = "same"
-        j.mode = Modes.all.contains(task.mode) ? task.mode : "ask"
+        j.mode = Modes.asked(task.modeAuto ? "smart" : task.mode)
         _job = State(initialValue: j)
     }
 
