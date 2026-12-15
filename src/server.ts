@@ -26,7 +26,7 @@ import { shapeEvent, exportLine } from './follow.ts';
 import { Brain } from './brain/db.ts';
 import { Recall, warmEmbed } from './brain/embed.ts';
 import { Picker, type PickerSource } from './picker.ts';
-import { Judge, type Picked } from './mode.ts';
+import { Judge } from './mode.ts';
 import type { Snapshot } from './pace.ts';
 import { FEATURES, each, type Ctx } from './features/index.ts';
 import { asEffort, catalog, pinModel } from './control.ts';
@@ -504,15 +504,6 @@ async function askPicker(system: string, user: string, second = false, what = 'r
 const judge = new Judge((system, user) => (loadCfg().extra?.mode_judge ? askPicker(system, user, false, 'mode') : Promise.resolve({ text: '{"needs":null}' })));
 judge.about = () => String(loadCfg().extra?.mode_judge?.about ?? '');
 judge.onError = (m) => console.error(m);
-/** From the iPhone's door, without Face ID or the passcode: what runs without a sandbox needs it, picked by hand or not. */
-const noFace = (req: IncomingMessage) => req.headers['x-sb-door'] === 'no-face';
-function needsFace(picked: Picked) {
-  if (picked.mode === 'bypass') throw Object.assign(new Error('This needs Face ID or your passcode.'), { code: 403, presence: 'Let an agent work without a sandbox' });
-}
-function refused(req: IncomingMessage, res: ServerResponse, picked: Picked): boolean {
-  if (!noFace(req)) return false;
-  try { needsFace(picked); return false; } catch (e: any) { send(res, e.code, { error: e.message, presence: e.presence }); return true; }
-}
 guesser.second = loadCfg().extra?.repo_picker?.second ? (system, user) => askPicker(system, user, true) : null;
 guesser.secondWait = loadCfg().extra?.repo_picker?.second_wait_ms ?? guesser.secondWait;
 
@@ -614,12 +605,12 @@ const bad = (msg: string) => Object.assign(new Error(msg), { code: 400 });
 // A request carries an id of its own (`once`), so an app whose answer got lost can send it again: the same id is the
 // same task, whether that one is made already or still being made.
 const sent = new Map<string, Promise<Task>>();
-function submitOnce(b: any, t: number, from: string | null, faceless = false): Promise<Task> {
+function submitOnce(b: any, t: number, from: string | null): Promise<Task> {
   const id = typeof b?.once === 'string' && /^[\w-]{8,64}$/.test(b.once) ? b.once : '';
-  if (!id) return submitTask(b, t, from, faceless);
+  if (!id) return submitTask(b, t, from);
   let made = sent.get(id);
   if (!made) {
-    made = submitTask(b, t, from, faceless);
+    made = submitTask(b, t, from);
     sent.set(id, made);
     made.catch(() => sent.delete(id));
     if (sent.size > 200) sent.delete(sent.keys().next().value!);
@@ -627,7 +618,7 @@ function submitOnce(b: any, t: number, from: string | null, faceless = false): P
   return made;
 }
 
-async function submitTask(b: any, t: number, from: string | null = null, faceless = false): Promise<Task> {
+async function submitTask(b: any, t: number, from: string | null = null): Promise<Task> {
   let repo = String(b.repo ?? '').trim();
   const prompt = String(b.prompt ?? '').trim();
   if (!prompt) throw bad('empty prompt');
@@ -677,7 +668,6 @@ async function submitTask(b: any, t: number, from: string | null = null, faceles
   const effort = asEffort(b.effort);
   if (!effort && b.effort != null && b.effort !== '' && b.effort !== 'auto') throw bad('effort is low, medium, high or max (leave it out for the vendor\'s default)');
   const picked = await picking, mode = picked?.mode ?? (b.mode == null || b.mode === '' ? 'auto' : asMode(b.mode));
-  if (picked && faceless) needsFace(picked);
   // Connectors only exist in Claude Code, so a task pinned elsewhere gets them only if they were picked by hand.
   if (pin && repoMode !== 'ask') { const why = cannotRun(pin, repo, repoMode); if (why) throw bad(why); }
   const tools = pin && pin !== 'claude' && !Array.isArray(b.tools) ? [] : pickTools(b.tools, prompt, connectors());
@@ -749,7 +739,7 @@ async function handleTasks(req: IncomingMessage, res: ServerResponse, p: string,
     return true;
   }
   if (req.method === 'POST' && p === '/api/tasks') {
-    try { send(res, 200, await submitOnce(await json(), t, hostAt.get(addressOf(req)) ?? null, noFace(req))); } catch (e: any) { if (e?.code !== 400 && e?.code !== 403) throw e; send(res, e.code, { error: e.message, ...(e.presence ? { presence: e.presence } : {}) }); }
+    try { send(res, 200, await submitOnce(await json(), t, hostAt.get(addressOf(req)) ?? null)); } catch (e: any) { if (e?.code !== 400) throw e; send(res, 400, { error: e.message }); }
     return true;
   }
   if (m) {
@@ -796,7 +786,6 @@ async function handleTasks(req: IncomingMessage, res: ServerResponse, p: string,
       const b = await json();
       const prompt = String(b.prompt ?? task.prompt).trim().slice(0, 20000) || task.prompt;
       const picked = task.modeAuto ? await judge.pick(prompt) : null;
-      if (picked && refused(req, res, picked)) return true;
       // A copy of a task still waiting on 'which project' goes with its best guess.
       const copy = tasks.create({ repo: task.repo, repoMode: task.repoMode === 'ask' ? (task.repo ? 'guess' : 'none') : task.repoMode, prompt, taskClass: task.taskClass, vendorPin: task.vendorPin, modelPin: task.modelPin, effort: task.effort,
         mode: picked?.mode ?? task.mode, modeAuto: task.modeAuto, tools: task.tools, attachments: copyUploads(task.attachments, t) }, t);
@@ -830,7 +819,6 @@ async function handleTasks(req: IncomingMessage, res: ServerResponse, p: string,
       // A task whose mode was picked for it goes to bypass when a later message needs that; it doesn't go back by itself.
       const smart = b.mode === 'smart', mine = b.mode && MODES.includes(b.mode) ? asMode(b.mode) : null;
       const picked = smart || (!mine && task.modeAuto && task.mode === 'auto') ? await judge.pick(task.prompt, text) : null;
-      if (picked && refused(req, res, picked)) return true;
       const cur = tasks.get(id) ?? task; // it may have ended while that was looked at
       const mode = mine ?? (picked && (smart || picked.mode === 'bypass') ? picked.mode : null);
       if (mine || smart) tasks.update(id, { modeAuto: smart }, t);

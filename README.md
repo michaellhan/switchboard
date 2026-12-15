@@ -155,9 +155,12 @@ The dashboard and the apps share one set of features:
   `gh`; linked PDFs and images are downloaded. Addresses on this Mac, private networks and the tailnet are skipped. The
   log says "Read example.com: 12 kB" and the message gets a chip per page. A link in backticks is left alone.
 - Dictate into either message box with the microphone: click to start, click again or Esc to stop, or hold it while you
-  talk. The apps recognise speech on the device (nothing leaves it; if your language can't be recognised on the device
-  the button says so). The dashboard uses the browser's dictation, so the button is only there on https, and the
-  browser may send the audio to its own speech service. While the microphone is on, the button is a red "Listening"
+  talk. The apps recognise speech on the device (macOS and iOS 26 and later), so the sound never leaves it. When you
+  stop, or press Send, the daemon has the quick model that picks projects put the text right: misheard names, "um", "no
+  wait, three" (`src/dictate.ts`; the names are `extra.dictation.names` in `config/routing.json` and your projects; text
+  goes to OpenRouter, as a request does when its project is picked). `bin/dictate-eval.ts` measures it. The dashboard
+  uses the browser's dictation and the same correction, so the button is only there on https, and the browser may send
+  the audio to its own speech service. While the microphone is on, the button is a red "Listening"
   pill with bars that move as you speak and the box has a red outline; "Starting…" in grey means it isn't taking
   anything in yet.
 - The keyboard is in the message box as soon as a window or a task opens, so you can start typing (not on a phone,
@@ -276,7 +279,7 @@ The dashboard and the apps share one set of features:
 - A race or a split is one task in the list; its attempts or parts fold out under it and each has its own conversation.
 - Push to the iPhone: with notifications on in the app's Settings, the phone hears that a task finished, failed, opened a
   PR or was put on hold, and when an agent needs an OK, even with Switchboard closed. Allow or Deny right on the
-  notification (Allow asks for Face ID on a locked phone); tapping it opens the task. Settings shows whether push is on
+  notification (Allow on a locked phone unlocks it first); tapping it opens the task. Settings shows whether push is on
   and has "Send a test". Needs the Apple push key below; until then the apps notify only while they are open.
 - The dashboard installs as an app from its https address (Safari: Share → Add to Home Screen; Chrome or Edge: Install).
   There the bell (notifications while the dashboard is open in the background) and one-tap copy work everywhere, and
@@ -329,9 +332,9 @@ tailscale funnel --bg --https=8443 http://127.0.0.1:7789     # only this port; `
   the tailnet only when the door can't be reached.
 - Every request is signed over its method, address, time, a one-time number and its body: good once, for two minutes. The
   shared token does nothing at the door, a stranger gets an empty 404 for anything, and only the calls the app makes exist.
-- Allowing what an agent asked for, anything that runs without a sandbox, a watcher's command and signing a Mac in to another
-  account also need the second key, which the phone uses only after Face ID or the passcode (asked again after two minutes or
-  when the app leaves the screen). Allow on a notification opens the app for that.
+- Two things also need the second key, which the phone uses only after Face ID or the passcode: saving a watcher's command,
+  and signing a Mac in to another account. Nothing else asks: whoever holds the unlocked phone can start and message agents
+  in any mode and allow what they ask for.
 - A lost phone: Mac app → Settings → "Phones that work without Tailscale" → Remove. It is refused from then on, forgets its
   address and token at its next request, and gets no more notifications. Remove it from Tailscale's machine list too, since
   the token it held still works from inside the tailnet.

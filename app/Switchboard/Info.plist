@@ -43,7 +43,7 @@
 	<key>NSCameraUsageDescription</key>
 	<string>Switchboard uses the camera when you take a photo to send with a task.</string>
 	<key>NSFaceIDUsageDescription</key>
-	<string>Switchboard asks for Face ID before you allow what an agent asked for or let one work without a sandbox.</string>
+	<string>Switchboard asks for Face ID before it saves a command that runs on your Mac or signs a Mac in to another account.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Switchboard talks to the Mac that runs your switchboard daemon.</string>
 	<key>NSMicrophoneUsageDescription</key>

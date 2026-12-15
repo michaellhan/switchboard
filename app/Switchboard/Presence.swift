@@ -3,8 +3,8 @@ import CryptoKit
 import SwiftUI
 
 #if os(iOS)
-/// The door asks for a second signature before it lets something run without a sandbox or allows what an agent asked
-/// for (src/features/gate.ts). The Secure Enclave gives it only after Face ID or the passcode. One confirmation
+/// The door asks for a second signature before it saves a command that runs on a Mac or signs a Mac in to another
+/// account (src/features/gate.ts). The Secure Enclave gives it only after Face ID or the passcode. One confirmation
 /// holds for two minutes, and ends when the app leaves the screen.
 @MainActor
 final class Presence {
@@ -37,7 +37,7 @@ final class Presence {
         // Two requests at once ask once.
         if let asking { return try await asking.value }
         let ask = Task { @MainActor in
-            // Allow on a notification brings the app forward first; the system shows no prompt until it is there.
+            // The system shows no prompt until the app is on screen.
             for _ in 0..<50 where UIApplication.shared.applicationState != .active { try? await Task.sleep(for: .milliseconds(100)) }
             let context = LAContext()
             do {
@@ -70,7 +70,7 @@ struct DoorRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(store.doorOpen
-                ? "Works on any connection, with Tailscale off. Every request is signed by a key that can't leave this phone, and Face ID confirms anything you allow."
+                ? "Works on any connection, with Tailscale off. Every request is signed by a key that can't leave this phone, and Face ID is only asked for to save a command that runs on your Mac or sign a Mac in to another account."
                 : "Turn Tailscale on once and open this app: after that it works without it.")
                 .font(.caption)
                 .foregroundStyle(Theme.muted)

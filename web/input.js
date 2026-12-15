@@ -40,23 +40,24 @@
   // Click to start, click again (or Esc) to stop; or hold the button while talking. Words go in where the cursor
   // is, as they are heard. The Web Speech API only exists on a secure page (https, or localhost), so on plain
   // http there is no button. Where the browser can recognise speech on the device itself, that is asked for.
+  // When it stops, the daemon puts the words right (src/dictate.ts): misheard names, fillers, "no wait, I mean".
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SR || !window.isSecureContext) return;
   const MIC = '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><rect x="6" y="1.5" width="4" height="8" rx="2"/><path d="M3.5 7.5a4.5 4.5 0 0 0 9 0M8 12v2.5"/></svg>';
   const WHY = { 'not-allowed': 'The browser didn\'t allow the microphone', 'service-not-allowed': 'The browser didn\'t allow dictation on this page', 'audio-capture': 'No microphone was found',
     network: 'The browser\'s dictation service couldn\'t be reached', 'language-not-supported': 'This browser can\'t take dictation in your language' };
-  let live = null; // the dictation in progress: { ta, btn, rec, prefix, suffix, from, cut, count, open, wrote, watch, quiet }
+  let live = null; // the dictation in progress: { ta, btn, rec, prefix, suffix, from, cut, count, open, said, wrote, watch, quiet, over, end }
 
   // Where the words go: at the cursor (replacing a selection), as the box stands now. `typed`: the user typed in
   // the middle of a phrase, so the rest of that phrase follows what they typed.
   function anchor(s, typed) {
     const v = s.ta.value, a = s.ta.selectionStart ?? v.length, b = s.ta.selectionEnd ?? a;
     s.prefix = v.slice(0, a); s.suffix = v.slice(b); s.wrote = v;
-    s.from = s.count; s.cut = 0;
+    s.from = s.count; s.cut = 0; s.said = '';
     if (typed && s.open >= 0 && s.count > 0) { s.from = s.count - 1; s.cut = s.open; }
   }
   function write(s, said) {
-    said = said.replace(/\s+/g, ' ').trim();
+    said = s.said = said.replace(/[ \t]+/g, ' ').trim();
     const head = s.prefix + (said && s.prefix && !/\s$/.test(s.prefix) ? ' ' : '') + said;
     s.ta.value = s.wrote = head + (said && s.suffix && !/^[\s.,;:!?)]/.test(s.suffix) ? ' ' : '') + s.suffix;
     s.ta.setSelectionRange(head.length, head.length);
@@ -66,7 +67,7 @@
   // is taken yet (the browser may be asking). 'listening': the microphone is open, so the button is red and says so,
   // the box is outlined and an empty one reads "Listening…". The bars only move while something is heard.
   const LOOK = { '': ['Dictate', 'Dictate (click, or hold while you talk)'], starting: ['Starting…', 'Starting the microphone. Click or press Esc to stop'],
-    listening: ['Listening', 'The microphone is on. Click or press Esc to stop'] };
+    listening: ['Listening', 'The microphone is on. Click or press Esc to stop'], tidying: ['Tidying…', 'Putting the words right'] };
   function face(s, look) {
     const box = s.ta.closest('.composer'), [label, title] = LOOK[look];
     clearTimeout(s.quiet);
@@ -74,7 +75,7 @@
     s.btn.classList.toggle('on', !!look);
     s.btn.classList.toggle('live', look === 'listening');
     s.btn.querySelector('.says').textContent = look ? label : '';
-    s.btn.setAttribute('aria-label', look ? `${label}. Stop dictation` : label);
+    s.btn.setAttribute('aria-label', look && look !== 'tidying' ? `${label}. Stop dictation` : label);
     s.btn.title = title;
     box.classList.toggle('hearing', look === 'listening');
     s.ta.placeholder = look === 'listening' ? 'Listening…' : s.ta.dataset.hint;
@@ -91,13 +92,44 @@
     const s = live;
     if (!s || s.stopping) return;
     s.stopping = true;
-    face(s, '');
+    face(s, s.said ? 'tidying' : '');
     clearInterval(s.watch);
-    try { s.rec.stop(); } catch { live = null; }
+    try { s.rec.stop(); } catch { tidy(s); }
+    setTimeout(() => tidy(s), 2500); // a browser that never says it ended
   }
+  // It ended: the words are put right, and replace what was heard only if nobody touched the box meanwhile.
+  async function tidy(s) {
+    if (s.ended) return;
+    s.ended = true;
+    clearInterval(s.watch);
+    const { said, wrote } = s;
+    const mine = () => live === s && s.ta.value === wrote && s.wrote === wrote && s.said === said;
+    if (said && mine()) {
+      face(s, 'tidying');
+      try {
+        const r = await api('/api/dictate', { method: 'POST', body: JSON.stringify({ text: said, before: s.prefix }), signal: AbortSignal.timeout(5000 + said.length * 3) });
+        if (r.fixed && r.text !== said && mine()) write(s, r.text);
+      } catch {} // it stays as it was heard
+    }
+    if (live === s) live = null;
+    if (!live || live.btn !== s.btn) face(s, '');
+    s.end();
+  }
+  // For Send: waits until what is being dictated into this box is complete and put right. False when it was pressed
+  // before, and that press is still waiting.
+  window.heardOut = async (ta) => {
+    const s = live;
+    if (!s || s.ta !== ta) return true;
+    if (s.sending) return false;
+    s.sending = true;
+    stop();
+    await s.over;
+    return true;
+  };
   async function start(ta, btn) {
-    if (live) { const old = live; live = null; clearInterval(old.watch); face(old, ''); try { old.rec.abort(); } catch {} }
+    if (live) { const old = live; live = null; clearInterval(old.watch); face(old, ''); old.ended = true; old.end(); try { old.rec.abort(); } catch {} }
     const rec = new SR(), s = live = { ta, btn, rec, count: 0, open: -1 };
+    s.over = new Promise((done) => { s.end = done; });
     rec.continuous = true; rec.interimResults = true; rec.lang = navigator.language || 'en-US';
     if (document.activeElement !== ta) ta.focus();
     anchor(s);
@@ -105,7 +137,7 @@
     rec.onaudiostart = () => { if (live === s && !s.stopping) face(s, 'listening'); };
     rec.onsoundstart = rec.onspeechstart = () => heard(s);
     rec.onresult = (e) => {
-      if (live !== s) return;
+      if (live !== s || s.ended) return;
       heard(s);
       // The box changed under us: emptied means the message was sent; anything else, carry on from its end.
       if (ta.value !== s.wrote) { if (!ta.value.trim()) { stop(); return; } ta.setSelectionRange(ta.value.length, ta.value.length); s.count = e.resultIndex; anchor(s); }
@@ -117,14 +149,14 @@
       write(s, said);
     };
     rec.onerror = (e) => { if (WHY[e.error]) toast(WHY[e.error]); };
-    rec.onend = () => { if (live === s) live = null; clearInterval(s.watch); if (!live || live.btn !== btn) face(s, ''); };
+    rec.onend = () => tidy(s);
     // A message sent while it listens empties the box without a keystroke: that ends it too.
     s.watch = setInterval(() => { if (live !== s) clearInterval(s.watch); else if (ta.value !== s.wrote && !ta.value.trim()) stop(); }, 300);
     try {
       if (typeof SR.available === 'function' && (await SR.available({ langs: [rec.lang], processLocally: true })) === 'available') rec.processLocally = true;
     } catch {}
-    if (live !== s || s.stopping) { if (live === s) live = null; clearInterval(s.watch); return; }
-    try { rec.start(); } catch { live = null; clearInterval(s.watch); face(s, ''); toast('Dictation couldn\'t start'); }
+    if (live !== s || s.stopping) { tidy(s); return; }
+    try { rec.start(); } catch { tidy(s); toast('Dictation couldn\'t start'); }
   }
 
   function addMic(w, ta) {
@@ -157,7 +189,6 @@
       if (!e.isTrusted || !live || live.ta !== ta) return;
       if (!ta.value.trim()) stop(); else anchor(live, true);
     });
-    ta.form?.addEventListener('submit', () => { if (live && live.ta === ta) stop(); }, true);
   }
   addMic('new', $('task'));
   addMic('say', $('msg'));

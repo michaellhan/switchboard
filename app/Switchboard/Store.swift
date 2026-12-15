@@ -356,6 +356,30 @@ final class Store: ObservableObject {
         try await request("/api/tasks/guess?" + Self.encoded(draft ? ["task": prompt, "draft": "1"] : ["task": prompt]))
     }
 
+    // MARK: Dictation (Dictation.swift; the daemon's side is src/dictate.ts)
+
+    private static let namesKey = "dictationNames"
+    private var namesAt = Date.distantPast
+
+    /// The names a recogniser should expect, fetched once in a while and kept for when the daemon can't be asked.
+    func loadDictationNames() async {
+        guard configured, Date().timeIntervalSince(namesAt) > 1800 else { return }
+        struct Answer: Decodable { let names: [String] }
+        guard let r: Answer = try? await request("/api/dictate/names") else { return }
+        namesAt = Date()
+        UserDefaults.standard.set(r.names, forKey: Self.namesKey)
+    }
+
+    var dictationHelp: DictationHelp {
+        DictationHelp(names: UserDefaults.standard.stringArray(forKey: Self.namesKey) ?? []) { [weak self] text, other, before in
+            struct Answer: Decodable { let text: String; let fixed: Bool }
+            // Nobody waits long for it: without an answer the text stays as it was heard.
+            guard let self, let data = try? await self.raw("/api/dictate", method: "POST", body: ["text": text, "other": other, "before": before], timeout: 5 + Double(text.count) / 300),
+                  let r = try? JSONDecoder().decode(Answer.self, from: data), r.fixed else { return nil }
+            return r.text
+        }
+    }
+
     func preview(prompt: String, cls: String) async throws -> Decision {
         try await request("/api/route?" + Self.encoded(["task": prompt, "class": cls]))
     }

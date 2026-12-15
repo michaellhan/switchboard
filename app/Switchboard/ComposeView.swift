@@ -453,6 +453,8 @@ struct ComposeView: View {
 
     private func submit() {
         guard !busy else { return }
+        // Sent while it was being dictated: first the last words, put right.
+        if Dictation.shared.busy { Task { await Dictation.shared.finish(); submit() }; return }
         switch Slash.run($prompt, Slash.open(commands, store.prompts)) {
         case .ran: problem = nil
         case .stuck(let why): problem = why
@@ -461,6 +463,7 @@ struct ComposeView: View {
     }
 
     private func run() async {
+        guard !busy else { return } // pressed twice while the last dictated words were on their way
         busy = true
         defer { busy = false }
         do {

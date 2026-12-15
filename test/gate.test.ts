@@ -21,23 +21,13 @@ test('door: only what the app uses comes through', () => {
     ['GET', '/api/tasks/4/live/x'], ['GET', '/api/state\n/x']]) assert.equal(mayPass(m, p), false, `${m} ${p}`);
 });
 
-test('door: what runs outside a sandbox needs Face ID', () => {
-  const db = new DatabaseSync(':memory:');
-  db.exec(`CREATE TABLE tasks (id INTEGER, mode TEXT); INSERT INTO tasks VALUES (1,'ask'),(2,'bypass');
-    CREATE TABLE questions (id INTEGER, task_id INTEGER); INSERT INTO questions VALUES (1,1),(2,2);
-    CREATE TABLE auto_templates (id INTEGER, steps TEXT); INSERT INTO auto_templates VALUES (1,'[{"mode":"ask"}]'),(2,'[{"mode":"bypass"}]'),(3,'[{"prompt":"ssh into the mini and look","mode":"smart"}]'),(4,'[{"prompt":"tidy up","mode":"smart"}]');`);
-  const yes = (p: string, b: any = {}) => assert.ok(needsPresence(db, p, b), `${p} ${JSON.stringify(b)}`), no = (p: string, b: any = {}) => assert.equal(needsPresence(db, p, b), null, `${p} ${JSON.stringify(b)}`);
-  yes('/api/approvals/1/decide', { decision: 'allow' }); no('/api/approvals/1/decide', { decision: 'deny' });
-  yes('/api/tasks', { prompt: 'x', mode: 'bypass' }); no('/api/tasks', { prompt: 'bypass', mode: 'ask' });
-  yes('/api/tasks/1/mode', { mode: 'bypass' }); yes('/api/tasks/2/message', { text: 'x' }); no('/api/tasks/1/message', { text: 'x' }); yes('/api/tasks/2/fork'); yes('/api/tasks/2/retry'); no('/api/tasks/2/cancel');
-  no('/api/questions/2/answer', { answers: [{ picked: ['A'], other: '' }] }); yes('/api/questions/2/answer', { answers: [{ picked: [], other: 'do this' }] }); yes('/api/questions/2/answer', { text: 'do this' }); no('/api/questions/1/answer', { answers: [{ other: 'x' }] });
-  yes('/api/automations/chains', { steps: [{ prompt: 'a' }, { prompt: 'b', mode: 'bypass' }] }); yes('/api/automations/watchers', { name: 'w', command: 'rm -rf x' }); yes('/api/automations/watchers/4', { cfg: { command: 'x' } }); no('/api/automations/watchers', { name: 'w', url: 'https://x' });
-  no('/api/automations/templates/1/run', { values: {} }); yes('/api/automations/templates/2/run', { values: {} }); yes('/api/automations/templates/2', { name: 'x' }); no('/api/automations/templates/2/delete');
-  // Left on the default mode, what the request asks for decides (src/mode.ts).
-  yes('/api/automations/schedules', { job: { prompt: 'ssh into the mini and look', mode: 'smart' } }); no('/api/automations/schedules', { job: { prompt: 'tidy up', mode: 'smart' } });
-  yes('/api/automations/templates/3/run'); no('/api/automations/templates/4/run'); no('/api/automations/watchers', { job: { prompt: 'ssh into the mini and look', mode: 'smart' } });
-  yes('/api/multi/2/retry'); no('/api/multi/1/retry'); no('/api/multi/2/discard');
-  yes('/api/automations/chains/then', { taskId: 2, prompt: 'x' }); no('/api/automations/chains/then', { taskId: 1, prompt: 'x' });
+test('door: only a saved command and a Mac\'s sign-in need Face ID', () => {
+  const yes = (p: string, b: any = {}) => assert.ok(needsPresence(p, b), `${p} ${JSON.stringify(b)}`), no = (p: string, b: any = {}) => assert.equal(needsPresence(p, b), null, `${p} ${JSON.stringify(b)}`);
+  yes('/api/accounts/signin', { host: 'mini' }); no('/api/accounts/signin/01234567-89ab-cdef-0123-456789abcdef/cancel');
+  yes('/api/automations/watchers', { name: 'w', command: 'rm -rf x' }); yes('/api/automations/watchers/4', { cfg: { command: 'x' } });
+  no('/api/automations/watchers', { name: 'w', url: 'https://x' }); no('/api/automations/watchers', { name: 'w', command: ' ' });
+  no('/api/approvals/1/decide', { decision: 'allow' }); no('/api/tasks', { prompt: 'x', mode: 'bypass', command: 'x' }); no('/api/tasks/2/message', { text: 'x', mode: 'bypass' }); no('/api/tasks/2/mode', { mode: 'bypass' });
+  no('/api/automations/chains', { steps: [{ prompt: 'b', mode: 'bypass' }] }); no('/api/automations/templates/2/run', { values: {} }); no('/api/multi/2/retry');
 });
 
 test('door: only a P-256 public key is taken', () => {
@@ -129,28 +119,29 @@ test('door: the app works through it, and nothing else does', async () => {
   assert.equal((await door('POST', '/api/tasks', Buffer.alloc(27 * 1024 * 1024, 32)).catch(() => ({ status: 413 }))).status, 413);
 });
 
-test('door: no sandbox without Face ID', async () => {
-  const body = { prompt: 'run free', repo: 'none', vendor: 'codex', mode: 'bypass' };
-  const no = await door('POST', '/api/tasks', body);
-  assert.equal(no.status, 403); assert.match(no.body.presence, /without a sandbox/);
-  assert.equal((await door('POST', '/api/tasks', body, { face: key.privateKey })).status, 403); // the everyday key won't do
-  assert.equal((await door('POST', '/api/tasks', body, { face: face.privateKey })).status, 200);
+test('door: starting an agent in any mode, and messaging it, takes no Face ID', async () => {
+  const body = { repo: 'none', vendor: 'codex' };
+  assert.equal((await door('POST', '/api/tasks', { ...body, prompt: 'run free', mode: 'bypass' })).body.mode, 'bypass');
+  const t = (await door('POST', '/api/tasks', { ...body, prompt: 'ssh into the mini and look at the load', mode: 'smart' })).body;
+  assert.equal(t.mode, 'bypass'); assert.equal(t.modeAuto, true);
+  const u = (await door('POST', '/api/tasks', { ...body, prompt: 'hi', mode: 'smart' })).body;
+  assert.equal(u.mode, 'auto');
+  assert.equal((await door('POST', `/api/tasks/${u.id}/message`, { text: 'now ssh into the mini and restart it', how: 'queue' })).body.task.mode, 'bypass');
 });
 
-test('door: the default mode becomes bypass only with Face ID', async () => {
-  const body = { prompt: 'ssh into the mini and look at the load', repo: 'none', vendor: 'codex', mode: 'smart' };
-  const no = await door('POST', '/api/tasks', body, { headers: { 'x-sb-door': 'face' } }); // saying so is not proof
-  assert.equal(no.status, 403); assert.match(no.body.presence, /without a sandbox/);
-  const yes = await door('POST', '/api/tasks', body, { face: face.privateKey });
-  assert.equal(yes.status, 200); assert.equal(yes.body.mode, 'bypass'); assert.equal(yes.body.modeAuto, true);
-  // A task that began in auto mode, and a message that needs more.
-  const t = (await door('POST', '/api/tasks', { ...body, prompt: 'hi' })).body;
-  assert.equal(t.mode, 'auto');
-  const more = { text: 'now ssh into the mini and restart it', how: 'queue' };
-  assert.equal((await door('POST', `/api/tasks/${t.id}/message`, more)).status, 403);
-  assert.equal((await call('GET', `/api/tasks/${t.id}`)).body.messages.length, 0);
-  assert.equal((await door('POST', `/api/tasks/${t.id}/message`, more, { face: face.privateKey })).body.task.mode, 'bypass');
-  assert.equal((await door('POST', `/api/tasks/${t.id}/fork`, { prompt: body.prompt })).status, 403);
+test('door: a command that will run on a Mac is saved only with Face ID', async () => {
+  const body = { name: 'disk', kind: 'command', command: 'df -h', every: 60 };
+  const no = await door('POST', '/api/automations/watchers', body);
+  assert.equal(no.status, 403); assert.match(no.body.presence, /command/);
+  assert.equal((await door('POST', '/api/automations/watchers', body, { face: key.privateKey })).status, 403); // the everyday key won't do
+  assert.notEqual((await door('POST', '/api/automations/watchers', body, { face: face.privateKey })).status, 403);
+});
+
+test('door: a dictation goes through it, and comes back as it was when no model can be asked', async () => {
+  assert.ok((await door('GET', '/api/dictate/names')).body.names.includes('Switchboard'));
+  const r = await door('POST', '/api/dictate', { text: 'x'.repeat(9000) }); // too long to be put right: all of it comes back
+  assert.equal(r.status, 200); assert.equal(r.body.fixed, false); assert.equal(r.body.text.length, 9000);
+  assert.equal((await door('POST', '/api/dictate', { text: ' ' })).status, 400);
 });
 
 test('daemon: the default mode is picked per request, a mode picked by hand stays', async () => {

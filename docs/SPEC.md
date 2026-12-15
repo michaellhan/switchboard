@@ -137,7 +137,11 @@ Tasks (all need the `x-sb-token` header when `SB_TOKEN` is set, reads included):
   be undone (send, delete, overwrite, force-push, pay) is never moved out of `auto`. The task stores the mode it came to
   and `modeAuto: true`, so a later message can raise `auto` to `bypass`; `POST /api/tasks/:id/mode` clears it. No `mode`
   means `auto` that never changes. An automation goes by `modeFor` on the saved prompt only, and stays `auto` when text
-  from outside was added to it. At the door, a request that comes to `bypass` needs the second key: 403 `{presence}`.
+  from outside was added to it.
+- Dictation (`src/dictate.ts`): `GET /api/dictate/names` → `{names}`, what a recogniser should expect to hear;
+  `POST /api/dictate {text, other?, before?}` → `{text, fixed}`, the dictated text put right by `extra.repo_picker`'s model
+  (`other`: a second recogniser's reading; `before`: what stands in the box before it). The same text comes back with
+  `fixed: false` when no model answered, or its answer wasn't the same dictation.
 - Model and effort: `POST /api/tasks` also takes `model` (for a subscription it must be one that vendor offers, and it
   pins the task to that vendor; a model alone is enough) and `effort` (`low|medium|high|max`, left out for the vendor's
   default). `GET /api/models` lists `{efforts, vendors:[{id, name, models:[{id, role?}], efforts, listed, extra}]}`.

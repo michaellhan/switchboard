@@ -851,6 +851,7 @@ function showGuess(g, open) {
 $('pin').addEventListener('change', () => { fillModels(); preview(); });
 $('ask').onsubmit = async (e) => {
   e.preventDefault();
+  if (window.heardOut && !(await heardOut($('task')))) return; // sent while it was being dictated: the last words first (web/input.js)
   const text = $('task').value.trim(), v = $('repo').value;
   if (!text || slash.run('new', text) || !whereOk()) return;
   const repo = v === 'new' ? 'new:' + $('newname').value.trim().toLowerCase() : v;
@@ -1323,6 +1324,8 @@ async function stopTask() {
 }
 // `as`: what a command sends in place of what is typed ({ text, mode }, web/commands.js).
 async function say(now, as) {
+  const to = open;
+  if (!as && window.heardOut && !(await heardOut($('msg')) && open === to)) return;
   const text = as ? as.text : $('msg').value.trim(), files = attIds('say');
   if (!open || attBusy('say')) return;
   if (!as && text && slash.run('say', text)) return;

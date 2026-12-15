@@ -15,6 +15,7 @@ import { multi } from './multi.ts';
 import { where } from './where.ts';
 import { accounts } from './accounts.ts';
 import { gateFeature } from './gate.ts';
+import { dictate } from './dictate.ts';
 
 /** What the daemon hands a feature. */
 export interface Ctx {
@@ -76,6 +77,7 @@ export const FEATURES: Feature[] = [
   multi,
   where,
   accounts,
+  dictate,
   gateFeature,
 ];
 

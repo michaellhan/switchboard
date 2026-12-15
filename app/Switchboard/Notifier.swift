@@ -35,16 +35,10 @@ final class Notifier: NSObject, ObservableObject, UNUserNotificationCenterDelega
     func start() {
         let center = UNUserNotificationCenter.current()
         center.delegate = self
-        // Deny works from the lock screen as it is. Allow lets an agent do something, so it takes Face ID or the
-        // passcode. On a phone the answer is signed with a key that only opens for that (Presence.swift), and only
-        // an app on screen can ask, so there Allow opens the app at the request.
-        #if os(iOS)
-        let allow: UNNotificationActionOptions = [.authenticationRequired, .foreground]
-        #else
-        let allow: UNNotificationActionOptions = [.authenticationRequired]
-        #endif
+        // Deny works from the lock screen as it is. Allow lets an agent do something, so a locked device has to be
+        // unlocked first; it is answered without opening the app.
         center.setNotificationCategories([UNNotificationCategory(identifier: Ask.category, actions: [
-            UNNotificationAction(identifier: Ask.allow, title: "Allow", options: allow),
+            UNNotificationAction(identifier: Ask.allow, title: "Allow", options: [.authenticationRequired]),
             UNNotificationAction(identifier: Ask.deny, title: "Deny", options: []),
         ], intentIdentifiers: [])])
         Task { await read() }

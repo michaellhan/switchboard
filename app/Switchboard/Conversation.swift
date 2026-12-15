@@ -581,6 +581,8 @@ struct ReplyBox: View {
                             if let item = suggest.picked { take(item) } else { Task { await send(now: false) } }
                         }
                         #endif
+                    // On a phone the microphone is always here, one tap away, and stays put while it listens.
+                    if sizeClass == .compact { MicButton(text: $draft, hearing: $hearing, brief: true) }
                     if compactIdle || replyToolsOpen { replyToolsButton }
                 }
                 if !collapsed { replyActions }
@@ -651,7 +653,7 @@ struct ReplyBox: View {
         HStack(alignment: .bottom, spacing: 8) {
             Flow(spacing: 2, lineSpacing: 4) {
                 AttachButton(uploads: uploads)
-                MicButton(text: $draft, hearing: $hearing)
+                if sizeClass != .compact { MicButton(text: $draft, hearing: $hearing) }
                 if !replyToolsOpen { OptionsToggle(on: $more) }
                 if more || replyToolsOpen { PromptsChip(text: $draft, commands: commands) }
                 if more || replyToolsOpen || mode != "auto" { modeChip }
@@ -710,6 +712,8 @@ struct ReplyBox: View {
     }
 
     private func send(now: Bool) async {
+        // Sent while it was being dictated: first the last words, put right.
+        await Dictation.shared.finish()
         guard canSend, !sending else { return }
         switch Slash.run($draft, Slash.open(commands, store.prompts)) {
         case .ran: return
