@@ -66,6 +66,7 @@
     { name: 'stop', says: 'Stop the task', when: () => openLive, run: () => stopTask() },
     { name: 'changes', also: ['diff'], says: 'Show what it changed', when: () => lastTask && lastTask.diffStat, run: () => toggleDiff(true) },
     ...modes('message', (mode, text) => { if (text) return say(false, { text, mode: mode === 'auto' ? 'smart' : mode }); set('tmode', mode); toast(`${MODE_NAME[mode] || mode} from the next turn`.replace(/^./, (x) => x.toUpperCase())); }),
+    { name: 'agent', also: ['switch', 'account'], says: 'Who carries on from the next turn', takes: 'name', must: true, when: () => !$('tagent').hidden, choices: () => optionsOf('tagent'), run: (v) => set('tagent', v) },
     { name: 'model', says: 'The model for the next turn', takes: 'name', must: true, when: () => !$('tmdl').hidden, choices: () => optionsOf('tmdl'), run: (v) => set('tmdl', v) },
     { name: 'effort', says: 'How hard it thinks from the next turn on', takes: 'level', must: true, when: () => !$('teff').hidden, choices: () => optionsOf('teff'), run: (v) => set('teff', v) },
     { name: 'retry', says: 'Run it again from here', when: () => lastTask && ['held', 'failed', 'cancelled', 'no_changes'].includes(lastTask.status), run: () => act(open, 'retry') },

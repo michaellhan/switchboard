@@ -86,6 +86,10 @@ an account already added here is undone, so one subscription never counts twice.
   to expire goes first, one at its limit last). The Quota pane shows every account and which gets the next task.
 - A task's follow-ups stay on the account that holds its session while that account has room. When an account hits
   its limit mid-task, the task carries on with another account of the same vendor, then with another vendor.
+- To choose yourself, say so in the chat ("switch to claude", "use my harvard account"), or pick the agent in the reply
+  box or with `/agent`. The next turn runs there and stays there. A new agent, or a login on another machine, can't open
+  the old session, so it gets the conversation so far as text; the chat moves to a machine where that login is signed in,
+  unless its old one still has unfinished work. Only a plain instruction counts (`src/switch.ts`), not a mention.
 - The folder shares `main`'s settings, skills and rules (links, refreshed by the worker) and gets your own MCP
   servers. Connector tasks (Gmail, Calendar, ...) always run as `main`, whose connectors the worker reports.
 - Readings: Codex accounts are read directly every 5 minutes. A Claude account is read by the status line when you
@@ -168,8 +172,8 @@ The dashboard and the apps share one set of features:
 - `/` in a message box lists commands and saved prompts; `@` lists the project's files. In a task, `/btw why this
   layout?` asks in the side chat while the task carries on (`/side` does the same), `/now` sends at once, and there are
   `/stop`, `/retry`, `/changes`, `/rename`, `/copy`, `/archive` and `/new`. `/plan`, `/ask`, `/auto` and `/bypass`
-  switch the permission mode, and take the request or message along if you type it behind them. `/model` and `/effort`
-  list their choices, as does `/project` on a new task. `/quota`, `/usage`, `/automations` and `/memory` open those
+  switch the permission mode, and take the request or message along if you type it behind them. `/model`, `/effort`
+  and `/agent` (which agent and login) list their choices, as does `/project` on a new task. `/quota`, `/usage`, `/automations` and `/memory` open those
   pages. A message that starts with any other `/word` is sent as it is, and a saved prompt with a command's name wins.
 - **Auto mode** is the default: no questions, the agent works in a sandbox and its own reviewer decides what else is safe.
   When the request needs more than that (install software, work on another Mac or your phone, change a system setting), it

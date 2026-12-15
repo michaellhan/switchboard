@@ -2,7 +2,7 @@
 // - Questions: an agent asks a short question with a few options; it waits beside the approvals until the user
 //   taps an answer (or types one), and the worker hands the answer back to the agent.
 // - Models and effort: which models and efforts each vendor offers (GET /api/models), and changing a task's
-//   model or effort for its next turn (POST /api/tasks/:id/model).
+//   agent, login, model or effort for its next turn (POST /api/tasks/:id/model).
 import type { DatabaseSync } from 'node:sqlite';
 import { push } from './push.ts';
 import type { Feature, Ctx } from './index.ts';
@@ -101,6 +101,14 @@ export function setModel(ctx: Ctx, task: Task, b: any): Task {
   const patch: Partial<Task> = {};
   const cfg = ctx.routing();
   const clear = (x: unknown) => x == null || x === '' || x === 'auto';
+  // Another agent or login: the chat carries on there, with the conversation so far.
+  const at = task.vendorPin ?? task.vendor;
+  if (ctx.switchTo && ('account' in b || (typeof b.vendor === 'string' && b.vendor && b.vendor !== at))) {
+    const why = ctx.switchTo(task, { ...(b.vendor ? { vendor: String(b.vendor) } : {}), ...('account' in b ? { account: clear(b.account) ? null : String(b.account) } : {}), ...(clear(b.model) ? {} : { model: String(b.model) }) });
+    if (why) throw bad(why);
+    const { vendor: _v, account: _a, model: _m, ...rest } = b;
+    return setModel(ctx, ctx.tasks.get(task.id)!, rest);
+  }
   if ('effort' in b) {
     const e = clear(b.effort) ? null : asEffort(b.effort);
     if (!e && !clear(b.effort)) throw bad('effort is low, medium, high or max');
@@ -111,7 +119,7 @@ export function setModel(ctx: Ctx, task: Task, b: any): Task {
       if (isExtra(cfg, task.vendorPin)) throw bad('this source needs a model: pick one');
       if (task.modelPin) patch.modelPin = null;
     } else {
-      const r = pinModel(catalog(cfg, ctx.tasks.workers(), ctx.now()), task.vendor ?? task.vendorPin ?? (typeof b.vendor === 'string' ? b.vendor : null), b.model);
+      const r = pinModel(catalog(cfg, ctx.tasks.workers(), ctx.now()), task.vendorPin ?? task.vendor ?? (typeof b.vendor === 'string' ? b.vendor : null), b.model);
       if ('error' in r) throw bad(r.error);
       if (r.model !== task.modelPin) patch.modelPin = r.model;
       if (r.vendor !== task.vendorPin) patch.vendorPin = r.vendor;

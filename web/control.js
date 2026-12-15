@@ -54,26 +54,35 @@ const setUnc0 = setUnc;
 setUnc = function (on, quiet) { setUnc0(on, quiet); drawEffort(); };
 eff.addEventListener('change', preview);
 
-// ---- a task's reply box: the model and effort for its next turn, beside the mode ----
-const tmdl = chip('tmdl', 'Model for the next turn', 'The model for the next turn', $('tmode'));
+// ---- a task's reply box: who does its next turn, and the model and effort, beside the mode ----
+const tagent = chip('tagent', 'Agent for the next turn', 'Who carries on from the next turn', $('tmode'));
+const tmdl = chip('tmdl', 'Model for the next turn', 'The model for the next turn', tagent);
 const teff = chip('teff', 'Effort for the next turn', 'How hard it thinks from the next turn on', tmdl);
-tmdl.hidden = teff.hidden = true;
+tagent.hidden = tmdl.hidden = teff.hidden = true;
 async function setNext(body) {
   if (!open) return;
   try { await api(`/api/tasks/${open}/model`, { method: 'POST', body: JSON.stringify(body) }); }
   catch (e) { document.activeElement?.blur(); oops(e); }
   loadDetail();
 }
+tagent.addEventListener('change', () => { const [vendor, account] = tagent.value.split('/'); setNext({ vendor, account: account || null }); });
 tmdl.addEventListener('change', () => setNext({ model: tmdl.value || null }));
 teff.addEventListener('change', () => setNext({ effort: teff.value || null }));
 const drawReply0 = drawReply;
 drawReply = function (t, messages, live) {
   drawReply0(t, messages, live);
-  const v = vendorOf(t.vendor || t.vendorPin || ''), ids = v ? v.models.map((m) => m.id) : [];
+  // Who the next turn goes to: the agent and login you chose, or the one at work. Connectors keep a task on Claude.
+  const at = t.vendorPin || t.vendor || '', now = at + (t.accountPin ? `/${t.accountPin}` : '');
+  const who = ctl.vendors.filter((x) => !x.extra && ((x.accounts || []).length || x.id === at))
+    .flatMap((x) => [[x.id, x.name], ...((x.accounts || []).length > 1 ? x.accounts.map((a) => [`${x.id}/${a}`, `${x.name} · ${a}`]) : [])]);
+  if (at && !who.some(([id]) => id === now)) who.unshift([now, [(vendorOf(at) || {}).name || NAMES[at] || at, t.accountPin].filter(Boolean).join(' · ')]);
+  tagent.hidden = !at || who.length < 2 || !!(t.tools || []).length || !!t.group;
+  if (!tagent.hidden) fillSelect(tagent, who, now);
+  const v = vendorOf(at), ids = v ? v.models.map((m) => m.id) : [];
   if (v && t.modelPin && !ids.includes(t.modelPin)) ids.unshift(t.modelPin);
   tmdl.hidden = !v || !ids.length;
   if (!tmdl.hidden) fillSelect(tmdl, [...(v.extra ? [] : [['', 'Auto model']]), ...ids.map((m) => [m, m])], t.modelPin || '');
-  const list = v ? v.efforts : (t.vendor || t.vendorPin) ? [] : ctl.efforts;
+  const list = v ? v.efforts : at ? [] : ctl.efforts;
   teff.hidden = !list.length || !!(v && v.extra);
   if (!teff.hidden) fillSelect(teff, effortOpts(list), t.effort || '');
   drawQuestions();

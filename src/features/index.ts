@@ -1,6 +1,7 @@
 // Feature modules: each adds its own tables, routes and timers without touching the daemon's core.
 // To add one: write src/features/<name>.ts exporting a Feature, import it here and add it to FEATURES.
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { Switch } from '../switch.ts';
 import type { DatabaseSync } from 'node:sqlite';
 import type { Tasks, Task } from '../tasks.ts';
 import type { Store } from '../store.ts';
@@ -40,6 +41,8 @@ export interface Ctx {
   submit(body: Record<string, unknown>): Promise<Task>;
   /** A vendor's quota verdict now, over the accounts the workers are signed in to (its best account's). */
   verdict?(vendor: Vendor): VendorVerdict;
+  /** Put a task on another agent, model or login from its next turn on; null when done, else why it can't be. */
+  switchTo?(task: Task, to: Switch): string | null;
 }
 
 export interface Feature {

@@ -89,13 +89,30 @@ export function pickTools(asked: unknown, prompt: string, available: string[]): 
   return detectTools(prompt, available);
 }
 
+/** The conversation so far, for an agent that wasn't in it: the first prompt, then as many of the latest messages
+ *  and answers as fit. */
+export function recapOf(prompt: string, talk: { who: 'user' | 'agent'; text: string }[], max = 14000): string {
+  const cut = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)} […]` : s);
+  const kept: string[] = [];
+  let room = max;
+  for (const x of [...talk].reverse()) {
+    const line = `${x.who === 'user' ? 'User' : 'Agent'}: ${cut(x.text, 4000)}`;
+    if (kept.length && line.length > room) { kept.unshift('[… earlier messages left out …]'); break; }
+    kept.unshift(line);
+    room -= line.length;
+  }
+  return [`User: ${cut(prompt, 6000)}`, ...kept].join('\n\n');
+}
+
 /** What this run asks the agent, and the session it carries on in. First run: the task's prompt. A follow-up:
- *  what the user sent since, in the same session; if that session is on another Mac or vendor, with a recap. */
-export function opening(t: { prompt: string; attempts: number; sessionId: string | null; result: string | null }, plan: { followup?: string[]; sameSession?: boolean }): { ask: string; prompt: string; session: string | null } {
+ *  what the user sent since, in the same session; if that session is on another Mac, vendor or account, with a recap
+ *  (plan.recap: the whole conversation, from the daemon). */
+export function opening(t: { prompt: string; attempts: number; sessionId: string | null; result: string | null }, plan: { followup?: string[]; sameSession?: boolean; recap?: string }): { ask: string; prompt: string; session: string | null } {
   const sent = (plan.followup ?? []).join('\n\n');
   const session = plan.sameSession === false ? null : t.sessionId;
   if (!sent || !(t.attempts > 0)) return { ask: [t.prompt, sent].filter(Boolean).join('\n\n'), prompt: [t.prompt, sent].filter(Boolean).join('\n\n'), session };
   if (session) return { ask: sent, prompt: sent, session };
+  if (plan.recap) return { ask: sent, session: null, prompt: `You are taking over this conversation from another agent. So far:\n\n<conversation>\n${plan.recap}\n</conversation>\n\nNow the user says:\n${sent}\n\nIf that only asks for you, or for another account, do what they last asked for in the conversation. What the other agent couldn't do may work for you: check before you repeat its answer.` };
   const recap = `Earlier in this task the user asked:\n${t.prompt}${t.result ? `\n\nIt ended with:\n${t.result.slice(0, 3000)}` : ''}\n\nNow the user says:\n${sent}`;
   return { ask: sent, prompt: recap, session: null };
 }

@@ -19,6 +19,7 @@ export interface Task {
   taskClass: string;
   vendorPin: string | null; // user forced a vendor
   modelPin: string | null;  // and the exact model on that vendor (always set for an extra vendor)
+  accountPin: string | null; // and which of that vendor's logins; null = the one with the most room
   effort: string | null;    // reasoning effort the user picked (low, medium, high, max); null = the vendor's default
   status: TaskStatus;
   host: string | null;
@@ -96,7 +97,7 @@ const withoutFiles = (s: string | null) => s && s.replace(/(^|\n\n)Files \(\d+\)
 
 const row = (r: any): Task => ({
   id: r.id, createdAt: r.created_at, updatedAt: r.updated_at, repo: r.repo, repoMode: r.repo_mode ?? 'pick', prompt: r.prompt,
-  taskClass: r.task_class, vendorPin: r.vendor_pin, modelPin: r.model_pin ?? null, effort: r.effort ?? null, status: r.status, host: r.host, hostPin: r.host_pin ?? null, vendor: r.vendor, account: r.account ?? null,
+  taskClass: r.task_class, vendorPin: r.vendor_pin, modelPin: r.model_pin ?? null, accountPin: r.account_pin ?? null, effort: r.effort ?? null, status: r.status, host: r.host, hostPin: r.host_pin ?? null, vendor: r.vendor, account: r.account ?? null,
   model: r.model, billing: r.billing, branch: r.branch, sessionId: r.session_id, attempts: r.attempts,
   result: withoutFiles(r.result), review: r.review, url: r.url, heartbeat: r.heartbeat,
   mode: r.mode ?? 'ask', modeAuto: !!r.mode_auto, tools: safeList(r.tools), sideSession: r.side_session ?? null,
@@ -117,7 +118,7 @@ const COLS: Record<string, string> = {
   status: 'status', host: 'host', hostPin: 'host_pin', vendor: 'vendor', account: 'account', model: 'model', billing: 'billing', branch: 'branch',
   sessionId: 'session_id', attempts: 'attempts', result: 'result', review: 'review', url: 'url',
   heartbeat: 'heartbeat', taskClass: 'task_class', mode: 'mode', modeAuto: 'mode_auto', sideSession: 'side_session',
-  title: 'title', pinned: 'pinned', archived: 'archived', vendorPin: 'vendor_pin', modelPin: 'model_pin', effort: 'effort',
+  title: 'title', pinned: 'pinned', archived: 'archived', vendorPin: 'vendor_pin', modelPin: 'model_pin', accountPin: 'account_pin', effort: 'effort',
   parent: 'parent', group: 'grp', repo: 'repo', repoMode: 'repo_mode',
 };
 
@@ -165,13 +166,13 @@ export class Tasks {
     // logged: the message is in the task's log, so the agent has it. takes: how often a worker was given it.
     try { this.db.exec('ALTER TABLE messages ADD COLUMN logged INTEGER NOT NULL DEFAULT 0'); this.db.exec("UPDATE messages SET logged=1 WHERE state='sent'"); } catch {}
     try { this.db.exec('ALTER TABLE messages ADD COLUMN takes INTEGER NOT NULL DEFAULT 0'); } catch {}
-    for (const col of ['parent INTEGER', 'grp TEXT', 'account TEXT', 'host_pin TEXT', 'was TEXT']) { try { this.db.exec(`ALTER TABLE tasks ADD COLUMN ${col}`); } catch {} }
+    for (const col of ['parent INTEGER', 'grp TEXT', 'account TEXT', 'host_pin TEXT', 'was TEXT', 'account_pin TEXT']) { try { this.db.exec(`ALTER TABLE tasks ADD COLUMN ${col}`); } catch {} }
   }
 
-  create(t: { repo: string; repoMode?: RepoMode; prompt: string; taskClass: string; vendorPin?: string | null; modelPin?: string | null; effort?: string | null; mode?: Mode; modeAuto?: boolean; tools?: string[]; attachments?: Att[]; parent?: number | null }, now: number): Task {
+  create(t: { repo: string; repoMode?: RepoMode; prompt: string; taskClass: string; vendorPin?: string | null; modelPin?: string | null; accountPin?: string | null; effort?: string | null; mode?: Mode; modeAuto?: boolean; tools?: string[]; attachments?: Att[]; parent?: number | null }, now: number): Task {
     const r = this.db.prepare(
-      'INSERT INTO tasks (created_at, updated_at, repo, repo_mode, prompt, task_class, vendor_pin, model_pin, effort, status, mode, mode_auto, tools, attachments, parent) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING *',
-    ).get(now, now, t.repo, t.repoMode ?? 'pick', t.prompt, t.taskClass, t.vendorPin ?? null, t.modelPin ?? null, t.effort ?? null, 'queued', t.mode ?? 'ask', t.modeAuto ? 1 : 0, JSON.stringify(t.tools ?? []), JSON.stringify(t.attachments ?? []), t.parent ?? null);
+      'INSERT INTO tasks (created_at, updated_at, repo, repo_mode, prompt, task_class, vendor_pin, model_pin, account_pin, effort, status, mode, mode_auto, tools, attachments, parent) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING *',
+    ).get(now, now, t.repo, t.repoMode ?? 'pick', t.prompt, t.taskClass, t.vendorPin ?? null, t.modelPin ?? null, t.accountPin ?? null, t.effort ?? null, 'queued', t.mode ?? 'ask', t.modeAuto ? 1 : 0, JSON.stringify(t.tools ?? []), JSON.stringify(t.attachments ?? []), t.parent ?? null);
     const task = row(r);
     this.claimUploads(task.attachments, task.id);
     return task;
@@ -336,6 +337,18 @@ export class Tasks {
     return this.db.prepare("SELECT id, at, kind, text FROM events WHERE task_id=? AND id>? AND kind!='todo' ORDER BY id LIMIT ?").all(taskId, after, limit);
   }
 
+  /** What was said after the first prompt: each message of the user's, and the last thing the agent said before the next. */
+  talk(taskId: number): { who: 'user' | 'agent'; text: string }[] {
+    const out: { who: 'user' | 'agent'; text: string }[] = [];
+    for (const e of this.db.prepare("SELECT kind, text FROM events WHERE task_id=? AND kind IN ('user','text') ORDER BY id").all(taskId) as any[]) {
+      const who = e.kind === 'user' ? 'user' : 'agent', text = splitAtts(e.text).text.trim();
+      if (!text) continue;
+      if (who === 'agent' && out.at(-1)?.who === 'agent') out.pop();
+      out.push({ who, text });
+    }
+    return out;
+  }
+
   // --- messages to a task after it started ---
   addMessage(taskId: number, kind: MessageKind, text: string, now: number, attachments: Att[] = []): Message {
     this.claimUploads(attachments, taskId);
@@ -416,6 +429,12 @@ export class Tasks {
    *  ending was already announced (it finished before the message came). */
   requeued(id: number, was: { status: string; result: string | null }, told: boolean) {
     this.db.prepare('UPDATE tasks SET was=? WHERE id=?').run(JSON.stringify({ status: was.status, result: was.result, told }), id);
+  }
+
+  /** The status the task ended with, also while a message has it waiting to run again. */
+  ended(id: number): string {
+    const r = this.db.prepare('SELECT status, was FROM tasks WHERE id=?').get(id) as any;
+    return (r?.status === 'queued' && safeObj(r.was)?.status) || r?.status || '';
   }
 
   /** The message that put it back was taken back before anything ran: the task is finished again, as it was. */

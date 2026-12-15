@@ -670,7 +670,7 @@ struct ReplyBox: View {
                     if !replyToolsOpen { OptionsToggle(on: $more) }
                     if more || replyToolsOpen { PromptsChip(text: $draft, commands: commands) }
                     if more || replyToolsOpen || mode != "auto" { modeChip }
-                    if more || replyToolsOpen || !(task.modelPin ?? "").isEmpty || !(task.effort ?? "").isEmpty {
+                    if more || replyToolsOpen || task.accountPin != nil || !(task.modelPin ?? "").isEmpty || !(task.effort ?? "").isEmpty {
                         NextTurnChips(task: task, run: run)
                     }
                 }
@@ -762,7 +762,7 @@ struct ReplyBox: View {
     // MARK: Commands (Commands.swift; the dashboard's are in web/commands.js)
 
     private var commands: [Command] {
-        let first = ["btw", "changes"], vendor = task.vendor ?? task.vendorPin ?? ""
+        let first = ["btw", "changes"], vendor = task.vendorPin ?? task.vendor ?? ""
         var list = screen.filter { $0.name == "btw" }
         if live {
             list.append(Command(name: "now", says: "Send it now, not after the current step", icon: "bolt.horizontal", takes: "message", must: true) { text in Task { await say(text, now: true) } })
@@ -774,6 +774,12 @@ struct ReplyBox: View {
             setMode(mode, from: modePick ?? task.mode)
             let name = Modes.name[mode] ?? mode
             note("\(name.prefix(1).uppercased())\(name.dropFirst()) from the next turn")
+        }
+        let agents = catalog.agents(for: task)
+        if !agents.isEmpty {
+            list.append(Command(name: "agent", also: ["switch", "account"], says: "Who carries on from the next turn", icon: "arrow.triangle.branch", takes: "name", must: true, choices: {
+                agents.map { Command.Choice(value: $0.id, label: $0.name) }
+            }) { id in next(agents.first { $0.id == id }?.name ?? id) { try await store.setAgent(task: task.id, id) } })
         }
         if let v = catalog.vendor(vendor), !v.models.isEmpty {
             list.append(Command(name: "model", says: "The model for the next turn", icon: "cpu", takes: "name", must: true, choices: {

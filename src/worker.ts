@@ -603,6 +603,8 @@ const folderRules = (dir: string, inside: string[]) => [
 ].join('\n');
 
 type Plan = { vendor: string; account?: string; model: string; billing: string; reviewer?: any; budgetUsd: number; followup?: string[]; followupFiles?: Att[]; sameSession?: boolean;
+  /** The conversation so far, when this run can't carry on in the session that has it. */
+  recap?: string;
   /** hold: stop once the work is committed and tested, before review and merge (a race's contender, a split's part).
    *  finish: the work is already on the task's branch; go straight to review, merge and deploy.
    *  merge: branches of a split's parts to bring into the worktree, in order, before the agent starts. */

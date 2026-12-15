@@ -41,10 +41,12 @@ export interface VendorModels {
   /** False when no worker lists this vendor's models (Claude's aliases): any well-formed id is accepted. */
   listed: boolean;
   extra: boolean;
+  /** Its logins on the workers (src/accounts.ts), the ordinary one first; none when no worker has this vendor. */
+  accounts: string[];
 }
 const VENDOR_NAMES: Record<string, string> = { claude: 'Claude', codex: 'Codex', agy: 'Antigravity' };
 const MODEL_ID = /^[\w.:\/\[\]-]{1,80}$/;
-type WorkerInfo = { seenAt: number; vendors?: string[]; models?: Record<string, string[]> };
+type WorkerInfo = { seenAt: number; vendors?: string[]; models?: Record<string, string[]>; accounts?: Record<string, string[]> };
 
 /** What each vendor offers: its models (from config/routing.json and what the workers' CLIs list) and the
  *  efforts it takes. Extra sources are listed while a worker can run them. */
@@ -65,13 +67,14 @@ export function catalog(cfg: any, workers: WorkerInfo[], now: number): VendorMod
     for (const m of list) if (!models.some((x) => x.id === m)) models.push({ id: m });
     // Antigravity's effort is part of the model id, so it only has the levels its ids end in.
     const efforts = id === 'agy' ? EFFORTS.filter((e) => list.some((m) => m.endsWith(`-${e}`))) : EFFORTS;
-    out.push({ id, name: VENDOR_NAMES[id], models, efforts, listed: list.length > 0, extra: false });
+    out.push({ id, name: VENDOR_NAMES[id], models, efforts, listed: list.length > 0, extra: false,
+      accounts: [...new Set(workers.filter((w) => now - w.seenAt < 3600 && (w.vendors ?? []).includes(id)).flatMap((w) => ['main', ...(w.accounts?.[id] ?? [])]))] });
   }
   for (const [id, e] of Object.entries(extras(cfg))) {
     if (!workers.some((w) => now - w.seenAt < 120 && (w.vendors ?? []).includes(id))) continue;
     const list = offered(id, 120);
     const top = (e.top ?? []).filter((m) => list.includes(m));
-    out.push({ id, name: e.name, models: [...top, ...list.filter((m) => !top.includes(m)).sort()].map((m) => ({ id: m })), efforts: [], listed: true, extra: true });
+    out.push({ id, name: e.name, models: [...top, ...list.filter((m) => !top.includes(m)).sort()].map((m) => ({ id: m })), efforts: [], listed: true, extra: true, accounts: [] });
   }
   return out;
 }

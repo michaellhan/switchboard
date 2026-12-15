@@ -21,7 +21,8 @@ import { Costs } from './costs.ts';
 import { extras, isExtra, planExtra, uncensored, uncensoredFor, readKey, type UncSettings } from './extra.ts';
 import { Guesser, resolveTarget, recentRepos, target as guessTarget } from './guess.ts';
 import { wherePicks, storedCard, whereHooks } from './features/where.ts';
-import { asMode, asKind, pickTools, splitAtts, MODES, type Att } from './session.ts';
+import { asMode, asKind, pickTools, splitAtts, recapOf, MODES, type Att } from './session.ts';
+import { switchOf, type Switch, type Known } from './switch.ts';
 import { shapeEvent, exportLine } from './follow.ts';
 import { Brain } from './brain/db.ts';
 import { Recall, warmEmbed } from './brain/embed.ts';
@@ -71,12 +72,12 @@ function busyOn(vendor: string): Record<string, number> {
 }
 
 /** Every vendor's verdict: its best account's. worker: only the accounts that Mac has; without: accounts
- *  ("vendor/account") that just hit their limit; mainOnly: a vendor that must run as its main login. */
-function verdicts(cfg: any, o: { worker?: any; without?: string[]; mainOnly?: string[] } = {}): Record<Vendor, VendorVerdict> {
+ *  ("vendor/account") that just hit their limit; only: the one login a vendor must run as. */
+function verdicts(cfg: any, o: { worker?: any; without?: string[]; only?: Record<string, string> } = {}): Record<Vendor, VendorVerdict> {
   const snaps = store.latest();
   const t = now();
   return Object.fromEntries(VENDORS.map((v) => {
-    const accounts = (o.mainOnly?.includes(v) ? [MAIN] : accountsOf(v, o.worker)).filter((a) => !o.without?.includes(`${v}/${a}`));
+    const accounts = (o.only?.[v] ? [o.only[v]] : accountsOf(v, o.worker)).filter((a) => !o.without?.includes(`${v}/${a}`));
     if (!accounts.length) return [v, { vendor: v, state: 'red', windows: [], accounts: [] }];
     return [v, judgeVendor(v, snaps, cfg, t, { accounts, busy: busyOn(v) })];
   })) as Record<Vendor, VendorVerdict>;
@@ -217,10 +218,17 @@ function stamp(d: any, v: Record<Vendor, VendorVerdict>, t: Task) {
   return d;
 }
 
+/** The login the user chose for a task. Its connectors, if it has any, belong to the main one, which wins. */
+const accountFor = (t: Task) => (t.accountPin && t.vendorPin && !t.tools.length ? { vendor: t.vendorPin, account: t.accountPin } : null);
+/** Whether this worker is signed in to the login the user chose. */
+const hasLogin = (t: Task, w: any) => { const a = accountFor(t); return !a || accountsOf(a.vendor, w).includes(a.account); };
+
 function planFor(t: Task, w: any, exclude: string[] = [], without: string[] = []): any {
   const cfg = loadCfg();
   // The claude.ai connectors belong to a login, and a worker reports its main one's.
-  const all = verdicts(cfg, { worker: w, without, mainOnly: t.tools.length ? ['claude'] : [] });
+  const login = accountFor(t);
+  const all = verdicts(cfg, { worker: w, without, only: t.tools.length ? { claude: MAIN } : login ? { [login.vendor]: login.account } : {} });
+  if (!hasLogin(t, w)) exclude = [...exclude, login!.vendor];
   exclude = [...exclude, ...VENDORS.filter((k) => without.some((x) => x.startsWith(`${k}/`)) && !(all[k].accounts ?? []).length)];
   if (isExtra(cfg, t.vendorPin) && !t.tools.length) return stamp(planForExtra(t, w, exclude, cfg, all), all, t);
   const pin = t.tools.length ? 'claude' : t.vendorPin; // connectors live in Claude Code
@@ -236,7 +244,7 @@ function planFor(t: Task, w: any, exclude: string[] = [], without: string[] = []
   if (pin && d.pick) {
     const free = masked(all, { exclude, only: w.vendors ?? [] });
     d.reviewer = pickReviewer(d.pick, free, cfg, d.taskClass);
-    d.reasons = [`pinned to ${pin}`, ...d.reasons.filter((x) => !(/^skip (\w+)\./.exec(x)?.[1] && !x.startsWith(`skip ${pin}.`)))
+    d.reasons = [`pinned to ${pin}${login && login.vendor === pin ? ` as ${login.account}` : ''}`, ...d.reasons.filter((x) => !(/^skip (\w+)\./.exec(x)?.[1] && !x.startsWith(`skip ${pin}.`)))
       .map((x) => x.replace(/; Claude is \w+$/, `; Claude is ${free.claude.state}`))];
   }
   return stamp(d, v, t);
@@ -270,6 +278,7 @@ function canTake(q: Task, w: any): boolean {
   const repos: string[] = w.repos ?? [];
   if (q.repoMode === 'folder' ? !repos.some((r) => r.startsWith(q.repo + '/')) : q.repoMode !== 'none' && q.repoMode !== 'new' && !repos.includes(q.repo)) return false;
   if (q.vendorPin && !(w.vendors ?? []).includes(q.vendorPin)) return false;
+  if (!hasLogin(q, w)) return false;
   if (q.tools.length && !q.tools.every((c) => (w.connectors ?? []).includes(c))) return false;
   return q.taskClass !== 'ios' || !!w.xcode;
 }
@@ -328,6 +337,9 @@ export function pinnedTo(q: Task, macs: any[] = macsKnown()): string | null {
   return w && canTake(q, w) ? w.host : null;
 }
 
+/** Work on the task's branch that only the Mac it ran on has. */
+const unfinished = (q: Task) => !!q.branch && !['merged', 'deployed', 'answered', 'no_changes'].includes(tasks.ended(q.id));
+
 /** A message for a task that isn't at work puts it back in the queue. cur: the task as it was before. */
 function runAgain(cur: Task, t: number) {
   if (ACTIVE.includes(cur.status) || cur.status === 'queued') return;
@@ -337,6 +349,64 @@ function runAgain(cur: Task, t: number) {
   each((f) => f.onStatus?.(ctx, tasks.get(cur.id)!, cur.status));
 }
 
+/** Why a task waits for the login the user chose: no machine that has it is on. */
+function loginAway(q: Task, live: any[]): string | null {
+  const a = accountFor(q);
+  if (!a || live.some((w) => (w.vendors ?? []).includes(a.vendor) && hasLogin(q, w))) return null;
+  const hosts = macsKnown().filter((w) => (w.vendors ?? []).includes(a.vendor) && hasLogin(q, w)).map((w) => w.host);
+  return hosts.length ? `${hosts.join(' and ')} ${hosts.length > 1 ? 'are' : 'is'} off or asleep, and the ${a.account} account is only signed in there: it starts when ${hosts.length > 1 ? 'one' : 'it'} is back`
+    : `no machine is signed in to the ${a.account} account any more: add it in Quota, or say which account to use`;
+}
+
+const loginName = (vendor: string, account: string | null) => `${VENDOR_NAME[vendor] ?? extras(loadCfg())[vendor]?.name ?? vendor}${account ? ` as ${account}` : ''}`;
+
+/** Put a task on another agent, model or login from its next turn on (a message that says so, or the menu under the
+ *  chat). Null when done, else why it can't be. Nothing changes when it is there already. */
+export function switchTo(task: Task, to: Switch, t: number): string | null {
+  const cfg = loadCfg(), vendor = to.vendor ?? task.vendorPin ?? task.vendor;
+  if (!vendor) return 'say which agent too';
+  if (!VENDORS.includes(vendor as Vendor) && !to.model) return 'it needs a model: pick one';
+  const moves = vendor !== (task.vendorPin ?? task.vendor);
+  let modelPin = moves ? null : task.modelPin;
+  if (to.model) {
+    const r = pinModel(catalog(cfg, tasks.workers(), t), vendor, to.model);
+    if ('error' in r) return r.error;
+    modelPin = r.model;
+  }
+  // Naming the agent alone leaves the login to the quota, unless it is the agent already at work.
+  const accountPin = to.account !== undefined ? to.account : moves ? null : task.accountPin;
+  const next: Task = { ...task, vendorPin: vendor, modelPin, accountPin };
+  if (task.tools.length && vendor !== 'claude') return `this chat uses ${task.tools.join(', ')}, which only Claude has here`;
+  if (task.tools.length && accountPin && accountPin !== MAIN) return `this chat uses ${task.tools.join(', ')}, which belong to Claude's main account`;
+  const macs = macsKnown(), can = macs.filter((w) => canTake({ ...next, repoMode: next.repoMode === 'ask' ? 'none' : next.repoMode }, w)).map((w) => w.host);
+  if (!can.length) return `no machine here has ${loginName(vendor, accountPin)}${task.repo ? ` and ${task.repo}` : ''}`;
+  if (task.host && !can.includes(task.host) && unfinished(task)) return `its unfinished work is on ${task.host}, which doesn't have ${loginName(vendor, accountPin)}`;
+  if (task.vendorPin === vendor && task.modelPin === modelPin && task.accountPin === accountPin) return null;
+  tasks.update(task.id, { vendorPin: vendor, modelPin, accountPin }, t);
+  const goes = task.host && !can.includes(task.host) ? `, on ${can.join(' or ')} (${task.host} isn't signed in to it)` : '';
+  tasks.addEvent(task.id, 'info', `${ACTIVE.includes(task.status) ? 'when this turn ends' : 'from here on'}: ${loginName(vendor, accountPin)}${modelPin ? ` · ${modelPin}` : ''}${goes}`, t);
+  return null;
+}
+
+/** The logins and model names a message can switch to. */
+function switchable(): Known {
+  const cfg = loadCfg();
+  return {
+    accounts: Object.fromEntries(VENDORS.map((v) => [v, accountsOf(v)])),
+    models: Object.fromEntries(catalog(cfg, tasks.workers(), now()).filter((v) => !v.extra).map((v) => [v.id, v.models.map((m) => m.id)])),
+  };
+}
+
+/** A message that says who should carry on ("switch to claude", "use my harvard account") does it. */
+function switchBy(task: Task, text: string, t: number) {
+  const to = switchOf(text, switchable(), { vendor: task.vendorPin ?? task.vendor, project: task.repoMode !== 'none' });
+  const why = to && switchTo(task, to, t);
+  if (why) tasks.addEvent(task.id, 'info', `can't switch to ${loginName(to!.vendor ?? task.vendor ?? '', to!.account ?? null)}: ${why}`, t);
+}
+
+/** The user has put a running task on another agent or login: what they send waits for the run there. */
+const switching = (q: Task) => !!q.vendor && !!q.vendorPin && !q.tools.length && (q.vendorPin !== q.vendor || (!!q.accountPin && q.accountPin !== accountOf(q)));
+
 /** Send a task to the Mac its words ask for. from: the Mac the words came from. */
 function place(task: Task, text: string, from: string | null, t: number) {
   const macs = macsKnown();
@@ -345,12 +415,13 @@ function place(task: Task, text: string, from: string | null, t: number) {
   // The words "this Mac" in a follow-up move the task; private data named along the way only places a new one.
   if (task.host && p.why === 'data' && !task.hostPin) return;
   const why = p.why === 'data' ? 'your own data is there' : 'you asked for it';
-  if (task.host && task.host !== p.host && task.branch && !['merged', 'deployed', 'answered', 'no_changes'].includes(task.status)) {
+  if (task.host && task.host !== p.host && unfinished(task)) {
     tasks.addEvent(task.id, 'info', `stays on ${task.host}: its unfinished work is there, not on ${p.host}`, t);
     return;
   }
-  if (!canTake({ ...task, repoMode: task.repoMode === 'ask' ? 'none' : task.repoMode }, macs.find((w) => w.host === p.host))) {
-    if (p.why !== 'data') tasks.addEvent(task.id, 'info', `can't run on ${p.host}: it doesn't have ${task.vendorPin && !(macs.find((w) => w.host === p.host)?.vendors ?? []).includes(task.vendorPin) ? VENDOR_NAME[task.vendorPin] ?? task.vendorPin : task.repo || 'what this needs'}`, t);
+  const there = macs.find((w) => w.host === p.host);
+  if (!canTake({ ...task, repoMode: task.repoMode === 'ask' ? 'none' : task.repoMode }, there)) {
+    if (p.why !== 'data') tasks.addEvent(task.id, 'info', `can't run on ${p.host}: it doesn't have ${task.vendorPin && !(there?.vendors ?? []).includes(task.vendorPin) ? VENDOR_NAME[task.vendorPin] ?? task.vendorPin : !hasLogin(task, there) ? `the ${task.accountPin} account` : task.repo || 'what this needs'}`, t);
     return;
   }
   tasks.update(task.id, { hostPin: p.host }, t);
@@ -422,9 +493,9 @@ function heartbeat(b: any) {
   for (const q of tasks.queued()) {
     if (q.repoMode === 'ask' || (q.result && !q.result.startsWith('waiting: '))) continue;
     const pin = pinnedTo(q);
-    const why = pin && !live.some((w) => w.host === pin) ? `${pin} is off or asleep: it starts when ${pin} is back (or say which other Mac to use)` : busyReason(q, pin ? live.filter((w) => w.host === pin) : live);
+    const why = loginAway(q, live) ?? (pin && !live.some((w) => w.host === pin) ? `${pin} is off or asleep: it starts when ${pin} is back (or say which other Mac to use)` : busyReason(q, pin ? live.filter((w) => w.host === pin) : live));
     if (why && q.result !== `waiting: ${why}`) tasks.update(q.id, { result: `waiting: ${why}` }, t);
-    else if (!why && q.result?.startsWith('waiting: ') && / is (busy|off or asleep)/.test(q.result)) tasks.update(q.id, { result: null }, t);
+    else if (!why && q.result?.startsWith('waiting: ') && / (is (busy|off or asleep)|are off or asleep|any more: add it in Quota)/.test(q.result)) tasks.update(q.id, { result: null }, t);
   }
   const repos = new Set<string>(b.repos ?? []);
   for (const q of tasks.queued()) {
@@ -434,7 +505,9 @@ function heartbeat(b: any) {
     if (q.tools.length && !q.tools.every((c) => (b.connectors ?? []).includes(c))) continue;
     if (q.taskClass === 'ios' && !b.xcode) continue;
     const pin = pinnedTo(q);
-    if (pin ? pin !== host : q.host && q.host !== host && workerFresh(q.host)) continue; // the Mac the user said; else a retry prefers the one with its worktree
+    if (!hasLogin(q, b)) continue;
+    const there = !pin && q.host && q.host !== host ? workerFresh(q.host) : null;
+    if (pin ? pin !== host : there && (canTake(q, there) || unfinished(q))) continue; // the Mac the user said; else a retry prefers the one with its worktree
     if (!pin && serverTakes(q, host)) continue;
     // A session stays with the vendor that holds it when that vendor can run at all.
     let d = q.sessionId && q.vendor && !q.vendorPin && !q.tools.length ? planFor({ ...q, vendorPin: q.vendor }, b) : planFor(q, b);
@@ -447,17 +520,19 @@ function heartbeat(b: any) {
     const cfg = loadCfg();
     const more: Record<string, unknown> = {};
     each((f) => f.onPlan?.(ctx, q, d, more, b));
-    if (!tasks.claim(q.id, host, { vendor: d.pick.vendor, account: d.pick.account ?? null, model: d.pick.model, billing: d.pick.billing, result: null }, t)) continue;
+    const sameSession = (!q.host || q.host === host) && (!q.vendor || (q.vendor === d.pick.vendor && accountOf(q) === (d.pick.account ?? MAIN)));
+    // An agent that can't open the session gets the conversation instead, and a session and side chat of its own.
+    const recap = q.attempts > 0 && (!sameSession || !q.sessionId) ? recapOf(q.prompt, tasks.talk(q.id)) : undefined;
+    if (!tasks.claim(q.id, host, { ...(sameSession ? {} : { sessionId: null, sideSession: null }), vendor: d.pick.vendor, account: d.pick.account ?? null, model: d.pick.model, billing: d.pick.billing, result: null }, t)) continue;
     // What the user sent since it last ran becomes this turn's prompt. Its session lives on the Mac that ran it.
     const sent = tasks.takeMessages(q.id);
     const followup = sent.map((x) => x.text), followupFiles = sent.flatMap((x) => x.attachments);
-    const sameSession = (!q.host || q.host === host) && (!q.vendor || (q.vendor === d.pick.vendor && accountOf(q) === (d.pick.account ?? MAIN)));
     costs.start(q.id, d.taskClass, store.latest(), t, Object.fromEntries([d.reviewer, d.pick].filter((x) => x?.account).map((x) => [x.vendor, x.account])));
     tasks.addEvent(q.id, 'route', `${host}: ${d.pick.vendor}/${d.pick.model}${d.pick.account && d.pick.account !== MAIN ? ` as ${d.pick.account}` : ''} (${d.pick.billing}); reviewer ${d.reviewer ? `${d.reviewer.vendor}/${d.reviewer.model}` : 'none'}\n${d.reasons.join('\n')}`, t);
     return {
       ...extra,
       task: tasks.get(q.id),
-      plan: { ...d.pick, reviewer: d.reviewer, budgetUsd: d.budgetUsd ?? Math.min(5, overflowLeft(cfg)), followup, followupFiles, sameSession, ...more },
+      plan: { ...d.pick, reviewer: d.reviewer, budgetUsd: d.budgetUsd ?? Math.min(5, overflowLeft(cfg)), followup, followupFiles, sameSession, recap, ...more },
     };
   }
   return extra;
@@ -537,6 +612,7 @@ const ctx: Ctx = {
   notify,
   submit: (body) => submitTask({ ...body }, now()),
   verdict: (vendor) => verdicts(loadCfg())[vendor],
+  switchTo: (task, to) => switchTo(task, to, now()),
 };
 
 const SNAP_WINDOW = /^[a-z0-9_]{1,32}$/;
@@ -688,7 +764,8 @@ async function submitTask(b: any, t: number, from: string | null = null): Promis
   if (uncNote) tasks.addEvent(task.id, 'info', uncNote, t);
   if (repoWhy) tasks.addEvent(task.id, 'info', `${repoMode === 'new' ? 'no existing project fits' : repoMode === 'none' ? 'no repo needed' : repoMode === 'folder' ? `all of ${repo}` : repoMode === 'ask' ? `best guess ${repo || 'no repo'}` : `picked ${repo}`}: ${repoWhy}`, t);
   tasks.addEvent(task.id, 'info', `submitted: ${where}, class ${cls}${pin ? `, pinned to ${pin}${modelPin ? ` · ${modelPin}` : ''}` : ''}${effort ? `, ${effort} effort` : ''}${mode !== 'ask' ? `, ${mode} mode${picked?.why ? ` because ${picked.why}` : ''}` : ''}${tools.length ? `, with ${tools.join(', ')}` : ''}${attachments.length ? `, ${attachments.length} file${attachments.length > 1 ? 's' : ''} attached` : ''}`, t);
-  place(task, task.prompt, from, t);
+  if (!pin && !b.race && !b.split && !b._multi && !b.parent && !b.automation) switchBy(task, task.prompt, t);
+  place(tasks.get(task.id)!, task.prompt, from, t);
   each((f) => f.onStatus?.(ctx, task, ''));
   each((f) => f.onSubmit?.(ctx, task, b));
   return tasks.get(task.id) ?? task;
@@ -797,7 +874,7 @@ async function handleTasks(req: IncomingMessage, res: ServerResponse, p: string,
       const prompt = String(b.prompt ?? task.prompt).trim().slice(0, 20000) || task.prompt;
       const picked = task.modeAuto ? await judge.pick(prompt) : null;
       // A copy of a task still waiting on 'which project' goes with its best guess.
-      const copy = tasks.create({ repo: task.repo, repoMode: task.repoMode === 'ask' ? (task.repo ? 'guess' : 'none') : task.repoMode, prompt, taskClass: task.taskClass, vendorPin: task.vendorPin, modelPin: task.modelPin, effort: task.effort,
+      const copy = tasks.create({ repo: task.repo, repoMode: task.repoMode === 'ask' ? (task.repo ? 'guess' : 'none') : task.repoMode, prompt, taskClass: task.taskClass, vendorPin: task.vendorPin, modelPin: task.modelPin, effort: task.effort, accountPin: task.accountPin,
         mode: picked?.mode ?? task.mode, modeAuto: task.modeAuto, tools: task.tools, attachments: copyUploads(task.attachments, t) }, t);
       tasks.addEvent(copy.id, 'info', `submitted: a new run of #${id}`, t);
       place(copy, prompt, hostAt.get(addressOf(req)) ?? null, t);
@@ -836,6 +913,7 @@ async function handleTasks(req: IncomingMessage, res: ServerResponse, p: string,
       const mode = mine ?? (picked && (smart || picked.mode === 'bypass') ? picked.mode : null);
       if (mine || smart) tasks.update(id, { modeAuto: smart }, t);
       if (mode && mode !== cur.mode) { tasks.update(id, { mode }, t); tasks.addEvent(id, 'info', `mode: ${cur.mode} → ${mode}${picked?.why ? ` because ${picked.why}` : ''}`, t); }
+      switchBy(tasks.get(id)!, text, t);
       place(tasks.get(id)!, text, hostAt.get(addressOf(req)) ?? null, t);
       const message = tasks.addMessage(id, kind, text, t, attachments);
       runAgain(cur, t);
@@ -890,8 +968,8 @@ async function handleTasks(req: IncomingMessage, res: ServerResponse, p: string,
       // While the agent is in a turn its worker takes the user's messages here; otherwise they wait for the next run.
       // Between openings (opening: false) it gets only those sent "now": the rest stay here, where the user can still
       // take them back. A worker from before openings takes them all.
-      // Once the user moved the task to another Mac they wait for the run there.
-      const moving = !!task.host && (pinnedTo(task) ?? task.host) !== task.host;
+      // Once the user moved the task to another Mac, agent or login they wait for the run there.
+      const moving = switching(task) || (!!task.host && (pinnedTo(task) ?? task.host) !== task.host);
       // back: ones it can't give to this turn, which wait here again; skip: those, until the turn is over.
       const back = (Array.isArray(b.back) ? b.back : []).filter((x: any) => tasks.handBack(Number(x), id)).length;
       const skip = (Array.isArray(b.skip) ? b.skip : []).map(Number).filter(Number.isInteger);

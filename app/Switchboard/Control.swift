@@ -21,8 +21,11 @@ struct VendorModels: Decodable, Hashable {
     let efforts: [String]
     /// An extra source (OpenRouter, a local model…): it always needs a model and takes no effort.
     let extra: Bool
+    let name: String
+    /// Its logins on the workers, the ordinary one first; none when no worker has it (or the daemon is older).
+    let accounts: [String]
 
-    enum CodingKeys: String, CodingKey { case id, models, efforts, extra }
+    enum CodingKeys: String, CodingKey { case id, models, efforts, extra, name, accounts }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -30,7 +33,15 @@ struct VendorModels: Decodable, Hashable {
         models = (try? c.decodeIfPresent([Model].self, forKey: .models)) ?? []
         efforts = (try? c.decodeIfPresent([String].self, forKey: .efforts)) ?? []
         extra = (try? c.decodeIfPresent(Bool.self, forKey: .extra)) ?? false
+        name = (try? c.decodeIfPresent(String.self, forKey: .name)) ?? id
+        accounts = (try? c.decodeIfPresent([String].self, forKey: .accounts)) ?? []
     }
+}
+
+/// Who can do a task's next turn: an agent, or one of its logins. `id` is "claude" or "claude/harvard".
+struct Agent: Hashable, Identifiable {
+    let id: String
+    let name: String
 }
 
 struct ModelsResp: Decodable {
@@ -61,6 +72,27 @@ final class Catalog: ObservableObject {
         if vendor.isEmpty { return efforts }
         guard let v = self.vendor(vendor), !v.extra else { return [] }
         return v.efforts
+    }
+
+    /// The agent and login a task's next turn goes to: the ones you chose, or the agent at work.
+    func agent(of task: TaskItem) -> String {
+        let vendor = task.vendorPin ?? task.vendor ?? ""
+        return task.accountPin.map { "\(vendor)/\($0)" } ?? vendor
+    }
+
+    /// Who a task can carry on with; empty when there is no choice (connectors keep a task on Claude).
+    func agents(for task: TaskItem) -> [Agent] {
+        let now = agent(of: task)
+        guard !now.isEmpty, task.tools.isEmpty, task.group == nil else { return [] }
+        var all = vendors.filter { !$0.extra && !$0.accounts.isEmpty }.flatMap { v in
+            [Agent(id: v.id, name: v.name)] + (v.accounts.count > 1 ? v.accounts.map { Agent(id: "\(v.id)/\($0)", name: "\(v.name) · \($0)") } : [])
+        }
+        guard !all.isEmpty else { return [] }
+        if !all.contains(where: { $0.id == now }) {
+            let id = task.vendorPin ?? task.vendor ?? ""
+            all.insert(Agent(id: now, name: [vendor(id)?.name ?? id, task.accountPin].compactMap { $0 }.joined(separator: " · ")), at: 0)
+        }
+        return all.count > 1 ? all : []
     }
 
     func load(_ store: Store) async {
@@ -154,6 +186,13 @@ extension Store {
         await clearing(question: question, unsent: kept) {
             let _: Empty = try await request("/api/questions/\(question)/answer", method: "POST", body: ["answers": body])
         }
+    }
+
+    /// Who does a task's next turn: "claude", or "claude/harvard" for one of its logins.
+    func setAgent(task: Int, _ agent: String) async throws {
+        let parts = agent.split(separator: "/", maxSplits: 1).map(String.init)
+        let _: Empty = try await request("/api/tasks/\(task)/model", method: "POST", body: ["vendor": parts[0], "account": parts.count > 1 ? parts[1] : "auto"])
+        await refresh()
     }
 
     /// The model or the effort for a task's next turn; "" goes back to Auto. A nil one is left as it is.
@@ -424,15 +463,24 @@ struct NextTurnChips: View {
     /// What was just picked, shown until the daemon has it.
     @State private var modelPick: String?
     @State private var effortPick: String?
+    @State private var agentPick: String?
 
-    private var vendorId: String { task.vendor ?? task.vendorPin ?? "" }
+    private var vendorId: String { agentPick.map { String($0.prefix { $0 != "/" }) } ?? task.vendorPin ?? task.vendor ?? "" }
 
     var body: some View {
         let vendor = catalog.vendor(vendorId)
-        let model = modelPick ?? task.modelPin ?? ""
+        let model = agentPick == nil ? modelPick ?? task.modelPin ?? "" : ""
         let effort = effortPick ?? task.effort ?? ""
         let efforts = catalog.efforts(for: vendorId)
+        let agents = catalog.agents(for: task), agent = agentPick ?? catalog.agent(of: task)
         Group {
+            if !agents.isEmpty {
+                ChipMenu(icon: "arrow.triangle.branch", text: agents.first { $0.id == agent }?.name ?? agent, selection: Binding(get: { agent }, set: { setAgent($0, from: agent) })) {
+                    ForEach(agents) { Text($0.name).tag($0.id) }
+                }
+                .help("Who carries on from the next turn")
+                .accessibilityLabel("Agent for the next turn")
+            }
             if let vendor {
                 // A model picked by hand that the vendor doesn't list (an alias, say) stays in the menu.
                 let ids = (model.isEmpty || vendor.models.contains { $0.id == model } ? [] : [model]) + vendor.models.map(\.id)
@@ -453,6 +501,15 @@ struct NextTurnChips: View {
                 .help("How hard it thinks from the next turn on")
                 .accessibilityLabel("Effort for the next turn")
             }
+        }
+    }
+
+    private func setAgent(_ agent: String, from old: String) {
+        guard agent != old else { return }
+        agentPick = agent
+        Task {
+            _ = await run { try await store.setAgent(task: task.id, agent) }
+            agentPick = nil
         }
     }
 

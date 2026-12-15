@@ -234,6 +234,8 @@ struct TaskItem: Decodable, Identifiable, Hashable {
     let taskClass: String
     let vendorPin: String?
     let modelPin: String?
+    /// The login you chose for its agent; nil leaves that to the quota.
+    let accountPin: String?
     let status: String
     let host: String?
     let vendor: String?
@@ -271,7 +273,7 @@ struct TaskItem: Decodable, Identifiable, Hashable {
 
     enum CodingKeys: String, CodingKey {
         case repoMode
-        case id, createdAt, updatedAt, repo, prompt, taskClass, vendorPin, modelPin, status, host, vendor, model, branch, result, url
+        case id, createdAt, updatedAt, repo, prompt, taskClass, vendorPin, modelPin, accountPin, status, host, vendor, model, branch, result, url
         case sentMode = "mode", sentTools = "tools", sideSession, modeAuto
         case named = "title", pinned, archived, attachments, usage, diffStat, effort, parent, group
     }
@@ -287,6 +289,7 @@ struct TaskItem: Decodable, Identifiable, Hashable {
         taskClass = try c.decode(String.self, forKey: .taskClass)
         vendorPin = try c.decodeIfPresent(String.self, forKey: .vendorPin)
         modelPin = try c.decodeIfPresent(String.self, forKey: .modelPin)
+        accountPin = (try? c.decodeIfPresent(String.self, forKey: .accountPin)) ?? nil
         status = try c.decode(String.self, forKey: .status)
         host = try c.decodeIfPresent(String.self, forKey: .host)
         vendor = try c.decodeIfPresent(String.self, forKey: .vendor)
