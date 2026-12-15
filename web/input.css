@@ -1,22 +1,37 @@
 /* Dictation and link chips (web/input.js). Same palette as the rest: ink on warm neutrals, no new colours. */
 
-/* The microphone in a composer. Off, it is an outline like the buttons beside it. Pressed, it widens and says
-   "Starting…"; once the microphone is open it is solid red and says "Listening", and its box is outlined in red. */
-.mic { --rec: #c23f36; --rec-ink: #fff; }
-@media (prefers-color-scheme: dark) { .mic { --rec: #f0685e; --rec-ink: #1b0b09; } }
-.mic .bars, .mic .says { display: none; }
+.mic .says, .dictation-controls { display: none; }
 .ghost.mic.on { width: auto; gap: 6px; padding: 0 11px 0 9px; font-family: inherit; font-size: 13px; background: color-mix(in srgb, var(--text) 10%, transparent); color: var(--text); }
 .mic.on .says { display: inline; }
-.ghost.mic.live, .ghost.mic.live:hover { background: var(--rec); color: var(--rec-ink); }
-.mic.live .ic { display: none; }
-.mic.live .bars { display: inline-flex; align-items: center; gap: 2px; height: 14px; }
-.mic .bars span { width: 2.5px; height: 100%; border-radius: 2px; background: currentColor; scale: 1 0.25; transition: scale 0.15s; }
-.mic.heard .bars span { animation: micbar 0.7s ease-in-out infinite alternate; }
-.mic.heard .bars span:nth-child(1) { animation-delay: -0.5s; } .mic.heard .bars span:nth-child(2) { animation-delay: -0.2s; }
-.mic.heard .bars span:nth-child(3) { animation-delay: -0.65s; } .mic.heard .bars span:nth-child(4) { animation-delay: -0.35s; }
-@keyframes micbar { from { scale: 1 0.3; } to { scale: 1 1; } }
-.composer.hearing, .composer.hearing:focus-within { box-shadow: 0 0 0 1.5px var(--bad), 0 0 0 5px color-mix(in srgb, var(--bad) 14%, transparent); }
-@media (prefers-reduced-motion: reduce) { .mic.heard .bars span { animation: none; scale: 1 0.8; } }
+
+.composer.hearing { border-radius: 26px; }
+#ask.hearing textarea { min-height: 76px; }
+#say.hearing textarea { min-height: 42px; }
+.composer.hearing .chips { flex-wrap: nowrap; gap: 8px; }
+.composer.hearing .chips > :not(.dictation-controls, .send) { display: none; }
+.hearing .dictation-controls { display: flex; flex: 1; min-width: 0; align-items: center; gap: 12px; }
+.hearing .dictation-controls button, .hearing .send { flex: none; width: 44px; height: 44px; }
+.dictation-controls button {
+  display: grid; place-items: center; border: 0; padding: 0; color: var(--text);
+  background: color-mix(in srgb, var(--text) 5%, var(--surface));
+}
+.dictation-controls button:hover { background: var(--inset); }
+.dictation-cancel .ic, .hearing .send svg { width: 21px; height: 21px; }
+.dictation-stop span { width: 13px; height: 13px; border-radius: 3px; background: currentColor; }
+.dictation-wave { display: flex; flex: 1; justify-content: center; align-items: center; gap: clamp(2px, 0.65vw, 5px); min-width: 0; height: 24px; overflow: hidden; color: var(--text); }
+.dictation-wave span { flex: 0 0 clamp(3px, 0.6vw, 4px); height: 4px; border-radius: 4px; background: currentColor; opacity: 0.6; }
+.dictation-wave span:nth-child(8n + 1) { --peak: 8px; }
+.dictation-wave span:nth-child(8n + 2), .dictation-wave span:nth-child(8n + 7) { --peak: 12px; }
+.dictation-wave span:nth-child(8n + 3), .dictation-wave span:nth-child(8n + 6) { --peak: 17px; }
+.dictation-wave span:nth-child(8n + 4), .dictation-wave span:nth-child(8n + 5) { --peak: 20px; }
+.heard .dictation-wave span:nth-child(n + 7) { animation: dictation-wave 0.8s var(--delay) ease-in-out infinite alternate; }
+@keyframes dictation-wave {
+  from { height: calc(var(--peak, 5px) * 0.55); opacity: 0.85; }
+  to { height: var(--peak, 5px); opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .heard .dictation-wave span:nth-child(n + 7) { animation: none; height: var(--peak, 5px); opacity: 1; }
+}
 
 /* A page that was read for the agent, under the message that linked to it: the attachment chip, as a link. */
 .sent.links { margin: 6px 0 0 auto; }

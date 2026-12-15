@@ -55,6 +55,7 @@ final class Dictation: ObservableObject {
     private var heard = Heard()
     private var other = ""
     private var wrote = ""
+    private var before = ""
     private var help = DictationHelp(names: []) { _, _, _ in nil }
 
     private init() {
@@ -173,6 +174,13 @@ final class Dictation: ObservableObject {
         anchor()
     }
 
+    /// Discards the current dictation while preserving the draft at the last edit.
+    func cancel() {
+        guard owner != nil else { return }
+        if target?.wrappedValue == wrote { put(before) }
+        drop()
+    }
+
     /// Ends it at once. What is in the box stays as it is.
     func drop() {
         if #available(iOS 26, macOS 26, *), let listener = session as? Listener { listener.cancel() }
@@ -205,6 +213,7 @@ final class Dictation: ObservableObject {
         let text = target.wrappedValue
         splice = Splice(text: text, caret: Caret.range(in: text))
         wrote = text
+        before = text
     }
 
     private func got(_ piece: String, final: Bool) {
@@ -455,19 +464,15 @@ private extension UIResponder {
 }
 #endif
 
-/// The microphone in a composer, next to the paperclip. Tap to start, tap again (or Esc) to stop; or hold it
-/// while talking and let go. Off, it is an outline like the buttons beside it. Pressed, it widens and says
-/// "Starting…"; once sound comes in it is solid red and says "Listening", with bars that follow the voice. Stopped, it
-/// says "Tidying…" for the moment it takes to put the words right.
+/// Tap the microphone to dictate, or hold it and release to stop.
 struct MicButton: View {
     @Binding var text: String
-    /// The microphone is on for this box, which then outlines itself.
+    /// The composer is showing its recording controls.
     @Binding var hearing: Bool
     /// Beside the text rather than under it: it doesn't widen to say what the box says too.
     var brief = false
     @EnvironmentObject private var store: Store
     @ObservedObject private var dictation = Dictation.shared
-    @Environment(\.accessibilityReduceMotion) private var still
     @State private var id = UUID()
     @State private var over = false
     /// A press that is being held to talk.
@@ -483,23 +488,19 @@ struct MicButton: View {
     var body: some View {
         Button { if !holding { toggle() } } label: {
             HStack(spacing: 6) {
-                if live {
-                    MicBars(level: still ? 0.4 : dictation.level)
-                } else {
-                    Image(systemName: "mic")
-                }
+                Image(systemName: "mic")
                 if let says, !brief || dictation.fetching { Text(says).fontWeight(.medium) }
             }
             .frame(minWidth: brief ? 28 : nil, minHeight: brief ? 28 : nil)
             .font(.callout)
-            .foregroundStyle(live ? Theme.recInk : Theme.text)
+            .foregroundStyle(Theme.text)
             .padding(.horizontal, 8)
             .padding(.vertical, Theme.tap)
             .contentShape(shape)
         }
         .buttonStyle(.plain)
         .fixedSize()
-        .background(live ? Theme.rec : Theme.text.opacity(on || tidying ? 0.1 : over ? 0.07 : 0), in: shape)
+        .background(Theme.text.opacity(on || tidying ? 0.1 : over ? 0.07 : 0), in: shape)
         .onPointer { over = $0 }
         // Held for a moment it listens until let go; a plain tap is the button's own.
         .simultaneousGesture(
@@ -530,6 +531,7 @@ struct MicButton: View {
         .accessibilityAddTraits(on ? .isSelected : [])
         .onChange(of: text) { dictation.changed(text, for: id) }
         .onChange(of: live) { hearing = live }
+        .accessibilityHidden(live)
         .onChange(of: dictation.problem) { showProblem = dictation.problem != nil && dictation.problemFor == id }
         .onDisappear { if on { dictation.stop() } }
         .task { await store.loadDictationNames() }
@@ -549,21 +551,51 @@ struct MicButton: View {
     }
 }
 
-/// Four bars as tall as the voice is loud: short and still in a quiet room.
-private struct MicBars: View {
-    let level: Double
-    private static let shape = [0.65, 1, 0.8, 0.5]
+/// The recording actions between the draft and the send button.
+struct DictationControls: View {
+    @ObservedObject private var dictation = Dictation.shared
+    @Environment(\.accessibilityReduceMotion) private var still
+
+    private static let profile: [Double] = [
+        0, 0, 0, 0, 0, 0.15, 0.75, 0.9, 1, 1, 0.75, 0.12, 0, 0.6, 0.74, 0.65,
+        0.4, 0.62, 0.68, 0.7, 0.25, 0.15, 0.51, 0.23, 0.67, 0.56, 0.5, 0.47, 0.35, 0.22
+    ]
 
     var body: some View {
-        // A quiet room reads about 0.15, someone talking at the desk 0.4 and up.
-        let loud = min(1, max(0, (level - 0.18) / 0.4))
-        HStack(spacing: 2) {
-            ForEach(Self.shape.indices, id: \.self) { i in
-                Capsule().frame(width: 2.5, height: 3.5 + 10.5 * loud * Self.shape[i])
+        let loudness = min(1, max(0, (dictation.level - 0.18) / 0.4))
+        let level = still && loudness > 0 ? 0.65 : loudness
+        HStack(spacing: 10) {
+            control("xmark", label: "Cancel dictation") { dictation.cancel() }
+            HStack(spacing: 2) {
+                ForEach(Self.profile.indices, id: \.self) { index in
+                    let lift = level * Self.profile[index]
+                    Capsule()
+                        .fill(Theme.text.opacity(0.55 + 0.45 * lift))
+                        .frame(maxWidth: 4)
+                        .frame(height: 3 + 19 * lift)
+                        .frame(maxWidth: .infinity)
+                }
             }
+            .frame(maxWidth: 290)
+            .frame(maxWidth: .infinity)
+            .frame(height: 24)
+            .animation(still ? nil : .easeOut(duration: 0.12), value: level)
+            .accessibilityLabel("Listening")
+            control("stop.fill", label: "Stop dictation") { dictation.stop() }
         }
-        .frame(height: 14)
-        .animation(.easeOut(duration: 0.12), value: loud)
-        .accessibilityHidden(true)
+    }
+
+    private func control(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 17, weight: .medium))
+                .foregroundStyle(Theme.text)
+                .frame(width: 44, height: 44)
+                .background(Theme.text.opacity(0.045), in: Circle())
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+        .help(label)
     }
 }

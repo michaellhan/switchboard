@@ -37,7 +37,7 @@
   };
 
   // ---- dictation: a microphone in each composer, the browser's own speech recognition ----
-  // Click to start, click again (or Esc) to stop; or hold the button while talking. Words go in where the cursor
+  // Click to start, use the stop button (or Esc) to stop; or hold the button while talking. Words go in where the cursor
   // is, as they are heard. The Web Speech API only exists on a secure page (https, or localhost), so on plain
   // http there is no button. Where the browser can recognise speech on the device itself, that is asked for.
   // When it stops, the daemon puts the words right (src/dictate.ts): misheard names, fillers, "no wait, I mean".
@@ -52,6 +52,7 @@
   // the middle of a phrase, so the rest of that phrase follows what they typed.
   function anchor(s, typed) {
     const v = s.ta.value, a = s.ta.selectionStart ?? v.length, b = s.ta.selectionEnd ?? a;
+    s.before = v; s.selection = [a, b];
     s.prefix = v.slice(0, a); s.suffix = v.slice(b); s.wrote = v;
     s.from = s.count; s.cut = 0; s.said = '';
     if (typed && s.open >= 0 && s.count > 0) { s.from = s.count - 1; s.cut = s.open; }
@@ -63,29 +64,44 @@
     s.ta.setSelectionRange(head.length, head.length);
     s.ta.dispatchEvent(new Event('input', { bubbles: true })); // the box grows, the draft is kept, Send wakes up
   }
-  // How the button and its box look. '' : a plain microphone, nothing is listening. 'starting': pressed, but no audio
-  // is taken yet (the browser may be asking). 'listening': the microphone is open, so the button is red and says so,
-  // the box is outlined and an empty one reads "Listening…". The bars only move while something is heard.
   const LOOK = { '': ['Dictate', 'Dictate (click, or hold while you talk)'], starting: ['Starting…', 'Starting the microphone. Click or press Esc to stop'],
-    listening: ['Listening', 'The microphone is on. Click or press Esc to stop'], tidying: ['Tidying…', 'Putting the words right'] };
+    listening: ['Listening', 'The microphone is on'], tidying: ['Tidying…', 'Putting the words right'] };
   function face(s, look) {
     const box = s.ta.closest('.composer'), [label, title] = LOOK[look];
     clearTimeout(s.quiet);
-    s.btn.classList.remove('heard');
+    box.classList.remove('heard');
     s.btn.classList.toggle('on', !!look);
-    s.btn.classList.toggle('live', look === 'listening');
     s.btn.querySelector('.says').textContent = look ? label : '';
-    s.btn.setAttribute('aria-label', look && look !== 'tidying' ? `${label}. Stop dictation` : label);
+    s.btn.setAttribute('aria-label', look === 'starting' ? 'Starting. Stop dictation' : label);
     s.btn.title = title;
-    box.classList.toggle('hearing', look === 'listening');
-    s.ta.placeholder = look === 'listening' ? 'Listening…' : s.ta.dataset.hint;
+    const listening = look === 'listening';
+    const restoreFocus = !listening && box.querySelector('.dictation-controls').contains(document.activeElement);
+    box.classList.toggle('hearing', listening);
+    s.ta.placeholder = listening ? 'Listening…' : s.ta.dataset.hint;
+    if (s.ta.id === 'msg') sayReady();
+    if (restoreFocus) s.btn.focus();
   }
-  // Something was heard: the bars move, and settle when nothing more comes.
+  // The browser reports speech activity, so the waveform moves when speech is heard.
   function heard(s) {
     if (live !== s || s.stopping) return;
-    s.btn.classList.add('heard');
+    const box = s.ta.closest('.composer');
+    box.classList.add('heard');
     clearTimeout(s.quiet);
-    s.quiet = setTimeout(() => s.btn.classList.remove('heard'), 900);
+    s.quiet = setTimeout(() => box.classList.remove('heard'), 900);
+  }
+  function cancel(s) {
+    const { ta, before, selection, wrote } = s;
+    live = null;
+    s.ended = true;
+    clearInterval(s.watch);
+    try { s.rec.abort(); } catch {}
+    if (ta.value === wrote) {
+      ta.value = before;
+      ta.setSelectionRange(...selection);
+      ta.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    face(s, '');
+    s.end();
   }
   // Stop listening. What was already heard still arrives and is written; the session ends when the browser says so.
   function stop() {
@@ -148,7 +164,7 @@
       s.open = last && !last.isFinal ? last[0].transcript.length : -1; // how much of the phrase in progress is written
       write(s, said);
     };
-    rec.onerror = (e) => { if (WHY[e.error]) toast(WHY[e.error]); };
+    rec.onerror = (e) => { if (live === s && WHY[e.error]) toast(WHY[e.error]); };
     rec.onend = () => tidy(s);
     // A message sent while it listens empties the box without a keystroke: that ends it too.
     s.watch = setInterval(() => { if (live !== s) clearInterval(s.watch); else if (ta.value !== s.wrote && !ta.value.trim()) stop(); }, 300);
@@ -162,16 +178,26 @@
   function addMic(w, ta) {
     const btn = document.createElement('button');
     btn.type = 'button'; btn.className = 'ghost sq mic'; btn.id = 'mic-' + w;
-    btn.innerHTML = `${MIC}<span class="bars" aria-hidden="true"><span></span><span></span><span></span><span></span></span><span class="says"></span>`;
+    btn.innerHTML = `${MIC}<span class="says"></span>`;
     ta.dataset.hint = ta.placeholder; // what the empty box says when it isn't listening (drawReply changes it)
     [, btn.title] = LOOK['']; btn.setAttribute('aria-label', LOOK[''][0]);
     $('file-' + w).after(btn);
+    const controls = document.createElement('div');
+    controls.className = 'dictation-controls core';
+    const bars = Array.from({ length: 32 }, (_, i) => `<span style="--delay: -${(i * 137) % 790}ms"></span>`).join('');
+    controls.innerHTML = `<button type="button" class="dictation-cancel" aria-label="Cancel dictation" title="Cancel dictation"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 2l12 12M14 2L2 14"/></svg></button>
+      <span class="dictation-wave" role="status" aria-label="Listening">${bars}</span>
+      <button type="button" class="dictation-stop" aria-label="Stop dictation" title="Stop dictation"><span aria-hidden="true"></span></button>`;
+    btn.before(controls);
+    controls.querySelector('.dictation-cancel').onclick = () => { if (mine()) cancel(live); };
+    controls.querySelector('.dictation-stop').onclick = () => { if (mine()) stop(); };
     const mine = () => live && live.btn === btn && !live.stopping;
     // A press starts it at once, so holding the button works: let go after more than half a second and it stops.
     let pressed = 0, began = false;
     btn.addEventListener('pointerdown', (e) => {
       if (e.button) return;
       e.preventDefault(); // the cursor stays in the box
+      btn.setPointerCapture(e.pointerId);
       began = !mine(); pressed = Date.now();
       if (began) start(ta, btn);
     });

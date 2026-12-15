@@ -207,7 +207,8 @@ struct ComposeView: View {
                 #endif
             HStack(alignment: .bottom, spacing: 8) {
                 // The chips wrap onto a second row rather than run out of the box.
-                Flow(spacing: 2, lineSpacing: 4) {
+                ZStack {
+                    Flow(spacing: 2, lineSpacing: 4) {
                         AttachButton(uploads: uploads)
                         MicButton(text: $prompt, hearing: $hearing)
                         OptionsToggle(on: $more)
@@ -284,9 +285,14 @@ struct ComposeView: View {
                         }
                         if !uncModels.isEmpty, more || uncOn { uncSwitch }
                         if multiOk, more || !multi.isEmpty { MultiChips(pick: $multi, ask: $raceAsk) }
+                    }
+                    .frame(height: hearing ? 0 : nil)
+                    .opacity(hearing ? 0 : 1)
+                    .accessibilityHidden(hearing)
+                    if hearing { DictationControls() }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                Button { submit() } label: { SendFace(ready: ready, busy: busy) }
+                Button { submit() } label: { SendFace(ready: ready, busy: busy, dictating: hearing) }
                 .buttonStyle(.plain)
                 .disabled(!ready || busy)
                 .keyboardShortcut(.return, modifiers: .command)

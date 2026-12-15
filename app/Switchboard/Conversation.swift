@@ -543,7 +543,7 @@ struct ReplyBox: View {
     private var live: Bool { task.isLive }
     private var trimmed: String { draft.trimmingCharacters(in: .whitespacesAndNewlines) }
     /// While it works and the box is empty, the button stops the task; a message later picks the session back up.
-    private var stops: Bool { live && trimmed.isEmpty && uploads.isEmpty }
+    private var stops: Bool { live && !hearing && trimmed.isEmpty && uploads.isEmpty }
     /// There is text or a file to send, and every file is up.
     private var canSend: Bool { (!trimmed.isEmpty || !uploads.ids.isEmpty) && uploads.settled }
 
@@ -582,8 +582,12 @@ struct ReplyBox: View {
                         }
                         #endif
                     // On a phone the microphone is always here, one tap away, and stays put while it listens.
-                    if sizeClass == .compact { MicButton(text: $draft, hearing: $hearing, brief: true) }
-                    if compactIdle || replyToolsOpen { replyToolsButton }
+                    if sizeClass == .compact {
+                        MicButton(text: $draft, hearing: $hearing, brief: true)
+                            .frame(width: hearing ? 0 : nil, height: hearing ? 0 : nil)
+                            .opacity(hearing ? 0 : 1)
+                    }
+                    if !hearing && (compactIdle || replyToolsOpen) { replyToolsButton }
                 }
                 if !collapsed { replyActions }
             }
@@ -651,19 +655,25 @@ struct ReplyBox: View {
 
     private var replyActions: some View {
         HStack(alignment: .bottom, spacing: 8) {
-            Flow(spacing: 2, lineSpacing: 4) {
-                AttachButton(uploads: uploads)
-                if sizeClass != .compact { MicButton(text: $draft, hearing: $hearing) }
-                if !replyToolsOpen { OptionsToggle(on: $more) }
-                if more || replyToolsOpen { PromptsChip(text: $draft, commands: commands) }
-                if more || replyToolsOpen || mode != "auto" { modeChip }
-                if more || replyToolsOpen || !(task.modelPin ?? "").isEmpty || !(task.effort ?? "").isEmpty {
-                    NextTurnChips(task: task, run: run)
+            ZStack {
+                Flow(spacing: 2, lineSpacing: 4) {
+                    AttachButton(uploads: uploads)
+                    if sizeClass != .compact { MicButton(text: $draft, hearing: $hearing) }
+                    if !replyToolsOpen { OptionsToggle(on: $more) }
+                    if more || replyToolsOpen { PromptsChip(text: $draft, commands: commands) }
+                    if more || replyToolsOpen || mode != "auto" { modeChip }
+                    if more || replyToolsOpen || !(task.modelPin ?? "").isEmpty || !(task.effort ?? "").isEmpty {
+                        NextTurnChips(task: task, run: run)
+                    }
                 }
+                .frame(height: hearing ? 0 : nil)
+                .opacity(hearing ? 0 : 1)
+                .accessibilityHidden(hearing)
+                if hearing { DictationControls() }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             Button { Task { if stops { await stop() } else { await send(now: false) } } } label: {
-                SendFace(ready: stops || canSend, busy: sending, stop: stops)
+                SendFace(ready: stops || canSend, busy: sending, stop: stops, dictating: hearing)
             }
             .buttonStyle(.plain)
             .disabled(sending || (!canSend && !stops))

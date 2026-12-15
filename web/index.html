@@ -1310,7 +1310,7 @@ function drawReply(t, messages, live) {
 }
 // While it works and the box is empty, the button stops the task; a message later picks the session back up.
 function sayReady() {
-  const empty = !$('msg').value.trim() && !picked.say.length, b = $('saysend'), stop = openLive && empty;
+  const empty = !$('msg').value.trim() && !picked.say.length, b = $('saysend'), stop = openLive && empty && !$('say').classList.contains('hearing');
   b.classList.toggle('stop', stop);
   b.disabled = (empty && !stop) || attBusy('say');
   if (open) { if ($('msg').value) localStorage['sbDraft' + open] = $('msg').value; else delete localStorage['sbDraft' + open]; }
@@ -1324,12 +1324,12 @@ async function stopTask() {
 }
 // `as`: what a command sends in place of what is typed ({ text, mode }, web/commands.js).
 async function say(now, as) {
-  const to = open;
-  if (!as && window.heardOut && !(await heardOut($('msg')) && open === to)) return;
+  const to = open, hearing = $('say').classList.contains('hearing');
+  if (!as && window.heardOut && (!(await heardOut($('msg'))) || open !== to)) return;
   const text = as ? as.text : $('msg').value.trim(), files = attIds('say');
   if (!open || attBusy('say')) return;
   if (!as && text && slash.run('say', text)) return;
-  if (!text && !files.length) { if (openLive) stopTask(); return; }
+  if (!text && !files.length) { if (openLive && !hearing) stopTask(); return; }
   $('saysend').disabled = true;
   try {
     await api(`/api/tasks/${open}/message`, { method: 'POST', body: JSON.stringify({ text, how: now && openLive ? 'now' : 'queue', attachments: files, mode: as && as.mode }) });

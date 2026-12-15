@@ -41,9 +41,6 @@ enum Theme {
     static let ok = Color(light: 0x2F9E63, dark: 0x4CC38A)
     static let warn = Color(light: 0xC0810B, dark: 0xE5B045)
     static let bad = Color(light: 0xD1483E, dark: 0xF0685E)
-    /// The microphone is on: the button's fill and what is written on it.
-    static let rec = Color(light: 0xC23F36, dark: 0xF0685E)
-    static let recInk = Color(light: 0xFFFFFF, dark: 0x1B0B09)
 
     /// Vertical padding of buttons and chips: taller on iPhone so they reach a 44pt touch target.
     #if os(iOS)
@@ -341,6 +338,7 @@ struct SendFace: View {
     let ready: Bool
     let busy: Bool
     var stop = false
+    var dictating = false
 
     #if os(macOS)
     private static let size: CGFloat = 32
@@ -355,11 +353,11 @@ struct SendFace: View {
             } else if stop {
                 RoundedRectangle(cornerRadius: 2.5, style: .continuous).frame(width: 11, height: 11)
             } else {
-                Image(systemName: "arrow.up").font(.system(size: 13, weight: .bold))
+                Image(systemName: "arrow.up").font(.system(size: dictating ? 19 : 13, weight: dictating ? .medium : .bold))
             }
         }
         .foregroundStyle(Theme.bg)
-        .frame(width: Self.size, height: Self.size)
+        .frame(width: dictating ? 44 : Self.size, height: dictating ? 44 : Self.size)
         .background(Theme.text.opacity(ready && !busy ? 1 : 0.25), in: Circle())
         #if os(iOS)
         .frame(width: 44, height: 44)
@@ -472,14 +470,13 @@ extension View {
     }
 
     /// The box a composer's text and chips sit in: a hairline that darkens while it has the keyboard, and a soft
-    /// shadow that lifts it off the page. `hearing`: it is taking dictation, so it is outlined in red.
+    /// shadow that lifts it off the page.
     func composerBox(focused: Bool, hearing: Bool = false) -> some View {
-        self.background {
-            RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Theme.surface)
-                .shadow(color: .black.opacity(0.05), radius: 16, y: 6)
+        let outline = RoundedRectangle(cornerRadius: hearing ? 26 : 16, style: .continuous)
+        return self.background {
+            outline.fill(Theme.surface).shadow(color: .black.opacity(0.05), radius: 16, y: 6)
         }
-        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(hearing ? Theme.bad : focused ? Theme.faint : Theme.rule, lineWidth: hearing ? 1.5 : 1))
-        .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(Theme.bad.opacity(hearing ? 0.14 : 0)).padding(-4))
+        .overlay(outline.strokeBorder(focused ? Theme.faint : Theme.rule, lineWidth: 1))
     }
 
     /// A small text button's touch area: grown to about 44pt on an iPhone, without moving what is around it.
