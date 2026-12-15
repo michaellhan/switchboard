@@ -412,11 +412,38 @@ struct SessionMessage: Decodable, Identifiable, Hashable {
     let answer: String?
     let answeredAt: Double?
     let attachments: [Attachment]
+    /// A Mac has it, but it isn't in the conversation yet.
+    let delivering: Bool
 
     /// The words the user typed: the daemon fills in "See the attached." for files sent on their own.
     var written: String { !attachments.isEmpty && text == "See the attached." ? "" : text }
 
-    enum CodingKeys: String, CodingKey { case id, taskId, at, kind, text, state, answer, answeredAt, attachments }
+    enum CodingKeys: String, CodingKey { case id, taskId, at, kind, text, state, answer, answeredAt, attachments, delivering }
+
+    /// One on its way to the daemon: its id is below zero, which no real one is.
+    init(sending id: Int, task: Int, kind: String, text: String, attachments: [Attachment]) {
+        self.id = id
+        taskId = task
+        at = Date().timeIntervalSince1970
+        self.kind = kind
+        self.text = text
+        state = "pending"
+        answer = nil
+        answeredAt = nil
+        self.attachments = attachments
+        delivering = false
+    }
+
+    var leaving: Bool { id < 0 }
+
+    /// Where it is while the agent doesn't have it, in a few words.
+    func place(in t: TaskItem) -> String {
+        if leaving { return "Sending…" }
+        if delivering { return "Handing it over…" }
+        if t.status == "running" { return kind == "now" ? "Sending now…" : t.vendor == "agy" ? "Queued for the end of this turn" : "Queued for after this step" }
+        if t.status == "queued" { return "Queued for when it starts" }
+        return t.isLive ? "Queued for when it finishes" : "Not sent: the task stopped"
+    }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -429,6 +456,7 @@ struct SessionMessage: Decodable, Identifiable, Hashable {
         answer = try c.decodeIfPresent(String.self, forKey: .answer)
         answeredAt = try c.decodeIfPresent(Double.self, forKey: .answeredAt)
         attachments = (try? c.decodeIfPresent([Attachment].self, forKey: .attachments)) ?? []
+        delivering = (try? c.decodeIfPresent(Bool.self, forKey: .delivering)) ?? false
     }
 }
 

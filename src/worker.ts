@@ -475,13 +475,26 @@ class Run {
   /** A message from the user. "now" cuts off what the agent is doing. Anything else comes at an opening: it goes into
    *  the running turn, or waits for the next one when the turn can't take it or it names private data (which opens
    *  between turns). */
-  async take(m: { kind: string; text: string; files?: Att[] }) {
+  async take(m: { id?: number; kind: string; text: string; files?: Att[] }) {
     const atts = m.files ?? [];
+    // This turn can't have it: it waits with the daemon, where the user still sees it and can take it back.
+    if (this.turn && m.kind !== 'now' && (!this.turn.steer || this.redirect || (!this.access && wantsAccess(m.text).length)) && await this.giveBack(m)) return;
     const x = say(m.text, [...await this.fetch(atts), ...await this.links(m.text)], atts);
     const turn = this.turn;
     if (turn && m.kind === 'now') { this.ev('user', withAtts(m.text, atts)); this.interrupt(x); return; }
     if (turn?.steer && !this.redirect && (this.access || !wantsAccess(m.text).length) && await turn.steer(told(x), x.files)) { this.ev('user', withAtts(m.text, atts)); return; }
+    if (this.turn && await this.giveBack(m)) return;
     this.queue.push(x);
+  }
+  /** Messages given back during this turn: not asked for again until it is over. */
+  later = new Set<number>();
+  /** False when the daemon doesn't take messages back: then it is kept here until the turn is over. */
+  async giveBack(m: { id?: number }): Promise<boolean> {
+    if (!m.id) return false;
+    this.later.add(m.id);
+    // No answer: it may have it or not. Nothing is lost, since the daemon finds it again when the run ends.
+    const r = await api('POST', `/api/tasks/${this.t.id}/events`, { events: [], back: [m.id] }).catch(() => ({ back: 1 }));
+    return r?.back === 1;
   }
   private openings: Promise<void> = Promise.resolve();
   /** The agent can take input: the daemon hands over the messages it held for that. Until then they stay with the
@@ -489,7 +502,7 @@ class Run {
   opening(): Promise<void> {
     return (this.openings = this.openings.then(async () => {
       if (!this.accepting || this.ac.signal.aborted) return;
-      const r = await api('POST', `/api/tasks/${this.t.id}/events`, { events: [], accepting: true, opening: true });
+      const r = await api('POST', `/api/tasks/${this.t.id}/events`, { events: [], accepting: true, opening: true, skip: this.turn ? [...this.later] : [] });
       for (const m of r?.messages ?? []) await this.take(m);
     }).catch(() => {}));
   }
@@ -633,6 +646,7 @@ async function converse(r: Run, o: { vendor: string; model: string; billing: str
       r.ac.signal.addEventListener('abort', stop);
       if (r.ac.signal.aborted) ac.abort();
       r.redirect = null;
+      r.later.clear();
       r.turn = { abort: stop };
       const rules = [r.mode === 'plan' ? '' : o.rules, r.mode === 'plan' ? '' : showRules(r.box.dir, ROOT), questionRules(askTool(o.vendor, r.mode)), r.access ? openRules(r.access) : CLOSED_RULES, MODE_RULES[r.mode], r.memory].filter(Boolean).join('\n\n');
       // The model for this turn: the one the user picked since the run began, else the plan's.
@@ -758,7 +772,6 @@ async function runScratch(r: Run, t: Task, plan: Plan) {
   r.ev('info', folder
     ? `all of ${t.repo} (${inside.join(', ')}), read-only: working in ${dir} on ${HOST} with ${plan.vendor}/${plan.model}`
     : `no repo: working in ${dir} on ${HOST} with ${plan.vendor}/${plan.model}${r.mode !== 'ask' ? ` (${r.mode} mode)` : ''}`);
-  logFollowups(r, plan);
   const res = await converse(r, {
     vendor: plan.vendor, model: plan.model, billing: plan.billing, cwd: dir, prompt: open.prompt, said: [t.prompt, ...(plan.followup ?? [])].join('\n'), composed: plan.composed || t.parent != null, files: await firstFiles(r, t, plan, open.session),
     rules: folder ? folderRules(folder, inside) : SCRATCH_RULES, session: open.session, addDirs: folder ? [folder] : undefined,
@@ -798,6 +811,9 @@ async function runTask(t: Task, plan: Plan) {
   const r = new Run(t);
   if (plan.reviewer?.account) r.accounts[plan.reviewer.vendor] = plan.reviewer.account;
   if (plan.account) r.accounts[plan.vendor] = plan.account;
+  // First of all, so the message that started this run is in the conversation while the project is made ready.
+  logFollowups(r, plan);
+  r.flush();
   await recall(r);
   const open = opening(t, plan);
   if (t.repoMode === 'none' || t.repoMode === 'folder') {
@@ -833,7 +849,6 @@ async function runTask(t: Task, plan: Plan) {
     let vendor = plan.vendor, model = plan.model, billing = plan.billing;
     let session: string | null = open.session;
     let prompt = open.prompt;
-    logFollowups(r, plan);
     let files = await firstFiles(r, t, plan, session);
     let res: RunResult | null = finishOnly ? { ok: true, rateLimited: false, text: '', sessionId: session, costUsd: 0 } : null;
     const tried: string[] = [], triedAccounts: string[] = [];

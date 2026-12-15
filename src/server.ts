@@ -328,6 +328,15 @@ export function pinnedTo(q: Task, macs: any[] = macsKnown()): string | null {
   return w && canTake(q, w) ? w.host : null;
 }
 
+/** A message for a task that isn't at work puts it back in the queue. cur: the task as it was before. */
+function runAgain(cur: Task, t: number) {
+  if (ACTIVE.includes(cur.status) || cur.status === 'queued') return;
+  tasks.requeued(cur.id, cur, true);
+  tasks.update(cur.id, { status: 'queued', result: null }, t);
+  tasks.addEvent(cur.id, 'status', 'queued', t);
+  each((f) => f.onStatus?.(ctx, tasks.get(cur.id)!, cur.status));
+}
+
 /** Send a task to the Mac its words ask for. from: the Mac the words came from. */
 function place(task: Task, text: string, from: string | null, t: number) {
   const macs = macsKnown();
@@ -389,6 +398,7 @@ function heartbeat(b: any) {
     if (!running.has(a.id) && t - (a.heartbeat ?? 0) > 30) {
       tasks.update(a.id, { status: 'held', result: `the worker on ${host} restarted mid-task; press Retry (the worktree is kept)` }, t);
       tasks.addEvent(a.id, 'error', 'worker restarted mid-task', t);
+      tasks.putBack(a.id, t);
     }
   }
   // Side questions go to the Mac that holds the task's session, whether or not it has room for a task.
@@ -816,6 +826,9 @@ async function handleTasks(req: IncomingMessage, res: ServerResponse, p: string,
       const text = String(b.text ?? '').trim() || (attachments.length ? 'See the attached.' : '');
       if (!text) { send(res, 400, { error: 'empty message' }); return true; }
       if (kind === 'side') { send(res, 200, { message: tasks.addMessage(id, 'side', text, t), task }); return true; }
+      // From a worker whose run ended before its agent could take it (people's messages say how or which mode).
+      const same = b.how === undefined && b.mode === undefined ? tasks.revive(id, text) : null;
+      if (same) { send(res, 200, { message: same, task }); return true; }
       // A task whose mode was picked for it goes to bypass when a later message needs that; it doesn't go back by itself.
       const smart = b.mode === 'smart', mine = b.mode && MODES.includes(b.mode) ? asMode(b.mode) : null;
       const picked = smart || (!mine && task.modeAuto && task.mode === 'auto') ? await judge.pick(task.prompt, text) : null;
@@ -825,12 +838,7 @@ async function handleTasks(req: IncomingMessage, res: ServerResponse, p: string,
       if (mode && mode !== cur.mode) { tasks.update(id, { mode }, t); tasks.addEvent(id, 'info', `mode: ${cur.mode} → ${mode}${picked?.why ? ` because ${picked.why}` : ''}`, t); }
       place(tasks.get(id)!, text, hostAt.get(addressOf(req)) ?? null, t);
       const message = tasks.addMessage(id, kind, text, t, attachments);
-      if (!ACTIVE.includes(cur.status) && cur.status !== 'queued') {
-        tasks.requeued(id, cur, true);
-        tasks.update(id, { status: 'queued', result: null }, t);
-        tasks.addEvent(id, 'status', 'queued', t);
-        each((f) => f.onStatus?.(ctx, tasks.get(id)!, cur.status));
-      }
+      runAgain(cur, t);
       send(res, 200, { message, task: tasks.get(id) });
       return true;
     }
@@ -847,7 +855,9 @@ async function handleTasks(req: IncomingMessage, res: ServerResponse, p: string,
       return true;
     }
     if (action === 'hurry') {
-      send(res, 200, { ok: tasks.hurryMessage(Number((await json()).message), id) });
+      const ok = tasks.hurryMessage(Number((await json()).message), id);
+      if (ok) runAgain(tasks.get(id)!, t); // left over from a task that was stopped: it carries on with this
+      send(res, 200, { ok });
       return true;
     }
     if (action === 'mode') {
@@ -867,6 +877,7 @@ async function handleTasks(req: IncomingMessage, res: ServerResponse, p: string,
     if (action === 'cancel') {
       tasks.update(id, { status: 'cancelled' }, t);
       tasks.addEvent(id, 'info', 'Stopped by you', t);
+      tasks.putBack(id, t);
       each((f) => f.onStatus?.(ctx, tasks.get(id)!, task.status));
       for (const a of store.db.prepare('SELECT id FROM approvals WHERE task_id=? AND decision IS NULL').all(id) as any[]) tasks.decide(a.id, 'deny', t);
       send(res, 200, tasks.get(id));
@@ -881,9 +892,12 @@ async function handleTasks(req: IncomingMessage, res: ServerResponse, p: string,
       // take them back. A worker from before openings takes them all.
       // Once the user moved the task to another Mac they wait for the run there.
       const moving = !!task.host && (pinnedTo(task) ?? task.host) !== task.host;
-      const messages = b.accepting && !moving && ACTIVE.includes(task.status) ? tasks.takeMessages(id, b.opening === false).map((x) => ({ id: x.id, kind: x.kind, text: x.text, files: x.attachments })) : [];
+      // back: ones it can't give to this turn, which wait here again; skip: those, until the turn is over.
+      const back = (Array.isArray(b.back) ? b.back : []).filter((x: any) => tasks.handBack(Number(x), id)).length;
+      const skip = (Array.isArray(b.skip) ? b.skip : []).map(Number).filter(Number.isInteger);
+      const messages = b.accepting && !moving && ACTIVE.includes(task.status) ? tasks.takeMessages(id, b.opening === false, skip).map((x) => ({ id: x.id, kind: x.kind, text: x.text, files: x.attachments })) : [];
       // The model and effort the user set for the next turn (a model pin only counts on its own vendor).
-      send(res, 200, { cancelled: task.status === 'cancelled', mode: task.mode, pin: task.vendorPin && task.modelPin ? { vendor: task.vendorPin, model: task.modelPin } : null, effort: task.effort, messages });
+      send(res, 200, { cancelled: task.status === 'cancelled', mode: task.mode, pin: task.vendorPin && task.modelPin ? { vendor: task.vendorPin, model: task.modelPin } : null, effort: task.effort, messages, back });
       return true;
     }
     if (action === 'update') {
@@ -895,6 +909,7 @@ async function handleTasks(req: IncomingMessage, res: ServerResponse, p: string,
       if (patch.status && !STATUSES.has(patch.status)) delete patch.status;
       tasks.update(id, { ...patch, heartbeat: t }, t);
       if (patch.status && patch.status !== task.status) tasks.addEvent(id, 'status', patch.status, t);
+      if (FINAL.includes(patch.status) || patch.status === 'held') tasks.putBack(id, t); // what its agent never got waits again
       if (FINAL.includes(patch.status) && !FINAL.includes(task.status)) {
         costs.finish(id, vendorsUsed(id, patch.vendor ?? task.vendor), t);
         if (tasks.waiting(id) === 0 && !task.parent) notify(`switchboard #${id}: ${String(patch.status).replace(/_/g, ' ')}`, (task.title ?? task.prompt.split('\n')[0]).slice(0, 200));

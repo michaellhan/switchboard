@@ -440,14 +440,19 @@ final class Store: ObservableObject {
     /// Message a task's session. how: "queue" (after its current step, or a follow-up once it has finished), "now"
     /// (cuts off what it is doing) or "side" (answered apart from the task). `mode` switches its permission mode too.
     /// With files attached the text may be empty.
-    func message(task: Int, text: String, how: String? = nil, mode: String? = nil, attachments: [Int] = []) async throws {
+    @discardableResult func message(task: Int, text: String, how: String? = nil, mode: String? = nil, attachments: [Int] = []) async throws -> Int {
         var body: [String: Any] = ["text": text]
         if let how { body["how"] = how }
         if let mode { body["mode"] = mode }
         if !attachments.isEmpty { body["attachments"] = attachments }
-        _ = try await raw("/api/tasks/\(task)/message", method: "POST", body: body)
+        struct Reply: Decodable {
+            struct Message: Decodable { let id: Int }
+            let message: Message
+        }
+        let r: Reply = try await request("/api/tasks/\(task)/message", method: "POST", body: body)
         if how != "side" { Surfaces.shared.started(task) }
         await refresh()
+        return r.message.id
     }
 
     /// Take back a message that hasn't reached the agent yet. False when the agent already has it.
@@ -457,10 +462,12 @@ final class Store: ObservableObject {
         return r.ok
     }
 
-    /// Send a waiting message at once: it cuts off what the agent is doing.
-    func hurry(task: Int, message: Int) async throws {
-        _ = try await raw("/api/tasks/\(task)/hurry", method: "POST", body: ["message": message])
+    /// Send a waiting message at once: it cuts off what the agent is doing, or starts a stopped task again with it.
+    /// False when the agent already has it.
+    func hurry(task: Int, message: Int) async throws -> Bool {
+        let r: Done = try await request("/api/tasks/\(task)/hurry", method: "POST", body: ["message": message])
         await refresh()
+        return r.ok
     }
 
     private struct Done: Decodable { let ok: Bool }

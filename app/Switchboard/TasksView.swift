@@ -396,6 +396,11 @@ struct TaskDetailView: View {
     @State private var readAnswer = 0
     /// A message taken back before the agent had it, on its way into the reply box.
     @State private var returned: SessionMessage?
+    /// What was just sent shows at once: here until the daemon's own list has it. `there`: the daemon has it.
+    @State private var outbox: [(message: SessionMessage, there: Bool)] = []
+    @State private var sends = 0
+    /// The send under way: the next one waits for it, so they arrive in the order they were sent.
+    @State private var lastSend: Task<Bool, Never>?
     /// The approval the transcript should stop at instead of its end, by block id, and the card to ring: a
     /// notification was tapped (Spot in Surfaces.swift).
     @State private var aim: String?
@@ -415,7 +420,8 @@ struct TaskDetailView: View {
     /// An agent's question for this task is waiting for an answer.
     private var asking: Bool { store.questions.contains { $0.task_id == id } }
     private var side: [SessionMessage] { messages.filter { $0.kind == "side" } }
-    private var waiting: [SessionMessage] { messages.filter { $0.kind != "side" && $0.state == "pending" } }
+    /// Sent, but not with the agent yet.
+    private var waiting: [SessionMessage] { messages.filter { $0.kind != "side" && ($0.state == "pending" || $0.delivering) } + outbox.map(\.message) }
     private var live: Bool { task?.isLive ?? false }
     /// An iPhone: the navigation bar carries the title and the actions. Wider, the header does.
     private var compact: Bool { sizeClass == .compact }
@@ -670,7 +676,7 @@ struct TaskDetailView: View {
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 if let t = task {
-                    ReplyBox(task: t, returned: $returned, todos: todos, screen: commands(t), beside: panel != nil, note: { note($0) }, problem: sayProblem, run: { await say($0) }, sent: { chase += 1 })
+                    ReplyBox(task: t, returned: $returned, todos: todos, screen: commands(t), beside: panel != nil, note: { note($0) }, problem: sayProblem, run: { await say($0) }, post: { await post($0, how: $1, mode: $2, files: $3) })
                         .overlay(alignment: .top) { jump }
                         .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY.rounded() } action: { replyTop = $0 }
                 }
@@ -785,7 +791,7 @@ struct TaskDetailView: View {
 
     private func waitingView(_ m: SessionMessage, _ t: TaskItem) -> some View {
         let key = "q\(m.id)", long = Transcript.isLong(m.text)
-        return WaitingBubble(message: m, working: t.status == "running", copy: {
+        return WaitingBubble(message: m, task: t, copy: {
             Clipboard.copy(m.text)
             note("Copied")
         }, takeBack: {
@@ -793,7 +799,9 @@ struct TaskDetailView: View {
             guard await say({ ok = try await store.unqueue(task: id, message: m.id) }) else { return }
             if ok { returned = m } else { note("Too late to take back: the agent already has it") }
         }, sendNow: {
-            _ = await say { try await store.hurry(task: id, message: m.id) }
+            var ok = true
+            await say { ok = try await store.hurry(task: id, message: m.id) }
+            if !ok { note("The agent already has it") }
         }) {
             Bubble(text: m.text, width: column * 0.82, files: m.attachments, shut: long ? !opened.contains(key) : nil) { flip(key) }
         }
@@ -908,6 +916,26 @@ struct TaskDetailView: View {
         return ok
     }
 
+    /// Send a message. It is in the conversation from the first moment; false when it didn't get through.
+    private func post(_ text: String, how: String, mode: String?, files: [Attachment]) async -> Bool {
+        sends += 1
+        let key = -sends
+        outbox.append((SessionMessage(sending: key, task: id, kind: how, text: text.isEmpty ? "See the attached." : text, attachments: files), false))
+        chase += 1
+        let before = lastSend
+        let job = Task { @MainActor in
+            _ = await before?.value
+            let ok = await say {
+                try await store.message(task: id, text: text, how: how, mode: mode, attachments: files.map(\.id))
+                if let i = outbox.firstIndex(where: { $0.message.id == key }) { outbox[i].there = true }
+            }
+            if !ok { outbox.removeAll { $0.message.id == key } }
+            return ok
+        }
+        lastSend = job
+        return await job.value
+    }
+
     private func link(_ t: TaskItem) -> URL? {
         guard let u = t.url, u.hasPrefix("http") else { return nil }
         return URL(string: u)
@@ -915,11 +943,13 @@ struct TaskDetailView: View {
 
     private func load() async {
         do {
+            let there = outbox.filter(\.there).map(\.message.id) // the daemon had these before this was asked, so its answer covers them
             let d = try await store.detail(id, after: events.last?.id ?? 0)
             let seen = events.last?.id ?? 0
             events.append(contentsOf: d.events.filter { $0.id > seen })
             task = d.task
             messages = d.messages
+            outbox.removeAll { there.contains($0.message.id) }
             if todos != d.todos { todos = d.todos }
             problem = nil
             rebuild()
