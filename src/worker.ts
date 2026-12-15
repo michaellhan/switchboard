@@ -1206,7 +1206,7 @@ async function tick() {
   const lim = limits();
   const load = loadavg()[0] / cpus().length;
   const mem = freeMemPct();
-  const busy = running.size - asking.size >= lim.max_running ? 'slots' : load >= lim.max_load_per_core ? 'cpu' : mem < lim.min_free_mem_pct ? 'memory' : null;
+  const busy = running.size - asking.size >= lim.max_running ? 'slots' : mem < lim.min_free_mem_pct ? 'memory' : load >= lim.max_load_per_core ? 'cpu' : null; // cpu: the CPU and nothing else
   const room = !busy;
   const res = await api('POST', '/api/worker/heartbeat', {
     host: HOST, vendors: caps.vendors, accounts: caps.accounts, repos: caps.repos, xcode: caps.xcode, running: [...running.keys()], models: caps.models,

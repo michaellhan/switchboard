@@ -167,7 +167,10 @@ test('a task runs on the Mac its words ask for, and a follow-up can move it ther
   const { body: t } = await call('POST', '/api/tasks', { repo: 'none', prompt: 'count my iMessages from last year', vendor: 'codex' });
   assert.equal(t.hostPin, 'macbook');
   assert.equal((await call('POST', '/api/worker/heartbeat', mini())).body.task, undefined);
-  assert.equal((await call('POST', '/api/worker/heartbeat', worker())).body.task.id, t.id);
+  // Low memory or no free slot holds it there; a busy CPU doesn't, since it has no project to build.
+  assert.equal((await call('POST', '/api/worker/heartbeat', worker({ room: false, busy: 'memory' }))).body.task, undefined);
+  assert.match((await call('GET', `/api/tasks/${t.id}`)).body.task.result, /^waiting: macbook is busy/);
+  assert.equal((await call('POST', '/api/worker/heartbeat', worker({ room: false, busy: 'cpu' }))).body.task.id, t.id);
   await call('POST', `/api/tasks/${t.id}/update`, { status: 'answered', result: 'ok', sessionId: 's1' });
 
   // Nothing said: any Mac. Then "do it on this mac" while it runs: the message waits for the run there.

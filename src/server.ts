@@ -265,10 +265,14 @@ function canTake(q: Task, w: any): boolean {
 
 const BUSY: Record<string, string> = { cpu: 'its CPU load is over its limit', memory: 'it is low on free memory', slots: 'it is running as many tasks as it takes' };
 
+/** A question or errand with no project, on the Mac the user named, starts there although its CPU is busy: the agent
+ *  itself is light, and nothing is built or tested. Free memory and task slots still count. */
+const despiteCpu = (q: Task, w: any) => q.repoMode === 'none' && q.hostPin === w.host && !w.room && w.busy === 'cpu';
+
 /** Why a queued task waits when every Mac that could run it has no room; null when one has room or none can. */
 export function busyReason(q: Task, live: any[]): string | null {
   const able = live.filter((w) => canTake(q, w));
-  if (!able.length || able.some((w) => w.room)) return null;
+  if (!able.length || able.some((w) => w.room || despiteCpu(q, w))) return null;
   return `${able.map((w) => `${w.host} is busy${BUSY[w.busy] ? ` (${BUSY[w.busy]})` : ''}`).join('; ')}: it starts when ${able.length > 1 ? 'one has' : 'it has'} room`;
 }
 
@@ -380,9 +384,9 @@ function heartbeat(b: any) {
     if (why && q.result !== `waiting: ${why}`) tasks.update(q.id, { result: `waiting: ${why}` }, t);
     else if (!why && q.result?.startsWith('waiting: ') && / is (busy|off or asleep)/.test(q.result)) tasks.update(q.id, { result: null }, t);
   }
-  if (!b.room) return extra;
   const repos = new Set<string>(b.repos ?? []);
   for (const q of tasks.queued()) {
+    if (!b.room && !despiteCpu(q, { ...b, host })) continue;
     if (q.repoMode === 'ask') continue; // waiting for the user to say which project
     if (q.repoMode === 'folder' ? ![...repos].some((r) => r.startsWith(q.repo + '/')) : q.repoMode !== 'none' && q.repoMode !== 'new' && !repos.has(q.repo)) continue;
     if (q.tools.length && !q.tools.every((c) => (b.connectors ?? []).includes(c))) continue;
