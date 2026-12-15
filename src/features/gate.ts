@@ -11,6 +11,7 @@
 import { createHash, createPublicKey, verify, type KeyObject } from 'node:crypto';
 import { createServer, request, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { DatabaseSync } from 'node:sqlite';
+import { createGzip } from 'node:zlib';
 import type { Ctx, Feature } from './index.ts';
 import { push } from './push.ts';
 
@@ -199,9 +200,12 @@ export function gate(db: DatabaseSync, o: GateOpts): Server {
     } }, (r) => {
       const out: Record<string, string | string[]> = { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' };
       for (const k of ['content-type', 'content-length', 'content-disposition', 'cache-control']) if (r.headers[k]) out[k] = r.headers[k]!;
+      // The app asks every few seconds, often on a phone plan: JSON goes out packed.
+      const zip = /\bgzip\b/.test(h('accept-encoding')) && /json|^text\//.test(String(out['content-type'] ?? '')) && Number(out['content-length'] ?? 1e9) > 1000;
+      if (zip) { delete out['content-length']; out['content-encoding'] = 'gzip'; }
       res.writeHead(r.statusCode ?? 502, out);
       r.on('error', () => res.destroy());
-      r.pipe(res);
+      if (zip) r.pipe(createGzip({ level: 5 })).on('error', () => res.destroy()).pipe(res); else r.pipe(res);
     });
     up.on('error', () => { if (!res.destroyed) say(res, 502, { error: 'Switchboard is restarting. Try again in a moment.' }); });
     res.on('close', () => up.destroy());

@@ -115,6 +115,8 @@ test('door: the app works through it, and nothing else does', async () => {
   const t = await door('POST', '/api/tasks', { prompt: 'hello', repo: 'none', vendor: 'codex' });
   assert.equal(t.status, 200); const n = t.body.id ?? t.body.task.id;
   assert.equal((await door('GET', `/api/tasks/${n}?after=0`)).body.task.prompt, 'hello');
+  const state = await door('GET', '/api/state');
+  assert.equal(state.headers.get('content-encoding'), 'gzip'); assert.ok(state.body); // packed, for a phone plan
   const file = randomBytes(300_000);
   const up = await door('POST', '/api/uploads?name=a.bin', file, { headers: { 'content-type': 'application/octet-stream' } });
   assert.equal(up.status, 200);
