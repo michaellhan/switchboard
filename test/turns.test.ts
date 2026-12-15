@@ -1,4 +1,4 @@
-// How a task's log is cut into turns: what was said, the process (shown shut) and the answer (shown in a card).
+// How a task's log is cut into turns: what was said, the process (shown shut) and the answer.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 // @ts-ignore a plain browser script; it only sets globalThis.turnsOf

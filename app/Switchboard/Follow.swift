@@ -68,7 +68,7 @@ final class LiveFeed: ObservableObject {
     }
 
     /// The log with the message being written as its last line, so it is placed like any other: along the way it
-    /// is part of the process, and once it is long enough to be the answer it grows in the card.
+    /// is part of the process, and once it is long enough to be the answer it grows in its place.
     func log(_ events: [TaskEvent], task t: TaskItem) -> [TaskEvent] {
         guard !now.text.isEmpty else { return events }
         if let done = events.first(where: { $0.kind == "text" && $0.id > now.base }) {

@@ -252,7 +252,7 @@ struct TurnProcess: Equatable {
     let parts: [Block]
 }
 
-/// The answer, in a card. `title` replaces the agent's name ("Plan", "Failed"); the foot says what became of the work.
+/// The answer. `title` is for a plan or a task in trouble ("Plan", "Failed"); the foot says what became of the work.
 struct Answer: Equatable {
     var title = ""
     let text: String
@@ -310,7 +310,7 @@ enum Transcript {
                     : asking ? Doing(word: "Waiting for your answer", waits: true, since: since)
                     : Doing(word: soon ? "Starting" : thinking && t.status == "running" ? "Thinking" : doing[t.status] ?? "Working", since: since)
             }
-            // Once the answer is in, what is left (tests, the merge, the deploy) goes on at the foot of its card.
+            // Once the answer is in, what is left (tests, the merge, the deploy) goes on in the line under it.
             if !u.parts.isEmpty || (now != nil && !u.ended) {
                 out.append(Block(id: "w-\(u.key)", kind: .process(process(t, u, now: u.ended ? nil : now, ident: ident, name: name))))
             }

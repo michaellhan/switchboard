@@ -172,14 +172,12 @@
   button.proc:hover { color: var(--text); }
   button.proc:hover .chev, .proc[aria-expanded="true"] .chev { opacity: 1; }
   .proc[aria-expanded="true"] .chev { transform: none; }
-  /* The answer: a card with who gave it, what it says, and at its foot what became of the work. */
-  .ans { padding: 12px 16px 14px; }
-  .ans > .who { min-height: 22px; margin-bottom: 4px; }
-  .ans > .who .cp { margin-left: auto; margin-right: -6px; }
-  .ans:hover > .who .cp { opacity: 1; }
-  .ans > .foot { display: flex; align-items: center; gap: 8px; margin: 12px -16px -14px; padding: 9px 16px; border-top: 1px solid var(--rule); font-size: 13px; line-height: 18px; color: var(--muted); }
+  /* The answer: plain text on the page, and under it one quiet line with what became of the work and Copy. */
+  .ans > .foot { display: flex; align-items: center; gap: 8px; min-height: 22px; margin-top: 8px; font-size: 13px; line-height: 18px; color: var(--muted); }
   .ans > .foot > span:not(.wt) { min-width: 0; overflow-wrap: anywhere; }
-  .ans > .foot .lamp { flex: none; }
+  .ans > .foot .lamp, .ans > .foot .cp { flex: none; }
+  .ans > .foot .cp:first-child { margin-left: -6px; }
+  .ans:hover > .foot .cp { opacity: 1; }
   .log > .turn:not(:first-child) { padding-top: 12px; }
   .log > .in { animation: rise 0.24s cubic-bezier(0.2, 0.8, 0.2, 1); }
   @keyframes rise { from { opacity: 0; transform: translateY(5px); } }
@@ -1131,18 +1129,19 @@ function procParts(parts) {
 }
 const TROUBLE = ['failed', 'held', 'deploy_failed', 'not_merged', 'cancelled'];
 const upper = (s) => s.replace(/^./, (c) => c.toUpperCase());
-function card(k, text, { label = '', foot = '' } = {}) {
+// The answer. The head of the page says which agent it is; only a plan or a task in trouble gets a title of its own.
+function answer(k, text, { label = '', foot = '' } = {}) {
   raw.set(k, text);
-  const who = label ? `${label === 'Plan' ? '' : taskLamp(lastTask)}<b>${label}</b>` : openVendor ? `${lamp(vcolor(openVendor))}<b>${name(openVendor)}</b>` : '<b>Result</b>';
-  return { k, cls: '', html: `<div class="card ans"><div class="who">${who}${copyBtn(k)}</div><div class="msg">${md(text)}</div>${foot ? `<div class="foot">${foot}</div>` : ''}</div>` };
+  const title = label ? `<div class="who">${label === 'Plan' ? '' : taskLamp(lastTask)}<b>${label}</b></div>` : '';
+  return { k, cls: '', html: `<div class="ans">${title}<div class="msg">${md(text)}</div><div class="foot">${foot}${copyBtn(k)}</div></div>` };
 }
-// The conversation: each turn is your message, the process on one shut line, and the answer in a card (web/turns.js).
+// The conversation: each turn is your message, the process on one shut line, and the answer (web/turns.js).
 function blocks(t, live, approvals) {
   const out = [bubble('p', t.prompt, t.attachments)], turns = turnsOf(t, openLog, live), planned = t.mode === 'plan' && t.status === 'answered';
   turns.forEach((u, i) => {
     for (const e of u.said) out.push(bubble('e' + e.id, e.text, e.attachments));
     const last = i === turns.length - 1, now = last && live ? doingHTML(t, approvals) : '', k = 'w-' + u.key;
-    // Once the answer is in, what is left (tests, the merge, the deploy) goes on at the foot of its card.
+    // Once the answer is in, what is left (tests, the merge, the deploy) goes on in the line under it.
     if (u.parts.length || (now && !u.ended)) out.push(procLine(t, u, k, u.ended ? '' : now));
     if (openWork.has(k)) out.push(...procParts(u.parts));
     for (const e of u.pics) out.push({ k: 'e' + e.id, cls: '', html: `<div class="pics">${e.text ? `<div class="msg">${md(e.text)}</div>` : ''}${sentFiles(e.attachments)}</div>` });
@@ -1150,9 +1149,9 @@ function blocks(t, live, approvals) {
     const group = last && t.group; // a race or a split has a card of its own for the result (multi.js)
     if (u.answer) {
       const foot = now && u.ended ? now : u.result && !group ? `${/^Files \(/.test(u.result) ? '' : taskLamp(t)}<span>${inline(upper(u.result))}</span>` : '';
-      out.push(card(u.answer.growing ? 'partial' : 'e' + u.answer.id, u.answer.text, { label: last && planned ? 'Plan' : '', foot }));
+      out.push(answer(u.answer.growing ? 'partial' : 'e' + u.answer.id, u.answer.text, { label: last && planned ? 'Plan' : '', foot }));
     }
-    if (u.result && (!u.answer || group)) out.push(card('result', u.answer ? u.result : upper(u.result), { label: planned ? 'Plan' : TROUBLE.includes(t.status) ? STATUS[t.status] : '' }));
+    if (u.result && (!u.answer || group)) out.push(answer('result', u.answer ? u.result : upper(u.result), { label: planned ? 'Plan' : TROUBLE.includes(t.status) ? STATUS[t.status] : '' }));
   });
   for (const a of approvals) out.push({ k: 'a' + a.id, cls: '', html: approvalCard(a) });
   if (planned) out.push({ k: 'next', cls: 'next', html: `<span>That's the plan. Nothing has been changed yet.</span><button type="button" class="ink" onclick="goAhead(${t.id})">Go ahead</button>` });

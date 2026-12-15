@@ -1,6 +1,6 @@
 // A task's log cut into turns: what you said, what the agent did about it (the process), and what came of it
-// (the answer, or the task's own result). The dashboard shows the process as one shut line and the answer as a
-// card. Pure, so it can be tested (test/turns.test.ts); the apps' copy is Turn in app/Switchboard/Transcript.swift.
+// (the answer, or the task's own result). The dashboard shows the process as one shut line and the answer as
+// plain text. Pure, so it can be tested (test/turns.test.ts); the apps' copy is Turn in app/Switchboard/Transcript.swift.
 (() => {
   const NOTES = new Set(['info', 'route', 'status']);
   const DID = new Set(['tool', 'step', 'approval', 'thinking']);

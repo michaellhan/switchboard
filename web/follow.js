@@ -34,7 +34,7 @@
   };
 
   // The message being written goes in as the log's last line, so it is placed like any other: along the way it is
-  // part of the process, and once it is long enough to be the answer it grows in the card.
+  // part of the process, and once it is long enough to be the answer it grows in its place.
   const blocks0 = blocks;
   blocks = function (t, live, approvals) {
     if (F.task !== t.id || !F.text) return blocks0(t, live, approvals);

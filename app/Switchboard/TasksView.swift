@@ -758,7 +758,7 @@ struct TaskDetailView: View {
                 ForEach(process.parts) { part($0) }
             }
         case .answer(let answer):
-            AnswerCard(answer: answer, who: t.vendor.map { Names.vendor($0, store.state) }, tint: t.vendor.map { Tint.vendor($0) } ?? Theme.faint, outcome: Tint.task(t))
+            AnswerView(answer: answer, outcome: Tint.task(t))
         case .shown(let text, let files):
             ShownPictures(text: text, files: files)
         case .work, .said, .problem, .asked:

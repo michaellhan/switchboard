@@ -1,7 +1,7 @@
 import SwiftUI
 
 // The pieces a task's conversation is drawn from (Transcript.swift decides what they are): your messages as
-// bubbles, the process on one shut line, the answer in a card, and the two boxes you write in.
+// bubbles, the process on one shut line, the answer, and the two boxes you write in.
 
 /// Something the user said: a bubble on the right, as wide as its text up to a share of the column.
 struct Bubble: View {
@@ -236,71 +236,59 @@ struct ProcessRow<Parts: View>: View {
     }
 }
 
-/// The answer: a card with who gave it, what it says, and at its foot what became of the work.
-struct AnswerCard: View {
+/// The answer: plain text, and under it one quiet line with what became of the work and a copy button. The
+/// header says which agent it is, so only a plan or a task in trouble has a title of its own.
+struct AnswerView: View {
     let answer: Answer
-    /// The agent's name and colour, when the card carries no title of its own.
-    let who: String?
-    let tint: Color
     /// The task's own lamp, for its outcome.
     let outcome: Color
     @State private var copied = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 6) {
+            if !answer.title.isEmpty {
                 HStack(spacing: 7) {
-                    if answer.title.isEmpty {
-                        if who != nil { Lamp(color: tint) }
-                        Text(who ?? "Result")
-                    } else {
-                        if answer.title != "Plan" { Lamp(color: outcome) }
-                        Text(answer.title)
-                    }
-                    Spacer(minLength: 8)
-                    Button {
-                        Clipboard.copy(answer.text)
-                        copied = true
-                        Task {
-                            try? await Task.sleep(for: .seconds(1.4))
-                            copied = false
-                        }
-                    } label: {
-                        Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(Theme.muted)
-                            .frame(width: 22, height: 18)
-                            .roomToTap()
-                    }
-                    .buttonStyle(.plain)
-                    .help("Copy")
-                    .accessibilityLabel(copied ? "Copied" : "Copy")
+                    if answer.title != "Plan" { Lamp(color: outcome) }
+                    Text(answer.title)
                 }
                 .font(.system(size: 12.5, weight: .semibold))
-                Markdown(text: answer.text).equatable()
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 12)
-            .padding(.bottom, 14)
-            if answer.now != nil || !answer.foot.isEmpty {
-                Rectangle().fill(Theme.rule).frame(height: 1)
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    if let now = answer.now {
-                        DoingLabel(now: now)
-                    } else {
-                        if !answer.foot.hasPrefix("Files (") { Lamp(color: outcome, size: 7) }
-                        Text(answer.foot).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                    }
+            Markdown(text: answer.text).equatable()
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                if let now = answer.now {
+                    DoingLabel(now: now)
+                } else if !answer.foot.isEmpty {
+                    if !answer.foot.hasPrefix("Files (") { Lamp(color: outcome, size: 7) }
+                    Text(answer.foot).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                 }
-                .font(.system(size: 13))
-                .foregroundStyle(Theme.muted)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 9)
+                copy
             }
+            .font(.system(size: 13))
+            .foregroundStyle(Theme.muted)
+            .padding(.top, 2)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .card(padding: 0)
         .contextMenu { CopyButton(text: answer.text) }
+    }
+
+    private var copy: some View {
+        Button {
+            Clipboard.copy(answer.text)
+            copied = true
+            Task {
+                try? await Task.sleep(for: .seconds(1.4))
+                copied = false
+            }
+        } label: {
+            Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(Theme.muted)
+                .frame(width: 16, height: 18)
+                .roomToTap()
+        }
+        .buttonStyle(.plain)
+        .help("Copy")
+        .accessibilityLabel(copied ? "Copied" : "Copy")
     }
 }
 
