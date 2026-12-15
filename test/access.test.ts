@@ -77,11 +77,16 @@ test('access: an agent started this way has the same streams, folder, environmen
   rmSync(cwd, { recursive: true });
 });
 
-test('access: a Mac without a Switchboard app that can do it says so, and nothing is started', async () => {
+test('access: a Mac without a Switchboard app that can do it says so, and nothing is started', { skip: process.platform !== 'darwin' }, async () => {
   const real = { ...opener };
   Object.assign(opener, { app: '/no/such.app', bin: '/no/such.app/Contents/MacOS/Switchboard' });
   assert.equal(await canAccess(), 'app');
   Object.assign(opener, real);
   assert.match(howToOpen('macbook', 'app'), /Install the current one/);
   assert.match(howToOpen('macbook', 'off'), /turn on Switchboard/);
+});
+
+test('access: a rented server has none of the user\'s data and says where it is', async () => {
+  assert.match(howToOpen('cloud', 'server'), /on your Mac, not there/);
+  if (process.platform !== 'darwin') assert.equal(await canAccess(), 'server');
 });

@@ -3,6 +3,7 @@
 #
 #   bin/server-setup ubuntu@1.2.3.4 [name]    from a Mac: copies this script and the daemon's address over, runs it there
 #   bin/server-setup                          on the server: installs or updates everything, then says what is left
+#   bin/server-setup signin                   on the server: takes you through the missing sign-ins, then finishes
 #   bin/server-setup check                    on the server: what is signed in and what is missing
 #   bin/server-setup add sites/countries ...  on the server: clones projects it may work on (topic/name[=github-repo])
 #   bin/server-setup sync                     on the server: fast-forwards every clone (a timer runs it every 5 minutes)
@@ -16,7 +17,7 @@ in_tailnet() { tailscale ip -4 >/dev/null 2>&1; }
 gh_ok() { gh auth status >/dev/null 2>&1; }
 
 if [ "$(uname)" = Darwin ]; then
-  [ $# -ge 1 ] || { sed -n 2,11p "$0"; exit 2; }
+  [ $# -ge 1 ] || { sed -n 2,12p "$0"; exit 2; }
   to=$1 name=${2:-cloud}
   # The daemon's address and the shared token this Mac already uses, under the server's own name. Not printed.
   /usr/bin/python3 -I - "$name" <<'PY' | ssh "$to" 'umask 077; mkdir -p ~/.switchboard && cat > ~/.switchboard/client.json'
@@ -29,23 +30,35 @@ PY
   exec ssh -t "$to" '~/server-setup'
 fi
 
+export PATH="$HOME/.local/bin:$PATH" # Claude Code installs itself there
+NAME=$(jq -r ".host // \"cloud\"" "$HOME/.switchboard/client.json" 2>/dev/null || echo cloud)
+
 check() {
   local left=0
   row() { if eval "$2" >/dev/null 2>&1; then echo "  ok       $1"; else echo "  MISSING  $1:  $3"; left=1; fi; }
   say "This server:"
   row "sandbox for agents" "bwrap --ro-bind / / --unshare-all --dev /dev --proc /proc true" "run server-setup again"
   row "daemon address" "test -s ~/.switchboard/client.json" "run bin/server-setup from the Mac"
-  row "Tailscale" in_tailnet "sudo tailscale up"
+  row "Tailscale" in_tailnet "sudo tailscale up --hostname=$NAME"
   row "GitHub" gh_ok "gh auth login --hostname github.com --git-protocol https --web"
   row "Codex" "codex login status" "codex login --device-auth"
-  row "Claude" "claude auth status | grep -q '\"loggedIn\": *true'" "claude auth login"
+  row "Claude" claude_ok "claude auth login"
   row "switchboard" "test -d $SB/.git" "run server-setup again once GitHub is signed in"
   row "worker running" "systemctl is-active switchboard-worker" "run server-setup again"
   return $left
 }
 
+claude_ok() { claude auth status 2>/dev/null | grep -q '"loggedIn": *true'; }
+
 case "${1:-install}" in
 check) check; exit ;;
+signin)
+  echo "Each step shows a link to open in your browser. Ctrl-C stops; run this again to carry on."
+  in_tailnet || { echo; say "1 of 4: Tailscale"; sudo tailscale up --hostname="$NAME"; }
+  gh_ok || { echo; say "2 of 4: GitHub"; gh auth login --hostname github.com --git-protocol https --web; }
+  codex login status >/dev/null 2>&1 || { echo; say "3 of 4: Codex"; codex login --device-auth; }
+  claude_ok || { echo; say "4 of 4: Claude"; claude auth login; }
+  exec "$0" ;;
 add)
   shift
   for r in "$@"; do
@@ -65,18 +78,17 @@ sync)
   done
   exit ;;
 install) ;;
-*) sed -n 2,11p "$0"; exit 2 ;;
+*) sed -n 2,12p "$0"; exit 2 ;;
 esac
 
 . /etc/os-release
 [ "${ID:-}" = ubuntu ] || { echo "this is for Ubuntu, not ${ID:-unknown}"; exit 1; }
 [ "$(id -u)" != 0 ] || { echo "run it as the ordinary user (ubuntu), not root"; exit 1; }
 export DEBIAN_FRONTEND=noninteractive
-export PATH="$HOME/.local/bin:$PATH"
 
 say "Packages"
 sudo apt-get update -q
-sudo apt-get install -yq curl git ripgrep jq python3-venv build-essential imagemagick bubblewrap socat apparmor-profiles apparmor-utils unattended-upgrades ca-certificates gnupg
+sudo apt-get install -yq curl git ripgrep jq python3-venv build-essential imagemagick bubblewrap socat apparmor-profiles apparmor-utils unattended-upgrades wamerican ca-certificates gnupg
 command -v tailscale >/dev/null || curl -fsSL https://tailscale.com/install.sh | sh
 if ! command -v gh >/dev/null; then
   curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg | sudo tee /etc/apt/keyrings/githubcli.gpg >/dev/null
@@ -148,4 +160,4 @@ UNIT
 fi
 
 echo
-check || { echo; say "Run each MISSING command here, then ~/server-setup once more."; }
+check || { echo; say "Next, on the server: ~/server-setup signin"; }

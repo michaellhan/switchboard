@@ -53,8 +53,8 @@ A rented Ubuntu 24.04 server (8 GB is enough) can take the tasks, so they don't 
 bin/server-setup ubuntu@SERVER-ADDRESS
 ```
 
-It installs the agents, the worker and their sandbox, and prints the sign-ins that are yours to do there (Tailscale,
-GitHub, Codex, Claude); run `~/server-setup` on the server once more after them. Its worker is called `cloud`, the
+It installs the agents, the worker and their sandbox. The sign-ins there are yours to do (Tailscale, GitHub, Codex,
+Claude): `ssh -t ubuntu@SERVER-ADDRESS ./server-setup signin` takes you through them and starts the worker. Its worker is called `cloud`, the
 `server` in `config/repos.json`: every chat goes there, and every task in a project cloned there
 (`~/server-setup add sites/countries`). While it is off, full or not set up, the Macs take them. iPhone and Mac apps,
 your own data, new projects and tasks about a whole folder stay on the Macs.
