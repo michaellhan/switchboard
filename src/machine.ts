@@ -34,8 +34,9 @@ export function toJpeg(from: string, to: string): Promise<boolean> {
 }
 
 /** Whether agents can be sandboxed here. macOS has its own sandbox; on Linux both Claude Code and Codex need bubblewrap,
- *  which Ubuntu blocks until its AppArmor profile is loaded, and Claude Code would run commands without it. */
+ *  which Ubuntu blocks until an AppArmor profile allows it. Claude Code makes a second user namespace inside, so that is
+ *  tried too: Ubuntu's own profile for bubblewrap (bwrap-userns-restrict) lets Codex through and stops Claude Code. */
 export function sandboxWorks(): boolean {
   if (isMac) return true;
-  try { execFileSync('bwrap', ['--ro-bind', '/', '/', '--unshare-all', '--dev', '/dev', '--proc', '/proc', 'true'], { timeout: 10000, stdio: 'ignore' }); return true; } catch { return false; }
+  try { execFileSync('bwrap', ['--ro-bind', '/', '/', '--unshare-all', '--dev', '/dev', '--proc', '/proc', 'unshare', '-Ur', 'true'], { timeout: 10000, stdio: 'ignore' }); return true; } catch { return false; }
 }

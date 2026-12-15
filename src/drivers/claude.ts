@@ -17,7 +17,8 @@ import { accessSpawn } from '../access.ts';
 // auto-approved there; edits inside the worktree are auto-accepted; anything else asks the phone.
 // auto mode: the same sandbox, but Claude Code's own classifier decides instead of the phone.
 // bypass mode: no sandbox and no prompts. plan mode (and reviewers): read-only.
-const SANDBOX = { sandbox: { enabled: true, autoAllowBashIfSandboxed: true } };
+// failIfUnavailable: without it, Claude Code runs commands unsandboxed for the rest of a session whose sandbox won't start.
+const SANDBOX = { sandbox: { enabled: true, failIfUnavailable: true, autoAllowBashIfSandboxed: true } };
 // The task's outbox is outside the worktree: sandboxed commands may write there too.
 const sandboxFor = (o: RunOpts) => (o.writeDirs?.length ? { sandbox: { ...SANDBOX.sandbox, filesystem: { allowWrite: o.writeDirs } } } : SANDBOX);
 

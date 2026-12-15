@@ -292,9 +292,9 @@ test('claude: partial messages are asked for, followed and timed; the outbox is 
   const a = claudeArgs({ ...base, onPartial: () => {}, writeDirs: ['/o/7'], addDirs: ['/o/7'] });
   assert.ok(a.includes('--include-partial-messages'));
   const settings = JSON.parse(a[a.indexOf('--settings') + 1]);
-  assert.deepEqual(settings.sandbox, { enabled: true, autoAllowBashIfSandboxed: true, filesystem: { allowWrite: ['/o/7'] } });
+  assert.deepEqual(settings.sandbox, { enabled: true, failIfUnavailable: true, autoAllowBashIfSandboxed: true, filesystem: { allowWrite: ['/o/7'] } });
   assert.equal(a[a.indexOf('--add-dir') + 1], '/o/7');
-  assert.deepEqual(JSON.parse(claudeArgs(base)[claudeArgs(base).indexOf('--settings') + 1]), { sandbox: { enabled: true, autoAllowBashIfSandboxed: true } });
+  assert.deepEqual(JSON.parse(claudeArgs(base)[claudeArgs(base).indexOf('--settings') + 1]), { sandbox: { enabled: true, failIfUnavailable: true, autoAllowBashIfSandboxed: true } });
 
   const seen: [string, string][] = [];
   let clock = 1000;

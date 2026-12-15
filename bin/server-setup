@@ -37,7 +37,7 @@ check() {
   local left=0
   row() { if eval "$2" >/dev/null 2>&1; then echo "  ok       $1"; else echo "  MISSING  $1:  $3"; left=1; fi; }
   say "This server:"
-  row "sandbox for agents" "bwrap --ro-bind / / --unshare-all --dev /dev --proc /proc true" "run server-setup again"
+  row "sandbox for agents" "bwrap --ro-bind / / --unshare-all --dev /dev --proc /proc unshare -Ur true" "run server-setup again"
   row "daemon address" "test -s ~/.switchboard/client.json" "run bin/server-setup from the Mac"
   row "Tailscale" in_tailnet "sudo tailscale up --hostname=$NAME"
   row "GitHub" gh_ok "gh auth login --hostname github.com --git-protocol https --web"
@@ -88,7 +88,7 @@ export DEBIAN_FRONTEND=noninteractive
 
 say "Packages"
 sudo apt-get update -q
-sudo apt-get install -yq curl git ripgrep jq python3-venv build-essential imagemagick bubblewrap socat apparmor-profiles apparmor-utils unattended-upgrades wamerican ca-certificates gnupg
+sudo apt-get install -yq curl git ripgrep jq python3-venv build-essential imagemagick bubblewrap socat apparmor unattended-upgrades wamerican ca-certificates gnupg
 command -v tailscale >/dev/null || curl -fsSL https://tailscale.com/install.sh | sh
 if ! command -v gh >/dev/null; then
   curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg | sudo tee /etc/apt/keyrings/githubcli.gpg >/dev/null
@@ -104,12 +104,22 @@ say "Agents"
 sudo npm install -g --silent @openai/codex
 command -v claude >/dev/null || curl -fsSL https://claude.ai/install.sh | bash
 
-# Ubuntu 24.04 stops bubblewrap, which both agents' sandboxes are made of, until this profile of its own is loaded.
-extra=/usr/share/apparmor/extra-profiles/bwrap-userns-restrict
-if [ ! -f /etc/apparmor.d/bwrap-userns-restrict ] && [ -f $extra ]; then
-  sudo install -m 0644 $extra /etc/apparmor.d/bwrap-userns-restrict
-  sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
+# Ubuntu 24.04 stops bubblewrap, which both agents' sandboxes are made of, until a profile allows it. This is the one
+# Claude Code's documentation gives; Ubuntu's own (bwrap-userns-restrict) is enough for Codex but not for Claude Code.
+if [ -f /etc/apparmor.d/bwrap-userns-restrict ]; then
+  sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict || true
+  sudo rm /etc/apparmor.d/bwrap-userns-restrict
 fi
+sudo tee /etc/apparmor.d/bwrap >/dev/null <<'PROFILE'
+abi <abi/4.0>,
+include <tunables/global>
+
+profile bwrap /usr/bin/bwrap flags=(unconfined) {
+  userns,
+  include if exists <local/bwrap>
+}
+PROFILE
+sudo apparmor_parser -r /etc/apparmor.d/bwrap
 
 if [ ! -f /swapfile ]; then
   say "Swap"
