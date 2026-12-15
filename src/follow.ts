@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, wri
 import { basename, extname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { splitAtts, type Att } from './session.ts';
+import { toJpeg } from './machine.ts';
 
 // --- reasoning ---------------------------------------------------------------
 // A "thinking" line in a task's log is the model's reasoning; how long it took rides on a last line, so the
@@ -266,8 +267,7 @@ export async function shrinkPic(p: Pic): Promise<{ path: string; mime: string }>
   if (/^image\/(png|jpeg|gif|webp)$/.test(mime) && p.size <= 3_500_000) return { path: p.path, mime };
   const jpg = join(p.path, '..', `.${p.name}.jpg`);
   rmSync(jpg, { force: true });
-  await new Promise<void>((done) => execFile('/usr/bin/sips', ['-s', 'format', 'jpeg', '-s', 'formatOptions', '80', '-Z', '2000', p.path, '--out', jpg], { timeout: 60000 }, () => done()));
-  return existsSync(jpg) ? { path: jpg, mime: 'image/jpeg' } : { path: p.path, mime };
+  return await toJpeg(p.path, jpg) ? { path: jpg, mime: 'image/jpeg' } : { path: p.path, mime };
 }
 
 /** POST a file to the daemon's uploads. */

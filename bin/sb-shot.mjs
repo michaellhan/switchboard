@@ -20,7 +20,7 @@ import { pathToFileURL } from 'node:url';
 /** A Chromium to run, best first: one named in SB_CHROME, Playwright's own builds, then installed browsers. */
 export function findBrowser(home = homedir(), env = process.env) {
   if (env.SB_CHROME && existsSync(env.SB_CHROME)) return env.SB_CHROME;
-  const cache = join(home, 'Library', 'Caches', 'ms-playwright');
+  const cache = [join(home, 'Library', 'Caches', 'ms-playwright'), join(home, '.cache', 'ms-playwright')].find((p) => existsSync(p)) ?? '';
   let dirs = [];
   try { dirs = readdirSync(cache).sort((a, b) => Number(b.split('-').pop()) - Number(a.split('-').pop())); } catch {}
   const inside = (dir, names) => {

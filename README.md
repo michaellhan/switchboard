@@ -45,6 +45,23 @@ It reads the daemon url, host name and token from `~/.switchboard/client.json`; 
 `~/.switchboard/worker.env` (`SB_VENDORS=codex,agy` to keep a vendor off this Mac, `ANTHROPIC_API_KEY` to
 allow API overflow here). Log: `~/Library/Logs/switchboard-worker.log`. It only picks up new code when idle.
 
+## A server instead of a Mac
+
+A rented Ubuntu 24.04 server (8 GB is enough) can take the tasks, so they don't wait for a Mac. Put your SSH key on it, then:
+
+```bash
+bin/server-setup ubuntu@SERVER-ADDRESS
+```
+
+It installs the agents, the worker and their sandbox, and prints the sign-ins that are yours to do there (Tailscale,
+GitHub, Codex, Claude); run `~/server-setup` on the server once more after them. Its worker is called `cloud`, the
+`server` in `config/repos.json`: every chat goes there, and every task in a project cloned there
+(`~/server-setup add sites/countries`). While it is off, full or not set up, the Macs take them. iPhone and Mac apps,
+your own data, new projects and tasks about a whole folder stay on the Macs.
+
+Clone only projects whose deploy works from there: one that needs a login or an ignored env file the server lacks
+would deploy a broken build.
+
 ## More than one account (Claude, Codex)
 
 Each vendor's ordinary login is the account `main`. To add another subscription of your own, press **Add account** on
@@ -155,7 +172,8 @@ The dashboard and the apps share one set of features:
   in `config/repos.json`), "on the mini" or "on my MacBook" is that one. Said in a follow-up, it moves the task: the
   agent there gets a recap. A request about your own data (Messages, Downloads...) goes to `home_mac`. If that Mac is
   asleep the task waits and says so. Nothing said: any Mac with room.
-- **Chats** (requests without a project) don't wait for a free Mac: they start within seconds on `server_mac` in
+- **Chats** (requests without a project) don't wait for a free Mac: they run on the rented server when there is one
+  (see A server instead of a Mac). Without it they start within seconds on `server_mac` in
   `config/repos.json`, the Mac that is always on, however busy its CPU or task slots are. They are held only when it has
   under 10% of its memory free or runs 4 tasks over its slots; with the server away another Mac takes them.
 - **Private data** (Messages, WhatsApp, Contacts, Mail, Safari, other apps' files): agents can't read it by default. A

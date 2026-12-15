@@ -19,6 +19,7 @@ import { createGunzip, createInflate, createBrotliDecompress } from 'node:zlib';
 import type { Readable } from 'node:stream';
 import type { SentFile } from './drivers/types.ts';
 import { SHOWN } from './drivers/types.ts';
+import { toJpeg as saveJpeg } from './machine.ts';
 
 /** Links read per message. */
 export const MAX_LINKS = 5;
@@ -451,7 +452,7 @@ function lastName(u: URL, or: string): string {
 
 function toJpeg(path: string): Promise<string | null> {
   const jpg = `${path}.jpg`;
-  return new Promise((resolve) => execFile('/usr/bin/sips', ['-s', 'format', 'jpeg', '-s', 'formatOptions', '80', '-Z', '2000', path, '--out', jpg], { timeout: 60000 }, () => resolve(existsSync(jpg) ? jpg : null)));
+  return saveJpeg(path, jpg).then((ok) => (ok ? jpg : null));
 }
 
 const EXT: Record<string, string> = { 'application/pdf': 'pdf', 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp', 'application/json': 'json', 'text/csv': 'csv', 'text/markdown': 'md' };

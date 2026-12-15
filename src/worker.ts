@@ -1,4 +1,4 @@
-// switchboard worker: runs on each Mac, claims tasks from the daemon when this machine has room,
+// switchboard worker: runs on each Mac (and on a Linux server, bin/server-setup), claims tasks from the daemon when this machine has room,
 // runs them in a git worktree on the chosen vendor, tests, gets a second-vendor review, then merges into main and deploys.
 import { readFileSync, existsSync, readdirSync, statSync, mkdirSync, symlinkSync, writeFileSync, rmdirSync, rmSync } from 'node:fs';
 import { join, dirname } from 'node:path';
@@ -25,6 +25,7 @@ import { readLinks, linkNote, type LinkFile } from './links.ts';
 import { Follower, Outbox, showPictures, renderShots, shrinkPic, uploadFile, showRules } from './follow.ts';
 import { checkRunner } from './features/automation-check.ts';
 import { card, asksOnly, type Card } from './guess.ts';
+import { MACHINE, freeMemPct, isMac, sandboxWorks, toJpeg } from './machine.ts';
 import { CLOSED_RULES, canAccess, howToOpen, needsAccess, openRules, stripNeeds, sweepAccess, wantsAccess } from './access.ts';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -71,6 +72,7 @@ function run(cmd: string, args: string[], timeoutMs = 30000, env: Record<string,
 // Which vendors this machine is signed in to. Never reads or copies their credentials.
 async function vendorsAvailable(): Promise<string[]> {
   if (process.env.SB_VENDORS) return process.env.SB_VENDORS.split(',').map((x) => x.trim()).filter(Boolean); // testing / opting a vendor out
+  if (!sandboxWorks()) { console.error('bubblewrap can\'t make a sandbox here, so no agent runs: run bin/server-setup again'); return []; }
   const v: string[] = [];
   const [c, x, a] = await Promise.all([
     onPath('claude') ? run('claude', ['auth', 'status']) : null,
@@ -120,13 +122,6 @@ function listRepos(): string[] {
   return out.sort();
 }
 
-function freeMemPct(): number {
-  try {
-    const m = execFileSync('memory_pressure', [], { encoding: 'utf8', timeout: 5000 }).match(/free percentage:\s*(\d+)%/);
-    return m ? Number(m[1]) : 50;
-  } catch { return 50; }
-}
-
 const CODEX_BIN = process.env.SB_CODEX_BIN ?? (onPath('codex') || !existsSync(BUNDLED_CODEX) ? 'codex' : BUNDLED_CODEX);
 
 let caps = { vendors: [] as string[], accounts: {} as Record<string, string[]>, repos: [] as string[], xcode: false, at: 0, models: {} as Record<string, string[]>, connectors: [] as string[], cards: {} as Record<string, Card> };
@@ -167,7 +162,7 @@ async function fetchUpload(a: Att, dir: string): Promise<SentFile> {
   }
   if (a.mime.startsWith('image/') && (!SHOWN.test(a.mime) || statSync(path).size > 3_500_000)) {
     const jpg = `${path}.jpg`;
-    if (!existsSync(jpg)) await run('/usr/bin/sips', ['-s', 'format', 'jpeg', '-s', 'formatOptions', '80', '-Z', '2000', path, '--out', jpg], 60000);
+    if (!existsSync(jpg)) await toJpeg(path, jpg);
     if (existsSync(jpg)) return { path: jpg, name: a.name, mime: 'image/jpeg' };
   }
   return { path, name: a.name, mime: a.mime };
@@ -542,7 +537,7 @@ class Run {
   async openAccess(o: { vendor: string; model: string }, what: string, named: boolean): Promise<{ no: string; off?: boolean } | null> {
     const can = await canAccess();
     if (can !== 'open') {
-      this.ev('info', `private data (${what}) is closed on ${HOST}: ${can === 'off' ? 'Full Disk Access is off for Switchboard' : 'no Switchboard app there that can open it'}`);
+      this.ev('info', `private data (${what}) is closed on ${HOST}: ${can === 'off' ? 'Full Disk Access is off for Switchboard' : can === 'server' ? 'it is a server, and the data is on your Mac' : 'no Switchboard app there that can open it'}`);
       return { no: howToOpen(HOST, can), off: true };
     }
     if (!(named && this.mode === 'bypass')) {
@@ -578,14 +573,14 @@ const TASK_RULES = [
 ].join('\n');
 
 const SCRATCH_RULES = [
-  `There is no project for this task: this folder is scratch space on the user's Mac (${HOST}). Put anything you make here.`,
+  `There is no project for this task: this folder is scratch space on the user's ${MACHINE} (${HOST}). Put anything you make here.`,
   'Answer or do what is asked, then finish with the answer itself (or a short summary and the file names), written for the user.',
 ].join('\n');
 
 /** A task about a whole topic folder: it reads every project there and changes none. */
 const folderRules = (dir: string, inside: string[]) => [
   `This task is about the user's projects in ${dir}: ${inside.join(', ')}. Read them (code, notes, data, logs, git history) as much as the task needs.`,
-  `Change nothing in ${dir}: no edits, commits or pushes there. This folder is scratch space on the user's Mac; put anything you make here.`,
+  `Change nothing in ${dir}: no edits, commits or pushes there. This folder is scratch space on the user's ${MACHINE}; put anything you make here.`,
   'Finish with the answer itself, written for the user.',
 ].join('\n');
 
@@ -792,7 +787,7 @@ async function createProject(r: Run, t: Task): Promise<void> {
   const gh = await G.shell(`gh repo create ${JSON.stringify(name)} --private --source . --remote origin --push`, dir, 120000);
   r.ev(gh.code === 0 ? 'info' : 'error', gh.code === 0
     ? `new project: private GitHub repo created and pushed (${gh.out.trim().split('\n').pop()})`
-    : `new project: couldn't create the GitHub repo, so it stays on this Mac for now\n${gh.out.slice(-600)}`);
+    : `new project: couldn't create the GitHub repo, so it stays on this ${MACHINE} for now\n${gh.out.slice(-600)}`);
   caps.repos = listRepos();
 }
 
@@ -1155,7 +1150,7 @@ async function sideChat(q: { id: number; text: string; task: Task; earlier?: num
     api('POST', `/api/tasks/${t.id}/answer`, { message: q.id, text, sideSession: sideSession ?? undefined }).catch(() => {});
   try {
     const vendor = t.vendor && DRIVERS[t.vendor] && caps.vendors.includes(t.vendor) ? t.vendor : caps.vendors.find((v) => v === 'codex') ?? caps.vendors[0];
-    if (!vendor) { await answer('No agent is signed in on this Mac to answer.'); return; }
+    if (!vendor) { await answer(`No agent is signed in on ${HOST} to answer.`); return; }
     const model = vendor === t.vendor && t.model ? t.model : resolveModel(routingCfg().models?.[vendor]?.fast ?? routingCfg().models?.[vendor]?.default ?? '', caps.models[vendor] ?? []) ?? '';
     // Where the task's files are: its worktree while it runs, else the repo, else its scratch folder.
     const wt = join(WT, String(t.id)), repo = t.repo ? join(PROJECTS, t.repo) : '', scratch = join(HOME, '.switchboard', 'scratch', `task-${t.id}`);
@@ -1225,7 +1220,7 @@ async function tick() {
   const busy = running.size - asking.size >= lim.max_running ? 'slots' : mem < lim.min_free_mem_pct ? 'memory' : load >= lim.max_load_per_core ? 'cpu' : null; // cpu: the CPU and nothing else
   const room = !busy;
   const res = await api('POST', '/api/worker/heartbeat', {
-    host: HOST, vendors: caps.vendors, accounts: caps.accounts, repos: caps.repos, xcode: caps.xcode, running: [...running.keys()], models: caps.models,
+    host: HOST, server: !isMac, vendors: caps.vendors, accounts: caps.accounts, repos: caps.repos, xcode: caps.xcode, running: [...running.keys()], models: caps.models,
     load: Number(load.toFixed(2)), freeMemPct: mem, room, busy, maxRunning: lim.max_running, head: gitHead().slice(0, 7),
     apiKey: !!process.env.ANTHROPIC_API_KEY, connectors: caps.connectors,
     ...(cardsSent !== caps.at ? { cards: caps.cards } : {}),

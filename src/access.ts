@@ -16,6 +16,7 @@ import { createInterface } from 'node:readline';
 import { dirname, join } from 'node:path';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
+import { isMac } from './machine.ts';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const DIR = join(homedir(), '.switchboard', 'access');
@@ -43,11 +44,16 @@ const NEEDS = /^[ \t>*`_-]*needs access:[*`_ \t]*(\S.{1,300}?)[*`_ \t]*$/gim;
 export const needsAccess = (text: string): string | null => [...text.matchAll(NEEDS)].at(-1)?.[1].trim() ?? null;
 export const stripNeeds = (text: string) => text.replace(NEEDS, '').trim();
 
-export const CLOSED_RULES = 'macOS keeps the user\'s private data on this Mac (Messages, WhatsApp, Contacts, Mail, Safari, other apps\' files) closed to you. If the task needs it, or something fails with "Operation not permitted" or "authorization denied", don\'t look for another way in and don\'t send the user to System Settings: end your turn with one line, "Needs access: <what, and what for>". The user is asked, and if they agree you carry on with it open.';
+export const CLOSED_RULES = !isMac
+  ? 'This is a server: the user\'s own files and private data (Messages, Contacts, Mail, Desktop, Downloads, other apps\' files) are on their Mac, not here. If the task needs them, say so and tell the user to ask for it "on my Mac".'
+  : 'macOS keeps the user\'s private data on this Mac (Messages, WhatsApp, Contacts, Mail, Safari, other apps\' files) closed to you. If the task needs it, or something fails with "Operation not permitted" or "authorization denied", don\'t look for another way in and don\'t send the user to System Settings: end your turn with one line, "Needs access: <what, and what for>". The user is asked, and if they agree you carry on with it open.';
 export const openRules = (what: string) => `The user opened private data on this Mac for this task (${what}). Read only what the task needs, and put none of it anywhere the task doesn't call for.`;
-/** open; off: the Switchboard app's Full Disk Access switch is off; app: there is no Switchboard app here that can do it. */
-export type Access = 'open' | 'off' | 'app';
-export const howToOpen = (host: string, why: Access) => why === 'app'
+/** open; off: the Switchboard app's Full Disk Access switch is off; app: there is no Switchboard app here that can do it;
+ *  server: this isn't a Mac, so the data isn't here. */
+export type Access = 'open' | 'off' | 'app' | 'server';
+export const howToOpen = (host: string, why: Access) => why === 'server'
+  ? `${host} is a server: your private data is on your Mac, not there. Say "on my Mac" to run it there.`
+  : why === 'app'
   ? `${host} can't open private data: the Switchboard app there is missing or too old. Install the current one in /Applications, then press Retry. Or say which other Mac to do it on.`
   : `${host} can't open private data yet: Full Disk Access is off there for Switchboard. On ${host}, open System Settings → Privacy & Security → Full Disk Access and turn on Switchboard (if it isn't listed, press + and pick it in Applications). Then press Retry. Or say which other Mac to do it on.`;
 
@@ -91,6 +97,7 @@ async function job(args: (dir: string) => string[]) {
 /** Whether an allowed agent could open private data on this Mac: the app tries a file only Full Disk Access opens, and
  *  reads nothing. Trying also puts Switchboard in the list in System Settings, switched off. */
 export async function canAccess(): Promise<Access> {
+  if (!isMac) return 'server';
   if (!await understands()) return 'app';
   const j = await job((dir) => ['check', join(dir, 'answer')]);
   try {
@@ -167,6 +174,7 @@ export function accessSpawn(cmd: string, args: string[], o: { cwd?: string; env?
 
 /** Jobs and folders a worker that was stopped mid-run left behind. The agents themselves end with the worker's socket. */
 export function sweepAccess() {
+  if (!isMac) return;
   try {
     const out = execFileSync('/bin/launchctl', ['list'], { encoding: 'utf8', timeout: 15000 });
     for (const m of out.matchAll(/local\.switchboard-access\.\S+/g)) execFile('/bin/launchctl', ['bootout', `${gui()}/${m[0]}`], () => {});

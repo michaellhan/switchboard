@@ -254,8 +254,13 @@ export function cannotRun(vendor: string, repo: string, repoMode: string, live: 
   return `${name} only runs on ${hosts.join(' and ')}, which ${hosts.length > 1 ? "don't" : "doesn't"} have ${repo}: pick Auto or another agent`;
 }
 
+/** A rented server has only the projects cloned there, so a task about a whole folder would miss some, and a new
+ *  project would start out where the user doesn't work. */
+const notOnServer = (q: Task, w: any) => !!w.server && (q.repoMode === 'folder' || q.repoMode === 'new');
+
 /** Whether this worker could run the queued task at all: its project, pinned vendor, connectors and Xcode. */
 function canTake(q: Task, w: any): boolean {
+  if (notOnServer(q, w)) return false;
   const repos: string[] = w.repos ?? [];
   if (q.repoMode === 'folder' ? !repos.some((r) => r.startsWith(q.repo + '/')) : q.repoMode !== 'none' && q.repoMode !== 'new' && !repos.includes(q.repo)) return false;
   if (q.vendorPin && !(w.vendors ?? []).includes(q.vendorPin)) return false;
@@ -274,13 +279,19 @@ const CHAT_MIN_FREE_MEM = 10, CHAT_OVER_SLOTS = 4;
 export const roomFor = (q: Task, w: any): boolean => !!w.room || (q.repoMode === 'none' && !!BUSY[w.busy]
   && (w.freeMemPct ?? 0) >= CHAT_MIN_FREE_MEM && (w.running ?? []).length < (w.maxRunning ?? 2) + CHAT_OVER_SLOTS);
 
-/** A new chat runs on the server (config/repos.json server_mac), the Mac that is always on. Another Mac leaves it
- *  there unless the server is away, can't take it, or has no agent with quota for it. */
+/** Whether this machine leaves a new task to one that should have it (config/repos.json): `server`, the rented Linux
+ *  server, for anything it can run, then for a chat `server_mac`, the Mac that is always on. One that is away, full,
+ *  without the project or without an agent with quota is passed over. */
 function serverTakes(q: Task, host: string): boolean {
-  const server = loadRepos().server_mac;
-  if (q.repoMode !== 'none' || q.host || !server || host === server) return false;
-  const w = tasks.workers().find((x) => x.host === server);
-  return !!w && now() - w.seenAt < 45 && canTake(q, w) && roomFor(q, w) && !!planFor(q, w).pick;
+  if (q.host) return false;
+  const cfg = loadRepos();
+  for (const first of [cfg.server, q.repoMode === 'none' ? cfg.server_mac : null]) {
+    if (!first) continue;
+    if (first === host) return false;
+    const w = tasks.workers().find((x) => x.host === first);
+    if (w && now() - w.seenAt < 45 && canTake(q, w) && roomFor(q, w) && planFor(q, w).pick) return true;
+  }
+  return false;
 }
 
 /** Why a queued task waits when every Mac that could run it has no room; null when one has room or none can. */
@@ -360,7 +371,7 @@ function heartbeat(b: any) {
   if (!/^[\w.-]+$/.test(host)) throw new Error('bad host');
   const t = now();
   tasks.seenWorker(host, {
-    vendors: b.vendors ?? [], repos: (b.repos ?? []).slice(0, 2000), xcode: !!b.xcode, running: b.running ?? [],
+    vendors: b.vendors ?? [], repos: (b.repos ?? []).slice(0, 2000), xcode: !!b.xcode, server: !!b.server, running: b.running ?? [],
     load: b.load, freeMemPct: b.freeMemPct, room: !!b.room, busy: BUSY[b.busy] ? b.busy : null, maxRunning: b.maxRunning, apiKey: !!b.apiKey,
     models: cleanModels(b.models), accounts: cleanAccounts(b.accounts), connectors: (Array.isArray(b.connectors) ? b.connectors : []).slice(0, 50).map((x: any) => String(x).slice(0, 60)),
   }, t);
@@ -400,7 +411,7 @@ function heartbeat(b: any) {
   }
   const repos = new Set<string>(b.repos ?? []);
   for (const q of tasks.queued()) {
-    if (!roomFor(q, b)) continue;
+    if (!roomFor(q, b) || notOnServer(q, b)) continue;
     if (q.repoMode === 'ask') continue; // waiting for the user to say which project
     if (q.repoMode === 'folder' ? ![...repos].some((r) => r.startsWith(q.repo + '/')) : q.repoMode !== 'none' && q.repoMode !== 'new' && !repos.has(q.repo)) continue;
     if (q.tools.length && !q.tools.every((c) => (b.connectors ?? []).includes(c))) continue;

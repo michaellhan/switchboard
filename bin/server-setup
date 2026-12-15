@@ -1,0 +1,151 @@
+#!/bin/bash
+# A rented Ubuntu server as a switchboard worker, so tasks don't wait for a Mac (README, "A server instead of a Mac").
+#
+#   bin/server-setup ubuntu@1.2.3.4 [name]    from a Mac: copies this script and the daemon's address over, runs it there
+#   bin/server-setup                          on the server: installs or updates everything, then says what is left
+#   bin/server-setup check                    on the server: what is signed in and what is missing
+#   bin/server-setup add sites/countries ...  on the server: clones projects it may work on (topic/name[=github-repo])
+#   bin/server-setup sync                     on the server: fast-forwards every clone (a timer runs it every 5 minutes)
+#
+# Safe to run again. It signs in to nothing: the logins are yours to do, and it prints the command for each.
+set -euo pipefail
+OWNER=michaellhan
+SB="$HOME/projects/ai/switchboard"
+say() { printf '\033[1m%s\033[0m\n' "$*"; }
+in_tailnet() { tailscale ip -4 >/dev/null 2>&1; }
+gh_ok() { gh auth status >/dev/null 2>&1; }
+
+if [ "$(uname)" = Darwin ]; then
+  [ $# -ge 1 ] || { sed -n 2,11p "$0"; exit 2; }
+  to=$1 name=${2:-cloud}
+  # The daemon's address and the shared token this Mac already uses, under the server's own name. Not printed.
+  /usr/bin/python3 -I - "$name" <<'PY' | ssh "$to" 'umask 077; mkdir -p ~/.switchboard && cat > ~/.switchboard/client.json'
+import json, os, sys
+c = json.load(open(os.path.expanduser("~/.switchboard/client.json")))
+print(json.dumps({"url": c["url"], "token": c.get("token", ""), "host": sys.argv[1]}, indent=2))
+PY
+  ssh "$to" "git config --global user.name '$(git config --global user.name)'; git config --global user.email '$(git config --global user.email)'" 2>/dev/null || true
+  ssh "$to" 'cat > ~/server-setup && chmod +x ~/server-setup' < "$0"
+  exec ssh -t "$to" '~/server-setup'
+fi
+
+check() {
+  local left=0
+  row() { if eval "$2" >/dev/null 2>&1; then echo "  ok       $1"; else echo "  MISSING  $1:  $3"; left=1; fi; }
+  say "This server:"
+  row "sandbox for agents" "bwrap --ro-bind / / --unshare-all --dev /dev --proc /proc true" "run server-setup again"
+  row "daemon address" "test -s ~/.switchboard/client.json" "run bin/server-setup from the Mac"
+  row "Tailscale" in_tailnet "sudo tailscale up"
+  row "GitHub" gh_ok "gh auth login --hostname github.com --git-protocol https --web"
+  row "Codex" "codex login status" "codex login --device-auth"
+  row "Claude" "claude auth status | grep -q '\"loggedIn\": *true'" "claude auth login"
+  row "switchboard" "test -d $SB/.git" "run server-setup again once GitHub is signed in"
+  row "worker running" "systemctl is-active switchboard-worker" "run server-setup again"
+  return $left
+}
+
+case "${1:-install}" in
+check) check; exit ;;
+add)
+  shift
+  for r in "$@"; do
+    repo=${r#*=} r=${r%%=*} # topic/name, or topic/name=repo when GitHub knows it by another name
+    [[ $r =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || { echo "not a project: $r (like sites/countries)"; exit 2; }
+    [ "$repo" = "$r" ] && repo=${r#*/}
+    d="$HOME/projects/$r"
+    if [ -d "$d/.git" ]; then echo "already here: $r"; continue; fi
+    gh repo clone "$OWNER/$repo" "$d" -- --filter=blob:none
+  done
+  echo "The worker reports them within 10 minutes (now: sudo systemctl restart switchboard-worker, when it is idle)."
+  exit ;;
+sync)
+  for g in "$HOME"/projects/*/*/.git; do
+    d=${g%/.git}
+    git -C "$d" fetch -q && git -C "$d" merge -q --ff-only '@{u}' || echo "$d: not updated"
+  done
+  exit ;;
+install) ;;
+*) sed -n 2,11p "$0"; exit 2 ;;
+esac
+
+. /etc/os-release
+[ "${ID:-}" = ubuntu ] || { echo "this is for Ubuntu, not ${ID:-unknown}"; exit 1; }
+[ "$(id -u)" != 0 ] || { echo "run it as the ordinary user (ubuntu), not root"; exit 1; }
+export DEBIAN_FRONTEND=noninteractive
+export PATH="$HOME/.local/bin:$PATH"
+
+say "Packages"
+sudo apt-get update -q
+sudo apt-get install -yq curl git ripgrep jq python3-venv build-essential imagemagick bubblewrap socat apparmor-profiles apparmor-utils unattended-upgrades ca-certificates gnupg
+command -v tailscale >/dev/null || curl -fsSL https://tailscale.com/install.sh | sh
+if ! command -v gh >/dev/null; then
+  curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg | sudo tee /etc/apt/keyrings/githubcli.gpg >/dev/null
+  sudo chmod go+r /etc/apt/keyrings/githubcli.gpg
+  echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli.gpg] https://cli.github.com/packages stable main" | sudo tee /etc/apt/sources.list.d/github-cli.list >/dev/null
+  sudo apt-get update -q && sudo apt-get install -yq gh
+fi
+if ! node -e 'process.exit(+process.versions.node.split(".")[0] >= 24 ? 0 : 1)' 2>/dev/null; then
+  curl -fsSL https://deb.nodesource.com/setup_24.x | sudo -E bash - && sudo apt-get install -yq nodejs
+fi
+
+say "Agents"
+sudo npm install -g --silent @openai/codex
+command -v claude >/dev/null || curl -fsSL https://claude.ai/install.sh | bash
+
+# Ubuntu 24.04 stops bubblewrap, which both agents' sandboxes are made of, until this profile of its own is loaded.
+extra=/usr/share/apparmor/extra-profiles/bwrap-userns-restrict
+if [ ! -f /etc/apparmor.d/bwrap-userns-restrict ] && [ -f $extra ]; then
+  sudo install -m 0644 $extra /etc/apparmor.d/bwrap-userns-restrict
+  sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
+fi
+
+if [ ! -f /swapfile ]; then
+  say "Swap"
+  sudo fallocate -l 4G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile >/dev/null && sudo swapon /swapfile
+  echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab >/dev/null
+fi
+
+if gh_ok; then
+  gh auth setup-git
+  mkdir -p "$(dirname "$SB")"
+  if [ -d "$SB/.git" ]; then git -C "$SB" pull -q --ff-only; else gh repo clone "$OWNER/switchboard" "$SB"; fi
+  say "Services"
+  # OOMPolicy: when memory runs out, the agent that used it ends, not every task on the server.
+  sudo tee /etc/systemd/system/switchboard-worker.service >/dev/null <<UNIT
+[Unit]
+Description=switchboard worker
+After=network-online.target tailscaled.service
+Wants=network-online.target
+[Service]
+User=$USER
+ExecStart=/bin/bash $SB/bin/run-worker.sh
+Restart=always
+RestartSec=10
+OOMPolicy=continue
+[Install]
+WantedBy=multi-user.target
+UNIT
+  sudo tee /etc/systemd/system/switchboard-sync.service >/dev/null <<UNIT
+[Unit]
+Description=update the clones in ~/projects
+[Service]
+Type=oneshot
+User=$USER
+ExecStart=/bin/bash $SB/bin/server-setup sync
+UNIT
+  sudo tee /etc/systemd/system/switchboard-sync.timer >/dev/null <<UNIT
+[Unit]
+Description=update the clones in ~/projects every 5 minutes
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+[Install]
+WantedBy=timers.target
+UNIT
+  sudo systemctl daemon-reload
+  sudo systemctl enable -q --now switchboard-sync.timer
+  if in_tailnet && [ -s "$HOME/.switchboard/client.json" ]; then sudo systemctl enable -q --now switchboard-worker; fi
+fi
+
+echo
+check || { echo; say "Run each MISSING command here, then ~/server-setup once more."; }

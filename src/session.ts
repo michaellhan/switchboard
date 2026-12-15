@@ -1,5 +1,6 @@
 // What makes a task a session: its permission mode, the connectors it may use, and the messages sent to it
 // after it started (follow-ups, mid-run messages, side questions).
+import { MACHINE } from './machine.ts';
 
 /** ask: sandboxed, anything outside asks the phone. auto: no questions, the agent's own reviewer decides.
  *  bypass: no sandbox and no questions. plan: read-only, ends with a plan. */
@@ -28,7 +29,7 @@ export function splitAtts(text: string): { text: string; attachments: Att[] } {
 /** What the agent is told about files sent with a message: where they are on this Mac. */
 export function attachNote(files: { path: string; mime: string }[]): string {
   if (!files.length) return '';
-  return `The user attached ${files.length === 1 ? 'a file' : `${files.length} files`}, saved on this Mac outside the project (read ${files.length === 1 ? 'it' : 'them'} with your file tools if you need to; copy one into the project only if the task calls for it):\n${files.map((f) => `- ${f.path} (${f.mime})`).join('\n')}`;
+  return `The user attached ${files.length === 1 ? 'a file' : `${files.length} files`}, saved on this ${MACHINE} outside the project (read ${files.length === 1 ? 'it' : 'them'} with your file tools if you need to; copy one into the project only if the task calls for it):\n${files.map((f) => `- ${f.path} (${f.mime})`).join('\n')}`;
 }
 
 // --- connectors --------------------------------------------------------------
@@ -102,6 +103,6 @@ export function opening(t: { prompt: string; attempts: number; sessionId: string
 export const MODE_RULES: Record<Mode, string> = {
   ask: '',
   auto: '',
-  bypass: 'You are running without a sandbox or approval prompts on the user\'s own Mac. Stay on this task: touch nothing outside it that you were not asked to.',
+  bypass: 'You are running without a sandbox or approval prompts on the user\'s own ' + MACHINE + '. Stay on this task: touch nothing outside it that you were not asked to.',
   plan: 'Plan mode: change nothing. Read what you need, then end with the full plan as your final message: the steps, the files each touches, and anything you would need decided. The user will read it and tell you to go ahead.',
 };

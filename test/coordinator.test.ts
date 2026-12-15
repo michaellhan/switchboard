@@ -156,6 +156,34 @@ test('a chat with no project starts on the server at once, however busy the Macs
   for (const x of [a, b, c, d]) await call('POST', `/api/tasks/${x.id}/cancel`);
 });
 
+test('the rented server gets every task it can run, and the Macs take the rest', async () => {
+  for (const x of (await call('GET', '/api/tasks')).body.tasks) if (x.status === 'queued') await call('POST', `/api/tasks/${x.id}/cancel`);
+  const beat = async (over: any = {}) => (await call('POST', '/api/worker/heartbeat', worker(over))).body.task?.id;
+  const ask = async (repo: string, prompt: string) => (await call('POST', '/api/tasks', { repo, prompt, vendor: 'codex' })).body;
+  const cloud = { host: 'cloud', server: true, repos: ['sites/website'], maxRunning: 3 }, mini = { host: 'mini', maxRunning: 3 };
+  await beat(cloud); await beat(mini);
+
+  // A chat, and a project cloned there: both Macs leave them to it although they have room.
+  for (const [repo, prompt] of [['none', 'who was bernhard riemann'], ['sites/website', 'tighten the sidebar spacing']]) {
+    const t = await ask(repo, prompt);
+    assert.equal(await beat(), undefined);
+    assert.equal(await beat(mini), undefined);
+    assert.equal(await beat(cloud), t.id);
+  }
+  // A project it doesn't have stays on the Macs, and so does the user's own data.
+  const k = await ask('markets/kalshi', 'widen the quotes');
+  assert.equal(await beat(cloud), undefined);
+  assert.equal(await beat(mini), k.id);
+  const m = await ask('none', 'count my iMessages from last year');
+  assert.equal(await beat(cloud), undefined);
+  assert.equal(await beat(), m.id);
+  // With it out of memory a chat goes to the always-on Mac.
+  const c = await ask('none', 'why do cats purr');
+  assert.equal(await beat({ ...cloud, room: false, busy: 'memory', freeMemPct: 4 }), undefined);
+  assert.equal(await beat(), undefined);
+  assert.equal(await beat({ ...mini, room: false, busy: 'cpu' }), c.id);
+});
+
 test('costs: learned from readings around solo tasks; router skips a vendor the task would run out', async () => {
   const { DatabaseSync } = await import('node:sqlite');
   const { Costs } = await import('../src/costs.ts');

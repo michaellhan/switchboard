@@ -32,9 +32,16 @@
   ],
   "home_mac": "macbook",
   "_home_mac_doc": "the Mac you use: where a request from the phone that says \"this Mac\", or names your own data (Messages, Downloads), runs",
+  "server": "cloud",
+  "_server_doc": "a rented Linux server (bin/server-setup), by its worker's name: it gets every task it can run, so those wait for no Mac; until it checks in, or while it is full or away, the Macs take them",
   "server_mac": "mini",
-  "_server_mac_doc": "the Mac that is always on: a request without a project runs there, at once, however busy it is",
+  "_server_mac_doc": "the Mac that is always on: without the server, a request without a project runs there, at once, however busy it is",
   "limits": {
+    "cloud": {
+      "max_running": 3,
+      "max_load_per_core": 1.5,
+      "min_free_mem_pct": 20
+    },
     "macbook": {
       "max_running": 2,
       "max_load_per_core": 0.6,
