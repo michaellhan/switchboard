@@ -376,6 +376,17 @@ struct TaskEvent: Decodable, Identifiable {
 
     enum CodingKeys: String, CodingKey { case id, at, kind, text, attachments, secs }
 
+    /// The message being written right now, as the log's last line (Follow.swift).
+    init(growing text: String, at: Double) {
+        id = Int.max
+        self.at = at
+        kind = "text"
+        self.text = text
+        attachments = []
+        secs = 0
+    }
+    var growing: Bool { id == Int.max }
+
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(Int.self, forKey: .id)

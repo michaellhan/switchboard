@@ -186,13 +186,9 @@ drawList = function () {
   drawQuestions();
   if (!ctl.vendors.length && Date.now() - ctlAt > 30000) loadModels();
 };
-// While a question waits, the foot of the conversation says so.
-const blocks0 = blocks;
-blocks = function (t, live, approvals) {
-  const out = blocks0(t, live, approvals), b = out.find((x) => x.k === 'live');
-  if (b && !approvals.length && qPending(t.id).length) b.html = `${lamp('var(--warn)', true)}<span>Waiting for your answer</span>`;
-  return out;
-};
+// While a question waits, the task's live line says so.
+const nowDoing0 = nowDoing;
+nowDoing = function (t, approvals) { return !approvals.length && qPending(t.id).length ? { wait: 'Waiting for your answer' } : nowDoing0(t, approvals); };
 const announce0 = announce;
 announce = function (before, after) {
   announce0(before, after);

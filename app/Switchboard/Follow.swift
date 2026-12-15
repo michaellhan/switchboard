@@ -27,7 +27,7 @@ extension Store {
     }
 }
 
-/// Follows the open task's answer as it is written and puts it in the conversation as its last message. When
+/// Follows the open task's answer as it is written and puts it at the end of the log the conversation is drawn from. When
 /// the finished message arrives it takes the growing one's place, so nothing blinks and nothing shows twice.
 @MainActor
 final class LiveFeed: ObservableObject {
@@ -67,40 +67,19 @@ final class LiveFeed: ObservableObject {
         }
     }
 
-    /// The conversation with the message being written in it.
-    func apply(_ blocks: [Block], events: [TaskEvent], task t: TaskItem) -> [Block] {
-        var out = blocks
-        if !now.text.isEmpty {
-            let id = "s\(now.seq)"
-            if let done = events.first(where: { $0.kind == "text" && $0.id > now.base }) {
-                adopted[done.id] = id
-            } else if t.isLive {
-                // Above the approvals, the result and the working line, like any message.
-                let at = out.firstIndex { $0.id.hasPrefix("a") || ["result", "next", "live"].contains($0.id) } ?? out.count
-                // The agent's name heads the first thing it says after the user spoke.
-                var who = t.vendor != nil
-                search: for b in out[..<at].reversed() {
-                    switch b.kind {
-                    case .work, .shown: continue
-                    case .said: who = false; break search
-                    default: break search
-                    }
-                }
-                out.insert(Block(id: id, kind: .said(now.text, who: who)), at: at)
-            }
+    /// The log with the message being written as its last line, so it is placed like any other: along the way it
+    /// is part of the process, and once it is long enough to be the answer it grows in the card.
+    func log(_ events: [TaskEvent], task t: TaskItem) -> [TaskEvent] {
+        guard !now.text.isEmpty else { return events }
+        if let done = events.first(where: { $0.kind == "text" && $0.id > now.base }) {
+            adopted[done.id] = "s\(now.seq)"
+            return events
         }
-        if !adopted.isEmpty {
-            out = out.map { b in
-                guard b.id.hasPrefix("e"), let line = Int(b.id.dropFirst()), let id = adopted[line] else { return b }
-                return Block(id: id, kind: b.kind)
-            }
-        }
-        if now.thinking, t.status == "running", let i = out.lastIndex(where: { $0.id == "live" }),
-           case .live(let doing, let since) = out[i].kind, doing != nil {
-            out[i] = Block(id: "live", kind: .live(doing: "Thinking", since: since))
-        }
-        return out
+        return t.isLive ? events + [TaskEvent(growing: now.text, at: events.last?.at ?? t.createdAt)] : events
     }
+
+    /// The block a message is drawn as.
+    func ident(_ e: TaskEvent) -> String { e.growing ? "s\(now.seq)" : adopted[e.id] ?? "e\(e.id)" }
 }
 
 /// The model's reasoning: one quiet line, "Thought for 12s", that opens onto what it thought. Shut until it

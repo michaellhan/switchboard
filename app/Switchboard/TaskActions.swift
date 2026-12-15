@@ -156,16 +156,21 @@ struct TranscriptFile: Transferable {
 extension Transcript {
     /// The conversation as markdown, made here when the daemon is too old to export it.
     static func markdown(_ t: TaskItem, blocks: [Block], name: (String) -> String) -> String {
-        var out = ["# " + t.title, ""]
-        let who = t.vendor.map(name) ?? "Agent"
+        markdown(blocks, who: t.vendor.map(name) ?? "Agent", into: ["# " + t.title, ""]).joined(separator: "\n")
+    }
+
+    private static func markdown(_ blocks: [Block], who: String, into head: [String]) -> [String] {
+        var out = head
         for b in blocks {
             switch b.kind {
             case .you(let text, _, let files):
                 out += ["## You", "", text] + files.map { "\n_Attached: \($0.name)_" } + [""]
-            case .said(let text, _):
-                out += ["## " + who, "", text, ""]
-            case .card(let title, let text):
-                out += ["### " + title, "", text, ""]
+            case .process(let p):
+                out = markdown(p.parts, who: who, into: out)
+            case .answer(let a):
+                out += ["## " + (a.title.isEmpty ? who : a.title), "", a.text, ""] + (a.foot.isEmpty ? [] : ["_" + a.foot + "_", ""])
+            case .said(let text, let title):
+                out += ["### " + (title.isEmpty ? who : title), "", text, ""]
             case .problem(let text):
                 out += ["> " + text.replacingOccurrences(of: "\n", with: "\n> "), ""]
             case .work(let work):
@@ -175,11 +180,11 @@ extension Transcript {
                 out += files.map { "_Picture: \($0.name)_" } + [""]
             case .asked(let text):
                 out += ["### Question", "", text.replacingOccurrences(of: "\n", with: "  \n"), ""]
-            case .approval, .next, .live:
+            case .approval, .next:
                 break
             }
         }
-        return out.joined(separator: "\n")
+        return out
     }
 }
 

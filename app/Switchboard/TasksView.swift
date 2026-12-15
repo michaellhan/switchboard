@@ -753,40 +753,18 @@ struct TaskDetailView: View {
             Bubble(text: text, width: column * 0.82, files: files, shut: long ? !opened.contains(b.id) : nil) { flip(b.id) }
                 .linkChips(task: id, text: text, stamp: events.count, width: column * 0.82)
                 .padding(.top, b.id == "p" ? 0 : 12)
-        case .work(let work):
-            WorkRow(work: work, open: opened.contains(b.id)) { flip(b.id) }
-        case .said(let text, let who):
-            VStack(alignment: .leading, spacing: 6) {
-                if who, let v = t.vendor {
-                    HStack(spacing: 7) {
-                        Lamp(color: Tint.vendor(v))
-                        Text(Names.vendor(v, store.state)).font(.system(size: 12.5, weight: .semibold))
-                    }
-                }
-                Markdown(text: text).equatable()
+        case .process(let process):
+            ProcessRow(process: process, open: opened.contains(b.id), toggle: { flip(b.id) }) {
+                ForEach(process.parts) { part($0) }
             }
-            .contextMenu { CopyButton(text: text) }
+        case .answer(let answer):
+            AnswerCard(answer: answer, who: t.vendor.map { Names.vendor($0, store.state) }, tint: t.vendor.map { Tint.vendor($0) } ?? Theme.faint, outcome: Tint.task(t))
         case .shown(let text, let files):
             ShownPictures(text: text, files: files)
-        case .problem(let text):
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Image(systemName: "exclamationmark.triangle").font(.system(size: 12))
-                Text(text).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-            }
-            .font(.system(size: 14))
-            .foregroundStyle(Theme.bad)
-        case .card(let title, let text):
-            VStack(alignment: .leading, spacing: 6) {
-                SectionLabel(title)
-                Markdown(text: text).equatable()
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .card()
-            .contextMenu { CopyButton(text: text) }
+        case .work, .said, .problem, .asked:
+            part(b)
         case .approval(let approval):
             ApprovalCard(approval: approval)
-        case .asked(let text):
-            QAPair(text: text)
         case .next:
             HStack(spacing: 12) {
                 Text("That's the plan. Nothing has been changed yet.")
@@ -797,17 +775,31 @@ struct TaskDetailView: View {
                 Button("Go ahead") { Task { await say { try await store.message(task: id, text: "Go ahead with the plan.", mode: "ask") } } }
                     .buttonStyle(InkButton())
             }
-        case .live(let doing, let since):
-            HStack(spacing: 8) {
-                if let doing {
-                    Shimmer(doing)
-                    Elapsed(since: since)
-                } else {
-                    Lamp(color: Theme.warn, live: true)
-                    Text(approvals.isEmpty && asking ? "Waiting for your answer" : "Waiting for your OK").foregroundStyle(Theme.muted)
-                }
+        }
+    }
+
+    /// What a process holds: steps, things said along the way, errors, and questions already answered.
+    @ViewBuilder private func part(_ b: Block) -> some View {
+        switch b.kind {
+        case .work(let work):
+            WorkRow(work: work, open: opened.contains(b.id)) { flip(b.id) }
+        case .said(let text, let title):
+            VStack(alignment: .leading, spacing: 4) {
+                if !title.isEmpty { Text(title).font(.system(size: 13, weight: .medium)) }
+                Markdown(text: text, quiet: true).equatable()
             }
-            .font(.system(size: 13))
+            .contextMenu { CopyButton(text: text) }
+        case .problem(let text):
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Image(systemName: "exclamationmark.triangle").font(.system(size: 12))
+                Text(text).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            }
+            .font(.system(size: 14))
+            .foregroundStyle(Theme.bad)
+        case .asked(let text):
+            QAPair(text: text)
+        default:
+            EmptyView()
         }
     }
 
@@ -910,7 +902,7 @@ struct TaskDetailView: View {
     /// transcript follows them unless it has been scrolled away from its end.
     private func rebuild() {
         guard let t = task else { return }
-        let next = feed.apply(Transcript.blocks(t, events: events, approvals: approvals, asking: asking) { Names.vendor($0, store.state) }, events: events, task: t)
+        let next = Transcript.blocks(t, events: feed.log(events, task: t), approvals: approvals, asking: asking, thinking: feed.now.thinking, ident: feed.ident) { Names.vendor($0, store.state) }
         guard next != blocks else { return }
         let follow = !ready || away == 0
         // A message that only grew (it is being written) is not a new block: nothing eases in.

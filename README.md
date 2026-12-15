@@ -171,6 +171,9 @@ The dashboard and the apps share one set of features:
 - A message sent while the agent works goes in after its current step, without stopping it (Antigravity takes it when
   its turn ends). Until then it sits at the foot of the conversation: **X** brings its text and files back into the box
   to edit, **Send now** (or ⌘↩ when you send it) cuts off what the agent is doing and sends it at once.
+- Each turn is your message, one shut line for the process ("Worked for 3m 18s · 17 commands"), and the answer in a card
+  with what became of the work at its foot (merged, deployed). Click the line for everything in between: what the agent
+  said along the way, its steps, the notes and the second opinion.
 - The answer appears as it is written (Claude and Codex). The model's reasoning is a folded "Thought for 12s" line
   that opens; Codex gives only the time.
 - An agent can show you pictures: whatever it saves to its outbox folder (`~/.switchboard/outbox/<task>/`, outside

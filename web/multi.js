@@ -169,7 +169,7 @@
     if (!v) return out;
     if (v.child) { out.unshift({ k: 'mg', cls: 'next', html: childNote(v.child) }); return out; }
     if (v.phase === 'single') return out;
-    const rest = out.filter((b) => b.k !== 'result'), at = rest.findIndex((b) => b.k === 'live' || /^a\d+$/.test(b.k));
+    const rest = out.filter((b) => b.k !== 'result'), at = rest.findIndex((b) => /^[aq]\d+$/.test(b.k)); // above what waits for you
     rest.splice(at < 0 ? rest.length : at, 0, { k: 'mg', cls: '', html: v.kind === 'race' ? raceCard(t, v) : splitCard(t, v) });
     return rest;
   };

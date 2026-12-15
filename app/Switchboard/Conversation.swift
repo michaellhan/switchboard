@@ -1,7 +1,7 @@
 import SwiftUI
 
 // The pieces a task's conversation is drawn from (Transcript.swift decides what they are): your messages as
-// bubbles, the agent's prose, its steps folded into a line, and the two boxes you write in.
+// bubbles, the process on one shut line, the answer in a card, and the two boxes you write in.
 
 /// Something the user said: a bubble on the right, as wide as its text up to a share of the column.
 struct Bubble: View {
@@ -71,6 +71,8 @@ struct CopyButton: View {
 /// inside a line. Equatable, so a refresh that changes nothing doesn't parse it again.
 struct Markdown: View, Equatable {
     let text: String
+    /// Something said along the way: smaller and muted, so the answer stands out.
+    var quiet = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -121,8 +123,8 @@ struct Markdown: View, Equatable {
                 }
             }
         }
-        .font(Theme.prose)
-        .foregroundStyle(Theme.text)
+        .font(quiet ? .system(size: 13.5) : Theme.prose)
+        .foregroundStyle(quiet ? Theme.muted : Theme.text)
         .textSelection(.enabled)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -148,6 +150,157 @@ struct Markdown: View, Equatable {
             }
         }
         return out
+    }
+}
+
+/// A live task's state: a word and how long it has been at it, or what it waits for from the user.
+struct DoingLabel: View {
+    let now: Doing
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if now.waits {
+                Lamp(color: Theme.warn, live: true)
+                Text(now.word).foregroundStyle(Theme.muted)
+            } else {
+                Shimmer(now.word)
+                Elapsed(since: now.since)
+            }
+        }
+        .font(.system(size: 13))
+        .fixedSize()
+    }
+}
+
+/// One turn's process: a quiet line, shut until it is asked for, that opens onto everything the agent did and
+/// said on the way to its answer, hung from a rail.
+struct ProcessRow<Parts: View>: View {
+    let process: TurnProcess
+    let open: Bool
+    let toggle: () -> Void
+    @ViewBuilder let parts: () -> Parts
+    @State private var over = false
+
+    var body: some View {
+        if process.parts.isEmpty {
+            line
+        } else {
+            VStack(alignment: .leading, spacing: 0) {
+                Button(action: toggle) {
+                    HStack(spacing: 6) {
+                        line
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 9, weight: .semibold))
+                            .rotationEffect(.degrees(open ? 90 : 0))
+                            .opacity(open || over ? 1 : 0.45)
+                    }
+                    .foregroundStyle(over ? Theme.text : Theme.muted)
+                    .roomToTap()
+                }
+                .buttonStyle(.plain)
+                .onPointer { over = $0 }
+                .accessibilityValue(open ? "Open" : "Closed")
+                .accessibilityHint("Shows how the agent got to its answer")
+                if open {
+                    VStack(alignment: .leading, spacing: 12) { parts() }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.leading, 14)
+                        .overlay(alignment: .leading) { Rectangle().fill(Theme.rule).frame(width: 1) }
+                        .padding(.leading, 5)
+                        .padding(.top, 10)
+                        .padding(.bottom, 2)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var line: some View {
+        if let now = process.now {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                DoingLabel(now: now)
+                // Why it is waiting is worth reading whole; the agent's words along the way are only a glimpse.
+                if !now.line.isEmpty { Text("· " + now.line).lineLimit(now.word.hasPrefix("Waiting") ? 3 : 1).truncationMode(.tail).multilineTextAlignment(.leading) }
+            }
+            .font(.system(size: 13))
+            .foregroundStyle(Theme.muted)
+        } else {
+            Text(label).font(.system(size: 13)).lineLimit(1).truncationMode(.tail)
+        }
+    }
+
+    private var label: AttributedString {
+        var strong = AttributedString(process.strong)
+        strong.swiftUI.foregroundColor = Theme.text
+        strong.swiftUI.font = .system(size: 13, weight: .medium)
+        return AttributedString(process.lead) + strong + AttributedString(process.trail)
+    }
+}
+
+/// The answer: a card with who gave it, what it says, and at its foot what became of the work.
+struct AnswerCard: View {
+    let answer: Answer
+    /// The agent's name and colour, when the card carries no title of its own.
+    let who: String?
+    let tint: Color
+    /// The task's own lamp, for its outcome.
+    let outcome: Color
+    @State private var copied = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 7) {
+                    if answer.title.isEmpty {
+                        if who != nil { Lamp(color: tint) }
+                        Text(who ?? "Result")
+                    } else {
+                        if answer.title != "Plan" { Lamp(color: outcome) }
+                        Text(answer.title)
+                    }
+                    Spacer(minLength: 8)
+                    Button {
+                        Clipboard.copy(answer.text)
+                        copied = true
+                        Task {
+                            try? await Task.sleep(for: .seconds(1.4))
+                            copied = false
+                        }
+                    } label: {
+                        Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(Theme.muted)
+                            .frame(width: 22, height: 18)
+                            .roomToTap()
+                    }
+                    .buttonStyle(.plain)
+                    .help("Copy")
+                    .accessibilityLabel(copied ? "Copied" : "Copy")
+                }
+                .font(.system(size: 12.5, weight: .semibold))
+                Markdown(text: answer.text).equatable()
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 12)
+            .padding(.bottom, 14)
+            if answer.now != nil || !answer.foot.isEmpty {
+                Rectangle().fill(Theme.rule).frame(height: 1)
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    if let now = answer.now {
+                        DoingLabel(now: now)
+                    } else {
+                        if !answer.foot.hasPrefix("Files (") { Lamp(color: outcome, size: 7) }
+                        Text(answer.foot).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .font(.system(size: 13))
+                .foregroundStyle(Theme.muted)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 9)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .card(padding: 0)
+        .contextMenu { CopyButton(text: answer.text) }
     }
 }
 

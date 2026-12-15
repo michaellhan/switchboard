@@ -252,7 +252,10 @@ final class Multi: ObservableObject {
     /// of the "Working" line.
     func shown(_ blocks: [Block], _ t: TaskItem) -> [Block] {
         guard t.group != nil, views[t.id]?.isGroup == true else { return blocks }
-        return blocks.filter { $0.id != "result" && $0.id != "live" }
+        return blocks.filter {
+            if case .process(let p) = $0.kind, p.now != nil { return false }
+            return $0.id != "result"
+        }
     }
 }
 

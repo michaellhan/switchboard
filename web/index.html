@@ -158,6 +158,28 @@
 
   .log { flex: 1; padding: 18px 0 8px; }
   .log > div { padding-bottom: 16px; }
+  /* The process, opened: everything in it hangs off one rail under its line, quieter than the answer. */
+  .log > .nest { margin-left: 5px; padding: 0 0 12px 15px; border-left: 1px solid var(--rule); }
+  .log > .nest.end { padding-bottom: 0; margin-bottom: 16px; }
+  .log > .nest.msg { font-size: 13.5px; line-height: 1.55; color: var(--muted); }
+  .log > .nest.msg b, .log > .nest.msg h3, .log > .nest.msg h4 { font-size: inherit; font-weight: 600; }
+  .proc { display: flex; align-items: center; gap: 6px; max-width: 100%; margin: -6px 0; padding: 6px 0; border: 0; border-radius: 6px; background: none; font-size: 13px; line-height: 18px; color: var(--muted); text-align: left; }
+  .proc > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .proc > .why { white-space: normal; }
+  .proc > .shim, .proc > .wt, .proc > .lamp, .proc > .state { flex: none; }
+  .proc b { font-weight: 500; color: var(--text); }
+  .proc .chev { width: 12px; height: 12px; opacity: 0.45; transform: rotate(-90deg); transition: transform 0.15s ease, opacity 0.12s; }
+  button.proc:hover { color: var(--text); }
+  button.proc:hover .chev, .proc[aria-expanded="true"] .chev { opacity: 1; }
+  .proc[aria-expanded="true"] .chev { transform: none; }
+  /* The answer: a card with who gave it, what it says, and at its foot what became of the work. */
+  .ans { padding: 12px 16px 14px; }
+  .ans > .who { min-height: 22px; margin-bottom: 4px; }
+  .ans > .who .cp { margin-left: auto; margin-right: -6px; }
+  .ans:hover > .who .cp { opacity: 1; }
+  .ans > .foot { display: flex; align-items: center; gap: 8px; margin: 12px -16px -14px; padding: 9px 16px; border-top: 1px solid var(--rule); font-size: 13px; line-height: 18px; color: var(--muted); }
+  .ans > .foot > span:not(.wt) { min-width: 0; overflow-wrap: anywhere; }
+  .ans > .foot .lamp { flex: none; }
   .log > .turn:not(:first-child) { padding-top: 12px; }
   .log > .in { animation: rise 0.24s cubic-bezier(0.2, 0.8, 0.2, 1); }
   @keyframes rise { from { opacity: 0; transform: translateY(5px); } }
@@ -176,6 +198,7 @@
   .msg h3 { font-size: 16px; } .msg h4 { font-size: 15px; }
   .msg ul, .msg ol { margin: 0 0 10px; padding-left: 22px; }
   .msg li { margin: 3px 0; } .msg li::marker { color: var(--muted); }
+  .msg .path { font-weight: 500; }
   .msg a { text-decoration-color: color-mix(in srgb, var(--text) 35%, transparent); text-underline-offset: 3px; }
   .msg code { font-size: 0.86em; padding: 1px 5px; border-radius: 5px; background: color-mix(in srgb, var(--text) 7%, transparent); }
   .msg pre { margin: 0 0 10px; padding: 10px 12px; border: 1px solid var(--rule); border-radius: 10px; background: var(--surface); overflow: auto; font: 12.5px/1.55 var(--mono); }
@@ -525,6 +548,7 @@
 <div class="menu" id="menu" hidden role="menu"></div>
 <div class="lightbox" id="lightbox" hidden onclick="this.hidden = true"><img alt=""></div>
 <div class="toast" id="toast" role="status"></div>
+<script src="/web/turns.js"></script>
 <script>
 const NAMES = { claude: 'Claude', codex: 'Codex', agy: 'Antigravity', switchboard: 'Switchboard' };
 const $ = (id) => document.getElementById(id);
@@ -945,7 +969,9 @@ function inline(s) {
   return s.split('`').map((p, i) => i % 2 ? `<code>${esc(p)}</code>` : esc(p)
     .replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>')
     .replace(/(^|[^*\w])\*([^*\s](?:[^*\n]*[^*\s])?)\*(?![*\w])/g, '$1<em>$2</em>')
-    .replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>')).join('');
+    .replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>')
+    // A link to a file on the Mac it ran on can't open here: its words, with the path as a tooltip.
+    .replace(/\[([^\]\n]+)\]\(((?:~|\.{0,2}\/|file:)[^)\n]*|[\w.-]+\/[^)\s]*)\)/g, '<span class="path" title="$2">$1</span>')).join('');
 }
 function prose(src) {
   const out = [], lines = src.split('\n');
@@ -1006,15 +1032,20 @@ function step(e) {
   } else { icon = 'note'; }
   return { type, html: `<div class="st" title="${esc(s.slice(0, 600))}">${ICON(icon)}${who ? `<b>${esc(who)}</b>` : ''}<code>${esc(arg.split('\n')[0].slice(0, 240))}</code>${bad ? `<span class="x">${bad}</span>` : ''}</div>` };
 }
+const didWhat = (steps) => [['cmd', 'command'], ['edit', 'edit'], ['look', 'lookup'], ['tool', 'step']].map(([type, word]) => [steps.filter((s) => s.type === type).length, word]).filter(([n]) => n).map(([n, word]) => plural(n, word));
+// Switchboard's own notes on one line: who picked it up, or the last thing that happened.
+function noteLabel(rows) {
+  const route = rows.findLast((e) => e.kind === 'route'), picked = route && route.text.match(/^(\S+): ([\w-]+)\/|^handoff to ([\w-]+)\//);
+  if (picked) return picked[3] ? `Handed off to <b>${name(picked[3])}</b>` : `Picked up by <b>${name(picked[2])}</b> on ${esc(picked[1])}`;
+  const e = rows.findLast((x) => x.kind === 'status') || rows.findLast((x) => x.kind !== 'thinking') || rows.at(-1);
+  return esc(e.kind === 'status' ? STATUS[e.text] || e.text : e.text.split('\n')[0].replace(/^./, (c) => c.toUpperCase()));
+}
 // A run of steps and housekeeping between two messages, as one line that opens.
 function work(rows) {
-  const k = 'w' + rows[0].id, steps = rows.map(step), n = (t) => steps.filter((s) => s.type === t).length;
+  const k = 'w' + rows[0].id, steps = rows.map(step), n = (t) => steps.some((s) => s.type === t);
   if (rows.length === 1) return { k, cls: 'one', html: steps[0].html };
-  const did = [n('cmd') && plural(n('cmd'), 'command'), n('edit') && plural(n('edit'), 'edit'), n('look') && plural(n('look'), 'lookup'), n('tool') && plural(n('tool'), 'step')].filter(Boolean);
-  const route = rows.findLast((e) => e.kind === 'route'), picked = route && route.text.match(/^(\S+): ([\w-]+)\/|^handoff to ([\w-]+)\//);
-  const label = did.length ? `${n('cmd') ? 'Ran' : n('edit') ? 'Made' : n('look') ? 'Did' : 'Took'} <b>${did.join(' · ')}</b>`
-    : picked ? (picked[3] ? `Handed off to <b>${name(picked[3])}</b>` : `Picked up by <b>${name(picked[2])}</b> on ${esc(picked[1])}`)
-    : esc(((e) => e.kind === 'status' ? STATUS[e.text] || e.text : e.text.split('\n')[0].replace(/^./, (c) => c.toUpperCase()))(rows.findLast((e) => e.kind === 'status') || rows.at(-1)));
+  const did = didWhat(steps);
+  const label = did.length ? `${n('cmd') ? 'Ran' : n('edit') ? 'Made' : n('look') ? 'Did' : 'Took'} <b>${did.join(' · ')}</b>` : noteLabel(rows);
   const took = did.length ? rows.at(-1).at - rows[0].at : 0;
   return { k, cls: '', html: `<details class="work" data-w="${k}"${openWork.has(k) ? ' open' : ''}><summary><span>${label}</span>${took >= 2 ? `<span class="wt">${dur(took)}</span>` : ''}${ICON('chev').replace('"ic"', '"ic chev"')}</summary><div class="steps">${steps.map((s) => s.html).join('')}</div></details>` };
 }
@@ -1033,37 +1064,78 @@ function waitingBubble(t, m) {
     ${t.status === 'running' && !now ? `<button type="button" class="ghost" title="Cut off what it's doing and send this now. Otherwise it goes in after the current step." onclick="sendNow(${t.id},${m.id})">Send now</button>` : ''}</div>`;
   return b;
 }
-function blocks(t, live, approvals) {
-  const out = [bubble('p', t.prompt, t.attachments)];
-  let grp = null, last = 'you', said = '';
+// What a live task is doing: a word for it, or what it waits for from you. Other scripts add to it (control.js, follow.js).
+function nowDoing(t, approvals) { return approvals.length ? { wait: 'Waiting for your OK' } : { word: NOW_DOING[t.status] || 'Working' }; }
+function doingHTML(t, approvals) {
+  const d = nowDoing(t, approvals);
+  if (d.wait) return `${lamp('var(--warn)', true)}<span class="state">${d.wait}</span>`;
+  return `<span class="shim">${d.word}</span><span class="wt" data-since="${openLog.findLast((e) => e.kind === 'status' || e.kind === 'user')?.at ?? t.createdAt}"></span>`;
+}
+// One turn's process on one line, shut until it is opened. While it runs the line says what is going on, in the
+// agent's last words along the way.
+function procLine(t, u, k, now) {
+  let label = now;
+  if (now) {
+    const words = u.parts.findLast((e) => e.kind === 'text'), why = t.status === 'queued' && (t.result || '').startsWith('waiting: ') ? t.result.slice(9) : '';
+    const line = why || (words ? words.text.trim().split('\n')[0].replace(/[*`#]/g, '').slice(0, 200) : '');
+    if (line) label += `<span${why ? ' class="why"' : ''}>· ${esc(line)}</span>`;
+  } else {
+    const did = didWhat(u.parts.map(step));
+    label = `<span>${u.took ? `Worked for ${u.took >= 1 ? `<b>${dur(u.took)}</b>` : 'a moment'}${did.map((d) => ` · ${d}`).join('')}` : noteLabel(u.parts)}</span>`;
+  }
+  if (!u.parts.length) return { k, cls: '', html: `<div class="proc">${label}</div>` };
+  return { k, cls: '', html: `<button type="button" class="proc" aria-expanded="${openWork.has(k)}" onclick="flipProc('${k}')">${label}${ICON('chev').replace('"ic"', '"ic chev"')}</button>` };
+}
+// The process, opened: steps and notes folded by kind, and what the agent said between them.
+function procParts(parts) {
+  const out = [];
+  let grp = null;
   const flush = () => { if (grp) { out.push(work(grp)); grp = null; } };
-  const who = () => last === 'msg' || !openVendor ? '' : `<div class="who">${lamp(vcolor(openVendor))}<b>${name(openVendor)}</b></div>`;
-  for (const e of openLog) {
-    if (['info', 'route', 'status', 'tool', 'step', 'approval'].includes(e.kind)) {
+  for (const e of parts) {
+    const did = ['tool', 'step', 'approval', 'thinking'].includes(e.kind);
+    if (did || ['info', 'route', 'status'].includes(e.kind)) {
       // What the agent did and switchboard's own housekeeping fold separately, so a note is never buried under steps.
-      const did = e.kind === 'tool' || e.kind === 'step' || e.kind === 'approval';
       if (grp && grp.did !== did) flush();
       (grp ||= Object.assign([], { did })).push(e);
       continue;
     }
-    if (e.kind === 'result' && e.text.trim() === said) continue; // the turn's answer, already shown as its last message
     flush();
-    if (e.kind === 'user') { out.push(bubble('e' + e.id, e.text, e.attachments)); last = 'you'; }
-    else if (e.kind === 'error' || e.kind === 'limit') { out.push({ k: 'e' + e.id, cls: 'err', html: `${ICON('warn')}<span>${esc(e.text)}</span>` }); last = 'err'; }
-    else if (e.kind === 'qa') { out.push({ k: 'e' + e.id, cls: '', html: window.qaPair ? qaPair(e.text) : `<div class="st note">${esc(e.text)}</div>` }); last = 'card'; }
-    else if (e.kind === 'review') { out.push({ k: 'e' + e.id, cls: '', html: `<div class="card"><div class="label">Second opinion</div><div class="msg">${md(e.text)}</div></div>` }); last = 'card'; }
-    else { raw.set('e' + e.id, e.text); out.push({ k: 'e' + e.id, cls: 'msg', html: who() + md(e.text) + copyBtn('e' + e.id) }); last = 'msg'; said = e.text.trim(); }
+    const k = e.growing ? 'partial' : 'e' + e.id;
+    if (e.kind === 'error' || e.kind === 'limit') out.push({ k, cls: 'err', html: `${ICON('warn')}<span>${esc(e.text)}</span>` });
+    else if (e.kind === 'qa') out.push({ k, cls: '', html: window.qaPair ? qaPair(e.text) : `<div class="st note">${esc(e.text)}</div>` });
+    else if (e.kind === 'review') out.push({ k, cls: 'msg', html: `<p><b>Second opinion</b></p>${md(e.text)}` });
+    else out.push({ k, cls: 'msg', html: md(e.text) });
   }
   flush();
+  return out.map((b, i) => ({ ...b, nest: true, end: i === out.length - 1 }));
+}
+const TROUBLE = ['failed', 'held', 'deploy_failed', 'not_merged', 'cancelled'];
+const upper = (s) => s.replace(/^./, (c) => c.toUpperCase());
+function card(k, text, { label = '', foot = '' } = {}) {
+  raw.set(k, text);
+  const who = label ? `${label === 'Plan' ? '' : taskLamp(lastTask)}<b>${label}</b>` : openVendor ? `${lamp(vcolor(openVendor))}<b>${name(openVendor)}</b>` : '<b>Result</b>';
+  return { k, cls: '', html: `<div class="card ans"><div class="who">${who}${copyBtn(k)}</div><div class="msg">${md(text)}</div>${foot ? `<div class="foot">${foot}</div>` : ''}</div>` };
+}
+// The conversation: each turn is your message, the process on one shut line, and the answer in a card (web/turns.js).
+function blocks(t, live, approvals) {
+  const out = [bubble('p', t.prompt, t.attachments)], turns = turnsOf(t, openLog, live), planned = t.mode === 'plan' && t.status === 'answered';
+  turns.forEach((u, i) => {
+    for (const e of u.said) out.push(bubble('e' + e.id, e.text, e.attachments));
+    const last = i === turns.length - 1, now = last && live ? doingHTML(t, approvals) : '', k = 'w-' + u.key;
+    // Once the answer is in, what is left (tests, the merge, the deploy) goes on at the foot of its card.
+    if (u.parts.length || (now && !u.ended)) out.push(procLine(t, u, k, u.ended ? '' : now));
+    if (openWork.has(k)) out.push(...procParts(u.parts));
+    for (const e of u.pics) out.push({ k: 'e' + e.id, cls: '', html: `<div class="pics">${e.text ? `<div class="msg">${md(e.text)}</div>` : ''}${sentFiles(e.attachments)}</div>` });
+    if (u.problem) out.push({ k: 'e' + u.problem.id, cls: 'err', html: `${ICON('warn')}<span>${esc(u.problem.text)}</span>` });
+    const group = last && t.group; // a race or a split has a card of its own for the result (multi.js)
+    if (u.answer) {
+      const foot = now && u.ended ? now : u.result && !group ? `${/^Files \(/.test(u.result) ? '' : taskLamp(t)}<span>${inline(upper(u.result))}</span>` : '';
+      out.push(card(u.answer.growing ? 'partial' : 'e' + u.answer.id, u.answer.text, { label: last && planned ? 'Plan' : '', foot }));
+    }
+    if (u.result && (!u.answer || group)) out.push(card('result', u.answer ? u.result : upper(u.result), { label: planned ? 'Plan' : TROUBLE.includes(t.status) ? STATUS[t.status] : '' }));
+  });
   for (const a of approvals) out.push({ k: 'a' + a.id, cls: '', html: approvalCard(a) });
-  const planned = t.mode === 'plan' && t.status === 'answered';
-  if (t.result && t.result.trim().slice(0, 4000) !== said.slice(0, 4000)) { raw.set('result', t.result); out.push({ k: 'result', cls: '', html: `<div class="card"><div class="label">${planned ? 'Plan' : 'Result'}</div><div class="msg">${md(t.result)}</div></div>${copyBtn('result')}` }); }
   if (planned) out.push({ k: 'next', cls: 'next', html: `<span>That's the plan. Nothing has been changed yet.</span><button type="button" class="ink" onclick="goAhead(${t.id})">Go ahead</button>` });
-  if (live) {
-    const since = openLog.findLast((e) => e.kind === 'status' || e.kind === 'user')?.at ?? t.createdAt;
-    out.push({ k: 'live', cls: 'working', html: approvals.length ? `${lamp('var(--warn)', true)}<span>Waiting for your OK</span>`
-      : `<span class="shim">${NOW_DOING[t.status] || 'Working'}</span><span class="wt" data-since="${since}"></span>` });
-  }
   for (const m of lastMessages) if (m.kind !== 'side' && m.state === 'pending') out.push(waitingBubble(t, m));
   return out;
 }
@@ -1075,8 +1147,13 @@ function drawLog(list) {
     let n = have.get(b.k);
     if (n) have.delete(b.k);
     else { n = document.createElement('div'); n.dataset.k = b.k; if (logReady) n.classList.add('in'); }
-    if (n._h !== b.html) { n.innerHTML = b.html; n._h = b.html; }
-    for (const c of ['turn', 'msg', 'err', 'next', 'working', 'one']) n.classList.toggle(c, b.cls === c);
+    if (n._h !== b.html) {
+      const held = document.activeElement?.matches('.proc') && n.contains(document.activeElement);
+      n.innerHTML = b.html; n._h = b.html;
+      if (held) n.querySelector('.proc')?.focus({ preventScroll: true });
+    }
+    for (const c of ['turn', 'msg', 'err', 'next', 'one']) n.classList.toggle(c, b.cls === c);
+    n.classList.toggle('nest', !!b.nest); n.classList.toggle('end', !!b.end);
     if (n !== at) log.insertBefore(n, at); else at = at.nextSibling;
   }
   for (const n of have.values()) n.remove();
@@ -1128,6 +1205,22 @@ async function drawDetail(id) {
   tick();
   if (stick) pane.scrollTop = pane.scrollHeight;
   logReady = true;
+  onScroll();
+}
+// The conversation again from what is already here, without asking the daemon.
+function redrawLog() {
+  if (!open || !lastTask || lastTask.id !== open) return;
+  drawLog(blocks(lastTask, openLive, ((lastTasks || {}).approvals || []).filter((a) => a.task_id === lastTask.id)));
+  hydrate($('t-log'));
+  tick();
+}
+function flipProc(k) {
+  openWork.has(k) ? openWork.delete(k) : openWork.add(k);
+  redrawLog();
+  // Shut from far down the list, its line would be above the window: bring it back.
+  const line = document.querySelector(`#t-log > [data-k="${k}"]`), pane = $('pane');
+  const off = line.getBoundingClientRect().top - pane.getBoundingClientRect().top - 80;
+  if (off < 0) pane.scrollTop += off;
   onScroll();
 }
 function tick() { const now = Date.now() / 1000; for (const n of document.querySelectorAll('[data-since]')) n.textContent = dur(now - Number(n.dataset.since)); }
