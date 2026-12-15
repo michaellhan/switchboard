@@ -399,6 +399,7 @@ enum MD {
     enum Piece: Equatable {
         case code(String)
         case para(String)
+        case quote(String)
         /// `big` for # and ##; deeper ones are the text's size.
         case heading(String, big: Bool)
         case list([Item])
@@ -407,6 +408,7 @@ enum MD {
     }
 
     private static let heading = #/(\#{1,6})\s+(.*)/#
+    private static let quote = #/\s{0,3}> ?(.*)/#
     private static let item = #/\s*(?:[-*•]|(\d+)[.)])\s+(.*)/#
     private static let row = #/\s*\|.*\|\s*/#
     private static let divider = #/[\s|:-]+/#
@@ -428,17 +430,25 @@ enum MD {
     }
 
     private static func prose(_ src: String, into out: inout [Piece]) {
-        var para: [String] = [], items: [Item] = [], ordered = false, table: [String] = []
+        var para: [String] = [], quoted: [String] = [], items: [Item] = [], ordered = false, table: [String] = []
         func end() {
             if !para.isEmpty { out.append(.para(para.joined(separator: "\n"))) }
+            if !quoted.isEmpty { out.append(.quote(quoted.joined(separator: "\n"))) }
             if !items.isEmpty { out.append(.list(items)) }
             let rows = table.filter { $0.wholeMatch(of: divider) == nil }.map(cells)
             if !rows.isEmpty { out.append(.table(rows)) }
             para = []
+            quoted = []
             items = []
             table = []
         }
         for line in src.split(separator: "\n", omittingEmptySubsequences: false) {
+            if let m = line.wholeMatch(of: quote) {
+                if quoted.isEmpty { end() }
+                quoted.append(String(m.1))
+                continue
+            }
+            if !quoted.isEmpty { end() }
             if line.allSatisfy(\.isWhitespace) {
                 end()
             } else if let m = line.wholeMatch(of: heading) {

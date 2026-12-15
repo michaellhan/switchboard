@@ -393,6 +393,7 @@ struct TaskDetailView: View {
     @State private var away = 0
     /// Counts up each time the transcript should go to its end.
     @State private var chase = 0
+    @State private var readAnswer = 0
     /// A message taken back before the agent had it, on its way into the reply box.
     @State private var returned: SessionMessage?
     /// The approval the transcript should stop at instead of its end, by block id, and the card to ring: a
@@ -419,6 +420,22 @@ struct TaskDetailView: View {
     /// An iPhone: the navigation bar carries the title and the actions. Wider, the header does.
     private var compact: Bool { sizeClass == .compact }
     private var gutter: CGFloat { compact ? 16 : 24 }
+
+    private var latestLongAnswer: String? {
+        guard let task else { return nil }
+        let latest = multi.shown(blocks, task).last { block in
+            if case .answer = block.kind { return true }
+            return false
+        }
+        guard let latest, case .answer(let answer) = latest.kind, Transcript.isLong(answer.text) else { return nil }
+        return latest.id
+    }
+
+    private var finishedAnswerStart: String? {
+        guard compact, task?.status == "answered", task?.planned == false, task?.group == nil,
+              approvals.isEmpty, waiting.isEmpty, !asking else { return nil }
+        return latestLongAnswer
+    }
 
     var body: some View {
         // Wide, the side chat is a column of its own beside the task. On an iPhone it comes up as a sheet.
@@ -562,6 +579,9 @@ struct TaskDetailView: View {
 
     /// The header menu's items: the transcript to copy or share, then what can be done to the task.
     @ViewBuilder private func more(_ t: TaskItem) -> some View {
+        if latestLongAnswer != nil {
+            Button { readAnswer += 1 } label: { Label("Read latest answer", systemImage: "text.alignleft") }
+        }
         Button { copyTranscript() } label: { Label("Copy transcript", systemImage: "doc.on.doc") }
         ShareLink(item: TranscriptFile(task: id, title: t.title, text: { try await transcript() }), preview: SharePreview(t.title)) {
             Label("Share…", systemImage: "square.and.arrow.up")
@@ -602,7 +622,7 @@ struct TaskDetailView: View {
                     if let t = task {
                         MultiChildNote(task: t, go: go)
                         ForEach(multi.shown(blocks, t)) { b in
-                            view(b, t).transition(.asymmetric(insertion: .opacity.combined(with: .offset(y: 5)), removal: .identity))
+                            view(b, t).id(b.id).transition(.asymmetric(insertion: .opacity.combined(with: .offset(y: 5)), removal: .identity))
                         }
                         MultiCard(task: t, go: go)
                         ForEach(waiting) { waitingView($0, t) }
@@ -627,14 +647,21 @@ struct TaskDetailView: View {
                 .frame(maxWidth: .infinity)
             }
             .scrollDismissesKeyboard(.interactively)
-            .onChange(of: chase) { old, _ in
-                // It opens at the end without a move; after that it glides there.
-                if old == 0, aim == nil { proxy.scrollTo("end", anchor: .bottom) }
-                // New blocks are laid out a beat after they're set; go to the end once they have their height.
+            .onChange(of: readAnswer) {
+                guard let answer = latestLongAnswer else { return }
+                withAnimation(still ? nil : .easeOut(duration: 0.24)) { proxy.scrollTo(answer, anchor: .top) }
+            }
+            .onChange(of: chase) { old, requested in
+                let answer = old == 0 ? finishedAnswerStart : nil
+                // Open a long finished answer at its beginning. Notifications still take precedence.
+                if old == 0, aim == nil { proxy.scrollTo(answer ?? "end", anchor: answer == nil ? .bottom : .top) }
+                // New blocks are laid out a beat after they're set; go there once they have their height.
                 Task { @MainActor in
                     try? await Task.sleep(for: .milliseconds(60))
+                    guard chase == requested else { return }
                     withAnimation(old == 0 || still ? nil : .easeOut(duration: 0.24)) {
-                        if let aim { proxy.scrollTo(aim, anchor: .center) } else { proxy.scrollTo("end", anchor: .bottom) }
+                        if let aim { proxy.scrollTo(aim, anchor: .center) }
+                        else { proxy.scrollTo(answer ?? "end", anchor: answer == nil ? .bottom : .top) }
                     }
                 }
             }
@@ -917,7 +944,11 @@ struct TaskDetailView: View {
         let card = approval.map { "a\($0.id)" } ?? question.map { "q\($0.id)" }
         // A question sits above the reply box, always in view; an approval is in the transcript.
         aim = approval == nil ? nil : card
-        chase += 1
+        if card == nil, finishedAnswerStart != nil {
+            readAnswer += 1
+        } else {
+            chase += 1
+        }
         landed = card
         try? await Task.sleep(for: .seconds(1.8))
         if landed == card { landed = nil }

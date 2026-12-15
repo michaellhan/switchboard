@@ -75,7 +75,7 @@ struct Markdown: View, Equatable {
     var quiet = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: quiet ? 9 : 14) {
             ForEach(Array(MD.parse(text).enumerated()), id: \.offset) { i, piece in
                 switch piece {
                 case .code(let code):
@@ -90,36 +90,40 @@ struct Markdown: View, Equatable {
                     .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.rule, lineWidth: 1))
                 case .para(let s):
                     line(s)
+                case .quote(let s):
+                    line(s)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.vertical, 12)
+                        .padding(.leading, 16)
+                        .padding(.trailing, 12)
+                        .background(Theme.inset, in: RoundedRectangle(cornerRadius: 9))
+                        .overlay(alignment: .leading) {
+                            Capsule().fill(Theme.muted).frame(width: 3).padding(.vertical, 9)
+                        }
                 case .heading(let s, let big):
                     line(s)
                         .font(big ? Theme.heading : Theme.prose.weight(.semibold))
-                        .padding(.top, i == 0 ? 0 : 8)
-                        .padding(.bottom, -4)
+                        .accessibilityAddTraits(.isHeader)
+                        .padding(.top, i == 0 ? 0 : 12)
                 case .list(let items):
-                    VStack(alignment: .leading, spacing: 6) {
+                    VStack(alignment: .leading, spacing: quiet ? 5 : 9) {
                         ForEach(Array(items.enumerated()), id: \.offset) { _, item in
-                            HStack(alignment: .firstTextBaseline, spacing: 7) {
-                                Text(item.marker).foregroundStyle(Theme.muted).monospacedDigit().frame(minWidth: 15, alignment: .trailing)
+                            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                Text(item.marker).foregroundStyle(Theme.muted).monospacedDigit().frame(minWidth: 16, alignment: .trailing)
                                 line(item.text)
                             }
                         }
                     }
                 case .table(let rows):
-                    Grid(alignment: .topLeading, horizontalSpacing: 14, verticalSpacing: 0) {
-                        ForEach(Array(rows.enumerated()), id: \.offset) { r, row in
-                            GridRow {
-                                ForEach(Array(row.enumerated()), id: \.offset) { _, cell in
-                                    Text(Self.inline(cell))
-                                        .fontWeight(r == 0 ? .semibold : .regular)
-                                        .fixedSize(horizontal: false, vertical: true)
-                                        .padding(.vertical, 5)
-                                }
-                            }
-                            Rectangle().fill(Theme.rule).frame(height: 1).gridCellUnsizedAxes(.horizontal)
+                    ViewThatFits(in: .horizontal) {
+                        table(rows)
+                        VStack(alignment: .leading, spacing: 5) {
+                            ScrollView(.horizontal) { table(rows) }
+                            Label("Scroll for more columns", systemImage: "arrow.left.and.right")
+                                .font(.caption)
+                                .foregroundStyle(Theme.muted)
                         }
                     }
-                    .font(Theme.fine)
-                    .monospacedDigit()
                 }
             }
         }
@@ -131,6 +135,32 @@ struct Markdown: View, Equatable {
 
     private func line(_ s: String) -> some View {
         Text(Self.inline(s)).lineSpacing(5).fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func table(_ rows: [[String]]) -> some View {
+        Grid(alignment: .topLeading, horizontalSpacing: 0, verticalSpacing: 0) {
+            ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
+                GridRow {
+                    ForEach(Array(row.enumerated()), id: \.offset) { _, cell in
+                        Text(Self.inline(cell))
+                            .fontWeight(index == 0 ? .semibold : .regular)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(minWidth: 64, maxWidth: 194, alignment: .topLeading)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 8)
+                    }
+                }
+                .background(index == 0 ? Theme.inset : Theme.surface)
+                if index < rows.count - 1 {
+                    Rectangle().fill(Theme.rule).frame(height: 1).gridCellUnsizedAxes(.horizontal)
+                }
+            }
+        }
+        .font(Theme.fine)
+        .monospacedDigit()
+        .fixedSize(horizontal: true, vertical: false)
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.rule, lineWidth: 1))
     }
 
     /// Bold, inline code and links. A link keeps the text's colour and is underlined instead, and only web
@@ -499,6 +529,7 @@ struct ReplyBox: View {
     @State private var modePick: String?
     /// The Options button, shared with the new-task composer.
     @AppStorage("composeMore") private var more = false
+    @State private var replyToolsOpen = false
     /// The files picked for this message.
     @StateObject private var uploads = Uploads()
     @StateObject private var suggest = Suggester()
@@ -516,6 +547,12 @@ struct ReplyBox: View {
     /// There is text or a file to send, and every file is up.
     private var canSend: Bool { (!trimmed.isEmpty || !uploads.ids.isEmpty) && uploads.settled }
 
+    private var mode: String { modePick ?? task.mode }
+    private var compactIdle: Bool {
+        sizeClass == .compact && !live && !typing && !hearing && !dropping && draft.isEmpty && uploads.isEmpty
+    }
+    private var collapsed: Bool { compactIdle && !replyToolsOpen }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             // A question the agent is waiting on sits right above the box.
@@ -526,43 +563,31 @@ struct ReplyBox: View {
             VStack(alignment: .leading, spacing: 8) {
                 AttachmentTray(uploads: uploads)
                 SuggestionList(suggest: suggest) { take($0) }
-                TextField(hearing ? "Listening…" : live ? "Message it while it works…" : task.planned ? "Ask for changes to the plan…" : "Follow up…",
-                          text: $draft, axis: .vertical)
-                    .lineLimit(1...6)
-                    .textFieldStyle(.plain)
-                    .font(Theme.prose)
-                    .focused($typing)
-                    .padding(.horizontal, 4)
-                    .padding(.top, 2)
-                    .accessibilityLabel("Message this session")
-                    .suggestionKeys(suggest, text: $draft)
-                    #if os(macOS)
-                    .onSubmit {
-                        typing = true
-                        // Return takes the highlighted suggestion before it sends anything.
-                        if let item = suggest.picked { take(item) } else { Task { await send(now: false) } }
-                    }
-                    #endif
-                HStack(alignment: .bottom, spacing: 8) {
-                    // The chips wrap onto a second row on a narrow screen rather than run out of the box.
-                    Flow(spacing: 2, lineSpacing: 4) {
-                        AttachButton(uploads: uploads)
-                        MicButton(text: $draft, hearing: $hearing)
-                        OptionsToggle(on: $more)
-                        if more { PromptsChip(text: $draft, commands: commands) }
-                        if more || (modePick ?? task.mode) != "auto" { modeChip }
-                        if more || !(task.modelPin ?? "").isEmpty || !(task.effort ?? "").isEmpty { NextTurnChips(task: task, run: run) }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    Button { Task { if stops { await stop() } else { await send(now: false) } } } label: {
-                        SendFace(ready: stops || canSend, busy: sending, stop: stops)
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(sending || (!canSend && !stops))
-                    .accessibilityLabel(stops ? "Stop the task" : "Send message")
+                HStack(spacing: 4) {
+                    TextField(hearing ? "Listening…" : live ? "Message it while it works…" : task.planned ? "Ask for changes to the plan…" : "Follow up…",
+                              text: $draft, axis: .vertical)
+                        .lineLimit(1...6)
+                        .textFieldStyle(.plain)
+                        .font(Theme.prose)
+                        .focused($typing)
+                        .padding(.horizontal, 4)
+                        .padding(.top, 2)
+                        .accessibilityLabel("Message this session")
+                        .suggestionKeys(suggest, text: $draft)
+                        #if os(macOS)
+                        .onSubmit {
+                            typing = true
+                            // Return takes the highlighted suggestion before it sends anything.
+                            if let item = suggest.picked { take(item) } else { Task { await send(now: false) } }
+                        }
+                        #endif
+                    if compactIdle || replyToolsOpen { replyToolsButton }
                 }
+                if !collapsed { replyActions }
             }
-            .padding(12)
+            .padding(.leading, 12)
+            .padding(.trailing, collapsed ? 3 : 12)
+            .padding(.vertical, collapsed ? 1 : 12)
             .composerBox(focused: typing || dropping, hearing: hearing)
             .takesAttachments(uploads, store: store, focused: typing, targeted: $dropping)
             .keyboardHome($typing, away: beside)
@@ -581,8 +606,8 @@ struct ReplyBox: View {
         }
         .frame(maxWidth: 744)
         .padding(.horizontal, sizeClass == .compact ? 16 : 24)
-        .padding(.top, 22)
-        .padding(.bottom, 12)
+        .padding(.top, collapsed ? 8 : 22)
+        .padding(.bottom, collapsed ? 6 : 12)
         .frame(maxWidth: .infinity)
         .draft($draft, key: Drafts.task(task.id))
         .onChange(of: returned) {
@@ -595,7 +620,7 @@ struct ReplyBox: View {
         // The transcript fades out behind the top of the box instead of ending at a hard edge.
         .background {
             VStack(spacing: 0) {
-                LinearGradient(colors: [Theme.bg.opacity(0), Theme.bg], startPoint: .top, endPoint: .bottom).frame(height: 22)
+                LinearGradient(colors: [Theme.bg.opacity(0), Theme.bg], startPoint: .top, endPoint: .bottom).frame(height: collapsed ? 8 : 22)
                 Theme.bg
             }
             .ignoresSafeArea(.container, edges: .bottom)
@@ -606,6 +631,41 @@ struct ReplyBox: View {
                 .keyboardShortcut(.return, modifiers: .command)
                 .opacity(0)
                 .accessibilityHidden(true)
+        }
+    }
+
+    private var replyToolsButton: some View {
+        Button { replyToolsOpen.toggle() } label: {
+            Image(systemName: replyToolsOpen ? "xmark" : mode == "bypass" ? "exclamationmark.shield" : "slider.horizontal.3")
+                .font(.callout)
+                .foregroundStyle(mode == "bypass" && !replyToolsOpen ? Theme.warn : Theme.muted)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(replyToolsOpen ? "Hide reply tools" : "Show reply tools")
+        .accessibilityValue(Modes.label[mode] ?? mode)
+    }
+
+    private var replyActions: some View {
+        HStack(alignment: .bottom, spacing: 8) {
+            Flow(spacing: 2, lineSpacing: 4) {
+                AttachButton(uploads: uploads)
+                MicButton(text: $draft, hearing: $hearing)
+                if !replyToolsOpen { OptionsToggle(on: $more) }
+                if more || replyToolsOpen { PromptsChip(text: $draft, commands: commands) }
+                if more || replyToolsOpen || mode != "auto" { modeChip }
+                if more || replyToolsOpen || !(task.modelPin ?? "").isEmpty || !(task.effort ?? "").isEmpty {
+                    NextTurnChips(task: task, run: run)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Button { Task { if stops { await stop() } else { await send(now: false) } } } label: {
+                SendFace(ready: stops || canSend, busy: sending, stop: stops)
+            }
+            .buttonStyle(.plain)
+            .disabled(sending || (!canSend && !stops))
+            .accessibilityLabel(stops ? "Stop the task" : "Send message")
         }
     }
 
@@ -623,8 +683,7 @@ struct ReplyBox: View {
     }
 
     private var modeChip: some View {
-        let mode = modePick ?? task.mode
-        return ChipMenu(icon: Modes.icon[mode] ?? "hand.raised", text: Modes.label[mode] ?? mode, tint: mode == "bypass" ? Theme.warn : Theme.text,
+        ChipMenu(icon: Modes.icon[mode] ?? "hand.raised", text: Modes.label[mode] ?? mode, tint: mode == "bypass" ? Theme.warn : Theme.text,
                         selection: Binding(get: { mode }, set: { setMode($0, from: mode) })) {
             ForEach(Modes.all, id: \.self) { Text(Modes.label[$0] ?? $0).tag($0) }
         }
@@ -672,6 +731,7 @@ struct ReplyBox: View {
         }
         if trimmed == text { draft = "" }
         uploads.clear()
+        replyToolsOpen = false
         sent()
     }
 
