@@ -259,6 +259,28 @@ Outside the app's window (iPhone, iPad and Mac; these are the apps' own, the das
   panel lists the running tasks, the approvals (short ones can be allowed or denied right there), the quota, New task
   and Open Switchboard. The app keeps checking with its window closed. Settings → "Show in menu bar" turns it off.
 
+## The door (the iPhone without Tailscale)
+
+`src/features/gate.ts` is a second, loopback-only port that `tailscale funnel` puts on the internet. It answers nothing but
+requests signed by a paired iPhone; the daemon's own port stays on the tailnet. On the mini, once:
+
+```bash
+printf 'SB_GATE_PORT=7789\nSB_GATE_URL=https://<the mini>.<tailnet>.ts.net:8443\n' >> ~/.switchboard/daemon.env
+tailscale funnel --bg --https=8443 http://127.0.0.1:7789     # only this port; `tailscale funnel --https=8443 off` shuts it
+```
+
+- The phone makes two keys in its Secure Enclave and hands over the public halves the first time the app opens with
+  Tailscale on. From then on the app, its widgets, the share sheet and Deny on a notification go through the door, and over
+  the tailnet only when the door can't be reached.
+- Every request is signed over its method, address, time, a one-time number and its body: good once, for two minutes. The
+  shared token does nothing at the door, a stranger gets an empty 404 for anything, and only the calls the app makes exist.
+- Allowing what an agent asked for, anything that runs without a sandbox, a watcher's command and signing a Mac in to another
+  account also need the second key, which the phone uses only after Face ID or the passcode (asked again after two minutes or
+  when the app leaves the screen). Allow on a notification opens the app for that.
+- A lost phone: Mac app → Settings → "Phones that work without Tailscale" → Remove. It is refused from then on, forgets its
+  address and token at its next request, and gets no more notifications. Remove it from Tailscale's machine list too, since
+  the token it held still works from inside the tailnet.
+
 ## Apps (Mac and iPhone)
 
 Native SwiftUI apps live in `app/` (one codebase, targets `Switchboard_macOS` and `Switchboard_iOS`). They talk to the
@@ -268,7 +290,7 @@ daemon's API with the same token as the dashboard: Tasks and approvals, New task
   `xcodebuild -scheme Switchboard_macOS -configuration Release -jobs 4 build` or the `Switchboard_iOS` scheme for a device.
 - The Mac app reads the server address and token from `~/.switchboard/client.json`. The iPhone is paired from the Mac
   app: Settings → "Show a pairing code", scanned with the phone's camera (`switchboard://pair?...`). The phone must be
-  on the tailnet.
+  on the tailnet that once; after that it can come in through the door (above).
 - `app/make-icon.swift` redraws the app icon.
 - The share sheet and the widgets are extensions inside the app (`app/Extensions`, targets `SwitchboardShare` and
   `SwitchboardWidgets`); they build with the app's schemes. They run in their own processes, so the app copies the
