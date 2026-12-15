@@ -122,8 +122,10 @@ struct AgentQuestion: Decodable, Identifiable, Hashable {
     let questions: [AskPart]
 }
 
-/// The options picked and the answers typed on a question card, and why they didn't get through.
-struct UnsentAnswer {
+/// The options picked and the answers typed on a question card, which of its questions is on show, and why the
+/// answers didn't get through.
+struct UnsentAnswer: Equatable {
+    var at = 0
     var picked: [Int: [String]]
     var typed: [Int: String]
     var problem: String?
@@ -132,6 +134,12 @@ struct UnsentAnswer {
 extension Store {
     /// Questions agents are waiting on, oldest first.
     var questions: [AgentQuestion] { tasks?.questions ?? [] }
+
+    /// The question cards to show: one per task. Anything else the same task asks waits for its turn.
+    var askCards: [AgentQuestion] {
+        var seen: Set<Int> = []
+        return questions.filter { seen.insert($0.task_id).inserted }
+    }
 
     /// The task waits on the user: an approval to give or a question to answer.
     func needsYou(_ task: Int) -> Bool {
@@ -159,15 +167,20 @@ extension Store {
 }
 
 /// A question an agent asks, to answer with a tap: its options as rows, then a "Something else…" box to type in.
-/// One question that takes one option is answered by the tap (or Return in the box); anything else gets a Send button.
+/// Several questions come one at a time: answering one brings up the next, and the last sends them all. A question that
+/// takes one option is answered by the tap (or Return in the box); one that takes several gets a Next or Send button.
 struct QuestionCard: View {
     @EnvironmentObject var store: Store
+    @Environment(\.showCard) private var showCard
     let ask: AgentQuestion
+    /// The question on show.
+    @State private var at = 0
     /// The options picked and the answer typed, per question.
     @State private var picked: [Int: [String]] = [:]
     @State private var typed: [Int: String] = [:]
     @State private var sending = false
     @State private var problem: String?
+    @FocusState private var typing: Bool
 
     #if os(iOS)
     private static let row: CGFloat = 44
@@ -175,7 +188,7 @@ struct QuestionCard: View {
     private static let row: CGFloat = 34
     #endif
 
-    private var taps: Bool { ask.questions.count == 1 && !ask.questions[0].multi }
+    private var last: Bool { at == ask.questions.count - 1 }
     private func text(_ i: Int) -> String { (typed[i] ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
     private var answers: [(picked: [String], other: String)] {
         ask.questions.indices.map { i in
@@ -183,7 +196,7 @@ struct QuestionCard: View {
             return (!t.isEmpty && !ask.questions[i].multi ? [] : picked[i] ?? [], t)
         }
     }
-    private var complete: Bool { answers.allSatisfy { !$0.picked.isEmpty || !$0.other.isEmpty } }
+    private func done(_ i: Int) -> Bool { !text(i).isEmpty || !(picked[i] ?? []).isEmpty }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -192,15 +205,28 @@ struct QuestionCard: View {
                 Text("\(ask.vendor.isEmpty ? "The agent" : Names.vendor(ask.vendor, store.state)) asks · #\(ask.task_id)")
                     .font(.caption.weight(.medium))
                     .foregroundStyle(Theme.muted)
+                if ask.questions.count > 1 {
+                    Spacer(minLength: 8)
+                    Text("\(at + 1) of \(ask.questions.count)")
+                        .font(.caption.weight(.medium).monospacedDigit())
+                        .foregroundStyle(Theme.muted)
+                        .accessibilityLabel("Question \(at + 1) of \(ask.questions.count)")
+                }
             }
-            ForEach(Array(ask.questions.enumerated()), id: \.offset) { i, part in
-                if i > 0 { Rectangle().fill(Theme.rule).frame(height: 1).padding(.vertical, 2) }
-                self.part(i, part)
-            }
-            if !taps {
-                Button("Send") { Task { await send() } }
-                    .buttonStyle(InkButton())
-                    .disabled(sending || !complete)
+            .id("q\(ask.id)-top")
+            if ask.questions.indices.contains(at) {
+                let part = ask.questions[at]
+                VStack(alignment: .leading, spacing: 8) { self.part(at, part) }.id(at)
+                if part.multi || at > 0 {
+                    HStack(spacing: 8) {
+                        if part.multi {
+                            Button(last ? "Send" : "Next", action: next)
+                                .buttonStyle(InkButton())
+                                .disabled(sending || !done(at))
+                        }
+                        if at > 0 { Button("Back") { go(to: at - 1) }.buttonStyle(GhostButton()) }
+                    }
+                }
             }
             if let problem {
                 Text(problem).font(.caption).foregroundStyle(Theme.bad).fixedSize(horizontal: false, vertical: true)
@@ -210,9 +236,10 @@ struct QuestionCard: View {
         .card(padding: 12)
         .landingRing("q\(ask.id)")
         .disabled(sending)
-        .onAppear {
-            guard let kept = store.unsent[ask.id] else { return }
-            (picked, typed, problem) = (kept.picked, kept.typed, kept.problem)
+        // The same card may be in the sidebar and in its conversation: both stay at the same question.
+        .onChange(of: store.unsent[ask.id], initial: true) { _, kept in
+            guard let kept else { return }
+            (at, picked, typed, problem) = (kept.at, kept.picked, kept.typed, kept.problem)
         }
     }
 
@@ -230,7 +257,7 @@ struct QuestionCard: View {
         }
     }
 
-    /// "Something else" is the box itself: typing in it answers in your own words, Return (or its arrow) sends.
+    /// "Something else" is the box itself: typing in it answers in your own words, Return (or its arrow) goes on.
     private func otherBox(_ i: Int, _ part: AskPart) -> some View {
         let has = !text(i).isEmpty
         return HStack(spacing: 8) {
@@ -241,10 +268,11 @@ struct QuestionCard: View {
                       }))
                 .textFieldStyle(.plain)
                 .font(.callout)
-                .onSubmit { if has && complete { Task { await send() } } }
+                .focused($typing)
+                .onSubmit { if has { next() } }
                 .accessibilityLabel(part.options.isEmpty ? "Your answer" : "Something else")
-            if taps && has {
-                Button { Task { await send() } } label: {
+            if !part.multi && has {
+                Button(action: next) {
                     Image(systemName: "arrow.up")
                         .font(.system(size: 12, weight: .bold))
                         .foregroundStyle(Theme.bg)
@@ -252,7 +280,7 @@ struct QuestionCard: View {
                         .background(Theme.text, in: Circle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Send")
+                .accessibilityLabel(last ? "Send" : "Next question")
             }
         }
         .padding(.leading, 12)
@@ -296,15 +324,29 @@ struct QuestionCard: View {
         } else {
             picked[i] = [label]
             typed[i] = nil
+            next()
         }
-        if taps { Task { await send() } }
+    }
+
+    /// On to the next question, or off with the answers after the last.
+    private func next() {
+        guard !sending, done(at) else { return }
+        if last { Task { await send() } } else { go(to: at + 1) }
+    }
+
+    private func go(to i: Int) {
+        at = i
+        store.unsent[ask.id] = UnsentAnswer(at: i, picked: picked, typed: typed)
+        showCard("q\(ask.id)")
+        // One with nothing to tap is ready to type in, once its box is there.
+        if ask.questions[i].options.isEmpty { Task { typing = true } }
     }
 
     private func send() async {
-        guard !sending, complete else { return }
+        guard !sending else { return }
         sending = true
         defer { sending = false }
-        await store.answer(question: ask.id, answers, kept: UnsentAnswer(picked: picked, typed: typed))
+        await store.answer(question: ask.id, answers, kept: UnsentAnswer(at: at, picked: picked, typed: typed))
     }
 }
 

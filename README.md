@@ -257,8 +257,8 @@ The dashboard and the apps share one set of features:
   (`<pick-list>`, `<pick-time>`, `<pick-date>`, `<pick-num>`, `sure()`, `askFor()`, `tell()`); a test fails if a
   browser-default one comes back.
 - When the agent needs a decision it asks: a card under "Needs you" and above the reply box, with a few options to
-  tap, "Something else" to type an answer, and Send when there is more than one thing to pick. The agent carries on
-  with your answer; the question and the answer stay in the conversation.
+  tap and "Something else" to type an answer. Several questions come one at a time: answering one shows the next, Back
+  returns to the one before, and the last answer sends them all. The agent carries on with your answer; the question and the answer stay in the conversation.
 - Usage (from Quota) shows the last 7, 30 or 90 days: tasks or agent time a day by agent, totals, each agent and
   project, and which agent does best at which kind of task. A comparison is written out only when there are enough
   tasks to say it.

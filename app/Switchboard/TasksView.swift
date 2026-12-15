@@ -117,7 +117,21 @@ struct Sidebar: View {
     }
 
     /// The rows scroll in a List on an iPhone, where a row can be swiped; on a Mac in a plain stack.
-    @ViewBuilder private var list: some View {
+    private var list: some View {
+        ScrollViewReader { proxy in
+            // After the next question is laid out: the one before may have been taller and scrolled down. Only as far
+            // as it takes, so a card in full view stays put. A List finds whole rows only, a stack any view in them.
+            scroller.environment(\.showCard) { id in
+                #if os(iOS)
+                Task { proxy.scrollTo(id) }
+                #else
+                Task { proxy.scrollTo(id + "-top") }
+                #endif
+            }
+        }
+    }
+
+    @ViewBuilder private var scroller: some View {
         #if os(iOS)
         List {
             Group {
@@ -167,7 +181,7 @@ struct Sidebar: View {
             if !d.approvals.isEmpty || !d.questions.isEmpty {
                 SectionLabel("Needs you").sectionSpacing()
                 ForEach(d.approvals) { ApprovalCard(approval: $0).padding(.bottom, 6) }
-                ForEach(d.questions) { QuestionCard(ask: $0).padding(.bottom, 6) }
+                ForEach(store.askCards) { QuestionCard(ask: $0).padding(.bottom, 6).id("q\($0.id)") }
             }
             if store.listLoaded {
                 let all = store.listed

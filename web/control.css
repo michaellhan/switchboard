@@ -4,8 +4,10 @@
 .qcard .dim a { color: inherit; }
 /* Room for the lamp's pulse ring before the words (approval cards too). */
 .approval > .dim .lamp { margin-right: 4px; }
-.qq + .qq { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--rule); }
-.qq .label { margin: 10px 0 0; }
+/* One question at a time: which one it is, across from who asks. */
+.qhead { display: flex; justify-content: space-between; gap: 12px; }
+.qcount { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.qcard .qq .label { margin: 10px 0 0; }
 .qopts { display: grid; gap: 6px; margin: 8px 0 2px; }
 .qopt { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; padding: 8px 12px; border-radius: 9px; border: 1px solid var(--rule); background: var(--inset); color: var(--text); transition: border-color 0.12s, background-color 0.12s; }
 .qopt:hover:not(:disabled) { border-color: var(--faint); }
@@ -22,7 +24,7 @@
 .qother .qtext::placeholder { color: var(--muted); }
 .qother .send { width: 28px; height: 28px; opacity: 0; pointer-events: none; }
 .qother.has .send { opacity: 1; pointer-events: auto; }
-.qcard .actions { margin-top: 8px; }
+.qcard .actions { margin-top: 8px; align-items: center; }
 /* Above the reply box the card floats over the conversation like the box itself. */
 .reply .qcard { margin: 0 12px 8px; max-height: 52vh; overflow: auto; box-shadow: 0 1px 2px -1px rgb(0 0 0 / 0.08), 0 6px 16px rgb(0 0 0 / 0.07); }
 

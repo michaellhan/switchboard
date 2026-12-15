@@ -564,7 +564,7 @@ struct ReplyBox: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             // A question the agent is waiting on sits right above the box.
-            ForEach(store.questions.filter { $0.task_id == task.id }) { QuestionCard(ask: $0).padding(.bottom, 8) }
+            ForEach(store.askCards.filter { $0.task_id == task.id }) { QuestionCard(ask: $0).padding(.bottom, 8) }
             if live, !todos.isEmpty {
                 TodoCard(todos: todos, tint: task.vendor.map(Tint.vendor) ?? Theme.warn).padding(.bottom, 8)
             }

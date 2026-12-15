@@ -81,31 +81,32 @@ drawReply = function (t, messages, live) {
 
 // ---- questions: a card in the sidebar's "Needs you" and above the task's reply box ----
 // What is picked and typed so far, by question id; kept out of the HTML so typing survives the refreshes.
+// `at` is the one of its questions on show: they come one at a time, and answering one brings up the next.
 const qState = new Map();
 const qPending = (taskId) => ((lastTasks || {}).questions || []).filter((q) => taskId == null || q.task_id === taskId);
 function qParts(q) {
   let s = qState.get(q.id);
-  if (!s) { s = q.questions.map(() => ({ picked: [], text: '' })); qState.set(q.id, s); }
+  if (!s) { s = Object.assign(q.questions.map(() => ({ picked: [], text: '' })), { at: 0 }); qState.set(q.id, s); }
   return s;
 }
-// One question that takes one option: a tap answers it, and so does Return in its "Something else" row.
-// Anything else gets a Send button.
-const qTaps = (q) => q.questions.length === 1 && !q.questions[0].multi;
+/** The cards to show: one per task. Anything else the same task asks waits for its turn. */
+const qShown = (list) => list.filter((q, i) => list.findIndex((x) => x.task_id === q.task_id) === i);
 const ARROW = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg>';
+// A question that takes one option is answered by the tap, and by Return (or the arrow) in its "Something else"
+// row. One that takes several gets a button: Next, or Send on the last.
 function questionCard(q) {
-  const st = qParts(q), taps = qTaps(q);
-  const body = q.questions.map((x, i) => {
-    const s = st[i];
-    const opts = x.options.map((o, j) => `<button type="button" class="qopt" aria-pressed="${s.picked.includes(o.label)}" onclick="qPick(${q.id},${i},${j})"><span><b>${esc(o.label)}</b>${
-      o.description ? `<small>${esc(o.description)}</small>` : ''}</span>${x.multi ? ICON('check') : ''}</button>`).join('');
-    // "Something else" is the text box itself: type in it, and Return (or its arrow) sends.
-    const other = `<label class="qother"><input class="qtext" data-q="${q.id}" data-i="${i}" placeholder="${x.options.length ? 'Something else…' : 'Type your answer'}" aria-label="${x.options.length ? 'Something else' : 'Your answer'}" autocomplete="off">${
-      taps ? `<button type="button" class="send" aria-label="Send" onclick="qSend(${q.id})">${ARROW}</button>` : ''}</label>`;
-    return `<div class="qq">${x.header ? `<div class="label">${esc(x.header)}</div>` : ''}<div class="sum">${esc(x.question)}</div>${x.multi ? '<div class="dim">Pick any that apply.</div>' : ''}
-      <div class="qopts">${opts}${other}</div></div>`;
-  }).join('');
-  return `<div class="card approval qcard"><div class="dim">${lamp('var(--warn)', true)} ${q.vendor ? name(q.vendor) : 'The agent'} asks · <a href="#task/${q.task_id}">#${q.task_id}</a></div>${body}${
-    taps ? '' : `<div class="actions"><button type="button" class="ink" onclick="qSend(${q.id})">Send</button></div>`}</div>`;
+  const st = qParts(q), i = st.at, x = q.questions[i], s = st[i], n = q.questions.length, last = i === n - 1;
+  const opts = x.options.map((o, j) => `<button type="button" class="qopt" aria-pressed="${s.picked.includes(o.label)}" onclick="qPick(${q.id},${i},${j},this)"><span><b>${esc(o.label)}</b>${
+    o.description ? `<small>${esc(o.description)}</small>` : ''}</span>${x.multi ? ICON('check') : ''}</button>`).join('');
+  // "Something else" is the text box itself: type in it, and Return (or its arrow) goes on.
+  const other = `<label class="qother"><input class="qtext" data-q="${q.id}" data-i="${i}" placeholder="${x.options.length ? 'Something else…' : 'Type your answer'}" aria-label="${x.options.length ? 'Something else' : 'Your answer'}" autocomplete="off">${
+    x.multi ? '' : `<button type="button" class="send" aria-label="${last ? 'Send' : 'Next question'}" onclick="qNext(${q.id},this)">${ARROW}</button>`}</label>`;
+  const back = i ? `<button type="button" class="ghost" onclick="qBack(${q.id},this)">Back</button>` : '';
+  const next = x.multi ? `<button type="button" class="ink" onclick="qNext(${q.id},this)">${last ? 'Send' : 'Next'}</button>` : '';
+  return `<div class="card approval qcard" data-card="${q.id}"><div class="dim qhead"><span>${lamp('var(--warn)', true)} ${q.vendor ? name(q.vendor) : 'The agent'} asks · <a href="#task/${q.task_id}">#${q.task_id}</a></span>${
+    n > 1 ? `<span class="qcount" aria-label="Question ${i + 1} of ${n}">${i + 1} of ${n}</span>` : ''}</div>
+    <div class="qq">${x.header ? `<div class="label">${esc(x.header)}</div>` : ''}<div class="sum">${esc(x.question)}</div>${x.multi ? '<div class="dim">Pick any that apply.</div>' : ''}
+      <div class="qopts">${opts}${other}</div></div>${back || next ? `<div class="actions">${next}${back}</div>` : ''}</div>`;
 }
 const asksSide = document.createElement('div'), asks = document.createElement('div');
 asksSide.id = 'asks-side'; asks.id = 'asks';
@@ -117,8 +118,8 @@ function drawQuestions() {
   for (const id of [...qState.keys()]) if (!gone.has(`q${id}`) && !all.some((q) => q.id === id)) qState.delete(id);
   // A redraw replaces the boxes: put the cursor back where it was.
   const a = document.activeElement, was = a && a.classList && a.classList.contains('qtext') ? { q: a.dataset.q, i: a.dataset.i, side: !!a.closest('#asks-side'), at: a.selectionStart } : null;
-  setHTML(asksSide, all.length ? (((lastTasks || {}).approvals || []).length ? '' : '<div class="label">Needs you</div>') + all.map(questionCard).join('') : '');
-  setHTML(asks, open ? qPending(open).map(questionCard).join('') : '');
+  setHTML(asksSide, all.length ? (((lastTasks || {}).approvals || []).length ? '' : '<div class="label">Needs you</div>') + qShown(all).map(questionCard).join('') : '');
+  setHTML(asks, open ? qShown(qPending(open)).map(questionCard).join('') : '');
   for (const el of document.querySelectorAll('.qtext')) {
     const text = ((qState.get(Number(el.dataset.q)) || [])[el.dataset.i] || {}).text || '';
     if (document.activeElement !== el && el.value !== text) el.value = text;
@@ -129,20 +130,42 @@ function drawQuestions() {
     if (el) { el.value = ((qState.get(Number(was.q)) || [])[was.i] || {}).text || ''; el.focus(); el.setSelectionRange(was.at, was.at); el.parentElement.classList.toggle('has', !!el.value.trim()); }
   }
 }
-function qPick(id, i, j) {
+function qPick(id, i, j, el) {
   const q = qPending().find((x) => x.id === id);
   if (!q) return;
   const x = q.questions[i], s = qParts(q)[i], label = x.options[j].label;
   if (x.multi) s.picked = s.picked.includes(label) ? s.picked.filter((l) => l !== label) : [...s.picked, label];
-  else { s.picked = [label]; s.text = ''; }
-  if (qTaps(q)) return qSend(id);
+  else { s.picked = [label]; s.text = ''; return qNext(id, el); }
+  // The redraw replaced the row that was pressed: the keyboard stays on it.
+  const box = el.closest('#asks-side') ? asksSide : asks;
   drawQuestions();
+  box.querySelectorAll(`[data-card="${id}"] .qopt`)[j]?.focus({ preventScroll: true });
+}
+const qDone = (s) => !!(s.picked.length || s.text.trim());
+/** On to the next question, or off with the answers after the last. */
+function qNext(id, el) {
+  const q = qPending().find((x) => x.id === id);
+  if (!q) return;
+  const st = qParts(q);
+  if (!qDone(st[st.at])) { toast(q.questions[st.at].options.length ? 'Pick an option or type an answer' : 'Type an answer'); return; }
+  if (st.at === st.length - 1) return qSend(id);
+  qGo(id, st.at + 1, el);
+}
+const qBack = (id, el) => { const st = qState.get(id); if (st && st.at) qGo(id, st.at - 1, el); };
+/** Shows question `at` of a card, from its top, with the keyboard on its first choice. `el`: what was pressed. */
+function qGo(id, at, el) {
+  const box = el.closest('#asks-side') ? asksSide : asks;
+  qState.get(id).at = at;
+  drawQuestions();
+  const card = box.querySelector(`[data-card="${id}"]`);
+  if (!card) return;
+  card.querySelector('.qopt, .qtext').focus({ preventScroll: true });
+  if (box === asksSide) card.scrollIntoView({ block: 'nearest' });
 }
 async function qSend(id) {
   const q = qPending().find((x) => x.id === id);
   if (!q) return;
   const answers = qParts(q).map((s, i) => { const other = s.text.trim(); return { picked: other && !q.questions[i].multi ? [] : s.picked, other }; });
-  if (answers.some((a) => !a.picked.length && !a.other)) { toast(q.questions.length > 1 ? 'Answer every question first' : 'Pick an option or type an answer'); return; }
   await clearing('questions', id, async () => { await api(`/api/questions/${id}/answer`, { method: 'POST', body: JSON.stringify({ answers }) }); qState.delete(id); });
 }
 document.addEventListener('input', (e) => {
@@ -162,7 +185,7 @@ document.addEventListener('keydown', (e) => {
   const el = e.target;
   if (e.key !== 'Enter' || e.isComposing || !el.classList || !el.classList.contains('qtext')) return;
   e.preventDefault();
-  if (el.value.trim()) qSend(Number(el.dataset.q));
+  if (el.value.trim()) qNext(Number(el.dataset.q), el);
 });
 
 // The question and the answer it got, as one compact pair in the conversation (a "qa" event: "Q: …" then "A: …").

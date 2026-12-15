@@ -62,8 +62,9 @@ final class Store: ObservableObject {
     private var goneQuestions: Set<Int> = []
     /// The last new task the server never answered, and the id it was sent under (sendTask).
     private var unanswered: (what: Data, once: String)?
-    /// What was picked and typed on a question whose answer didn't get through, for the card that comes back.
-    var unsent: [Int: UnsentAnswer] = [:]
+    /// What is picked and typed so far on a card with several questions, so each place that shows the card is at the
+    /// same one; and on a card whose answer didn't get through, for when it comes back.
+    @Published var unsent: [Int: UnsentAnswer] = [:]
 
     var configured: Bool { URL(string: server)?.host != nil }
     var pendingApprovals: Int { tasks?.approvals.count ?? 0 }

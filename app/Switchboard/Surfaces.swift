@@ -36,6 +36,15 @@ extension EnvironmentValues {
     }
 }
 
+/// Scrolls a card ("q12") back to its top when what it shows changes; the sidebar's list sets it.
+private struct ShowCardKey: EnvironmentKey { static let defaultValue: @MainActor (String) -> Void = { _ in } }
+extension EnvironmentValues {
+    var showCard: @MainActor (String) -> Void {
+        get { self[ShowCardKey.self] }
+        set { self[ShowCardKey.self] = newValue }
+    }
+}
+
 /// The ring itself.
 private struct LandingRing: ViewModifier {
     @Environment(\.landed) private var landed
