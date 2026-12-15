@@ -159,11 +159,11 @@
     const extra = Object.entries((lastState || {}).extra || {}).filter(([id, e]) => e.models.length || id === job.vendor);
     const opt = (v, label, cur) => `<option value="${esc(v)}"${v === (cur ?? '') ? ' selected' : ''}>${esc(label)}</option>`;
     return `<div class="chips">
-      <select data-f="repo" aria-label="Project">${o.same ? opt('same', 'Same project', job.repo) : ''}${opt('', 'Auto project', job.repo)}${opt('none', 'No repo', job.repo)}<optgroup label="Whole topic folder">${[...new Set(repos.filter((r) => r.includes('/') && !r.startsWith('archive/')).map((r) => r.split('/')[0]))].map((f) => opt(`folder:${f}`, `All of ${f}`, job.repo)).join('')}</optgroup><optgroup label="Projects">${repos.map((r) => opt(r, r, job.repo)).join('')}</optgroup></select>
-      <select data-f="class" aria-label="Kind of task">${opt('', 'Auto kind', job.class)}${classes.map((c) => opt(c, c.replace(/_/g, ' '), job.class)).join('')}</select>
-      <select data-f="vendor" aria-label="Who runs it">${opt('', 'Auto by quota', job.vendor)}${['claude', 'codex', 'agy'].map((v) => opt(v, NAMES[v], job.vendor)).join('')}${extra.map(([id, e]) => opt(id, e.name, job.vendor)).join('')}</select>
-      <select data-f="model" aria-label="Model" data-keep="${esc(job.model || '')}" hidden></select>
-      <select data-f="mode" aria-label="Permission mode" title="How much it may do without asking">${[['ask', 'Ask first'], ['auto', 'Auto mode'], ['bypass', 'Bypass permissions'], ['plan', 'Plan only']].map(([v, l]) => opt(v, l, job.mode || 'ask')).join('')}</select>
+      <pick-list data-f="repo" aria-label="Project">${o.same ? opt('same', 'Same project', job.repo) : ''}${opt('', 'Auto project', job.repo)}${opt('none', 'No repo', job.repo)}<optgroup label="Whole topic folder">${[...new Set(repos.filter((r) => r.includes('/') && !r.startsWith('archive/')).map((r) => r.split('/')[0]))].map((f) => opt(`folder:${f}`, `All of ${f}`, job.repo)).join('')}</optgroup><optgroup label="Projects">${repos.map((r) => opt(r, r, job.repo)).join('')}</optgroup></pick-list>
+      <pick-list data-f="class" aria-label="Kind of task">${opt('', 'Auto kind', job.class)}${classes.map((c) => opt(c, c.replace(/_/g, ' '), job.class)).join('')}</pick-list>
+      <pick-list data-f="vendor" aria-label="Who runs it">${opt('', 'Auto by quota', job.vendor)}${['claude', 'codex', 'agy'].map((v) => opt(v, NAMES[v], job.vendor)).join('')}${extra.map(([id, e]) => opt(id, e.name, job.vendor)).join('')}</pick-list>
+      <pick-list data-f="model" aria-label="Model" data-keep="${esc(job.model || '')}" hidden></pick-list>
+      <pick-list data-f="mode" aria-label="Permission mode" title="How much it may do without asking">${[['ask', 'Ask first'], ['auto', 'Auto mode'], ['bypass', 'Bypass permissions'], ['plan', 'Plan only']].map(([v, l]) => opt(v, l, job.mode || 'ask')).join('')}</pick-list>
     </div>`;
   }
   // An extra source (OpenRouter, a local model…) needs its model picked too.
@@ -190,24 +190,25 @@
     const spec = (s && s.spec) || { type: 'daily', time: '09:00' };
     const job = (s && s.job) || { prompt: '', repo: '', class: '', vendor: '', model: '', mode: 'ask' };
     const days = spec.type === 'weekly' ? spec.days : [1, 2, 3, 4, 5];
-    // An hour from now on the daemon's clock, for a one-off.
-    let soon = '';
-    try { soon = new Intl.DateTimeFormat('sv-SE', { timeZone: A.tz, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }).format(new Date((A.now + 3600) * 1000)).replace(' ', 'T'); } catch {}
+    // A one-off starts at the next half hour that is at least an hour away, on the daemon's clock.
+    const clockAt = (secs) => new Intl.DateTimeFormat('sv-SE', { timeZone: A.tz, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }).format(new Date(secs * 1000)).replace(' ', 'T');
+    const once = spec.type === 'once' ? spec.at : clockAt(Math.ceil((A.now + 3600) / 1800) * 1800);
     const type = (v, l) => `<option value="${v}"${spec.type === v ? ' selected' : ''}>${l}</option>`;
     const d = sheet(s ? 'Edit schedule' : 'New schedule', `
       <div class="label">Name</div><input type="text" class="full" data-f="name" value="${esc(s ? s.name : '')}" placeholder="Nightly cleanup" autocomplete="off">
       <div class="label">When</div>
       <div class="line">
-        <select data-f="type" aria-label="How often">${type('daily', 'Every day')}${type('weekly', 'On chosen days of the week')}${type('monthly', 'Every month')}${type('every', 'Every few minutes or hours')}${type('once', 'Once')}</select>
-        <span data-when="every">every <input type="number" data-f="n" min="1" value="${spec.type === 'every' ? spec.n : 2}" aria-label="How many"><select data-f="unit" aria-label="Minutes or hours"><option value="hours"${spec.unit !== 'minutes' ? ' selected' : ''}>hours</option><option value="minutes"${spec.unit === 'minutes' ? ' selected' : ''}>minutes</option></select></span>
-        <span data-when="monthly">on day <input type="number" data-f="day" min="1" max="31" value="${spec.type === 'monthly' ? spec.day : 1}" aria-label="Day of the month"></span>
-        <span data-when="daily weekly monthly">at <input type="time" data-f="time" value="${esc(spec.time || '09:00')}" aria-label="Time of day"></span>
-        <span data-when="once"><input type="datetime-local" data-f="at" value="${esc(spec.type === 'once' ? spec.at : soon)}" aria-label="Date and time"></span>
+        <pick-list data-f="type" aria-label="How often">${type('daily', 'Every day')}${type('weekly', 'On chosen days of the week')}${type('monthly', 'Every month')}${type('every', 'Every few minutes or hours')}${type('once', 'Once')}</pick-list>
+        <span data-when="every">every <pick-num data-f="n" min="1" value="${spec.type === 'every' ? spec.n : 2}" aria-label="How many"></pick-num><pick-list data-f="unit" aria-label="Minutes or hours"><option value="hours"${spec.unit !== 'minutes' ? ' selected' : ''}>hours</option><option value="minutes"${spec.unit === 'minutes' ? ' selected' : ''}>minutes</option></pick-list></span>
+        <span data-when="monthly">on day <pick-num data-f="day" min="1" max="31" value="${spec.type === 'monthly' ? spec.day : 1}" aria-label="Day of the month"></pick-num></span>
+        <span data-when="daily weekly monthly">at <pick-time data-f="time" value="${esc(spec.time || '09:00')}" aria-label="Time of day"></pick-time></span>
+        <span data-when="once">at <pick-time data-f="at-time" value="${esc(once.slice(11, 16))}" aria-label="Time of day"></pick-time> on</span>
       </div>
+      <pick-date data-when="once" data-f="at-day" value="${esc(once.slice(0, 10))}" min="${esc(clockAt(A.now).slice(0, 10))}" aria-label="Day" style="margin-top:8px"></pick-date>
       <div class="line days" data-when="weekly" style="margin-top:8px">${DAYS.map(([n, l]) => `<button type="button" class="toggle" data-day="${n}" aria-pressed="${days.includes(n)}">${l}</button>`).join('')}</div>
       <p class="dim">Times are this Mac's: ${esc(A.tzLabel)}. If switchboard is off when a run is due, it runs once when it is back, if that is within ${A.graceHours} hours. A run is skipped while the one before it is still going.</p>
       <div class="label">What it runs</div>
-      ${A.templates.length ? `<div class="line" style="margin-bottom:8px"><select data-f="what" aria-label="A request or a chain"><option value="">A request</option>${A.templates.map((t) => `<option value="${t.id}"${job.template === t.id ? ' selected' : ''}>The chain: ${esc(t.name)}</option>`).join('')}</select></div>` : ''}
+      ${A.templates.length ? `<div class="line" style="margin-bottom:8px"><pick-list data-f="what" aria-label="A request or a chain"><option value="">A request</option>${A.templates.map((t) => `<option value="${t.id}"${job.template === t.id ? ' selected' : ''}>The chain: ${esc(t.name)}</option>`).join('')}</pick-list></div>` : ''}
       <div data-what="request"><textarea data-f="prompt" placeholder="What should get done each time?" aria-label="The request">${esc(job.prompt || '')}</textarea>${jobFields(job)}</div>
       <div data-what="template"></div>
       <label class="line" style="margin-top:14px"><input type="checkbox" data-f="paused"${s && s.paused ? ' checked' : ''}> Paused</label>`, {
@@ -216,7 +217,7 @@
         const t = f(d, 'type').value, what = f(d, 'what') ? f(d, 'what').value : '';
         const body = {
           name: f(d, 'name').value,
-          spec: { type: t, n: Number(f(d, 'n').value), unit: f(d, 'unit').value, day: Number(f(d, 'day').value), time: f(d, 'time').value, at: f(d, 'at').value, days: [...d.querySelectorAll('[data-day][aria-pressed="true"]')].map((b) => Number(b.dataset.day)) },
+          spec: { type: t, n: Number(f(d, 'n').value), unit: f(d, 'unit').value, day: Number(f(d, 'day').value), time: f(d, 'time').value, at: `${f(d, 'at-day').value}T${f(d, 'at-time').value}`, days: [...d.querySelectorAll('[data-day][aria-pressed="true"]')].map((b) => Number(b.dataset.day)) },
           job: what ? { template: Number(what), values: readBlanks(d) } : readJob(d),
           paused: f(d, 'paused').checked,
         };
@@ -287,24 +288,24 @@
     const d = sheet(w ? 'Edit watcher' : 'New watcher', `
       <div class="label">Name</div><input type="text" class="full" data-f="name" value="${esc(w ? w.name : '')}" placeholder="Website is up" autocomplete="off">
       <div class="label">What it checks</div>
-      <div class="line"><select data-f="kind" aria-label="What it checks"><option value="url"${v.kind === 'url' ? ' selected' : ''}>A web address</option><option value="command"${v.kind === 'command' ? ' selected' : ''}>A command in a project</option></select></div>
+      <div class="line"><pick-list data-f="kind" aria-label="What it checks"><option value="url"${v.kind === 'url' ? ' selected' : ''}>A web address</option><option value="command"${v.kind === 'command' ? ' selected' : ''}>A command in a project</option></pick-list></div>
       <div data-kind="url">
         <input type="url" class="full" data-f="url" value="${esc(url.url)}" placeholder="https://example.com/" autocomplete="off" aria-label="Address" style="margin-top:8px">
-        <div class="line" style="margin-top:8px">every <input type="number" data-f="u-every" min="1" value="${url.everyMin}" aria-label="Minutes between checks"> minutes, and act after <input type="number" data-f="u-fails" min="1" max="20" value="${url.failures}" aria-label="Failed checks in a row"> failed checks in a row</div>
-        <div class="line" style="margin-top:8px">It is down when it gives <select data-f="failFrom" aria-label="What counts as down"><option value="500"${url.failFrom !== 400 ? ' selected' : ''}>a server error or no answer</option><option value="400"${url.failFrom === 400 ? ' selected' : ''}>any error or no answer</option></select> within <input type="number" data-f="timeoutSec" min="1" max="120" value="${url.timeoutSec}" aria-label="Seconds to wait"> seconds</div>
+        <div class="line" style="margin-top:8px">every <pick-num data-f="u-every" min="1" value="${url.everyMin}" aria-label="Minutes between checks"></pick-num> minutes, and act after <pick-num data-f="u-fails" min="1" max="20" value="${url.failures}" aria-label="Failed checks in a row"></pick-num> failed checks in a row</div>
+        <div class="line" style="margin-top:8px">It is down when it gives <pick-list data-f="failFrom" aria-label="What counts as down"><option value="500"${url.failFrom !== 400 ? ' selected' : ''}>a server error or no answer</option><option value="400"${url.failFrom === 400 ? ' selected' : ''}>any error or no answer</option></pick-list> within <pick-num data-f="timeoutSec" step="5" min="1" max="120" value="${url.timeoutSec}" aria-label="Seconds to wait"></pick-num> seconds</div>
         <div class="line" style="margin-top:8px">or when the page doesn't contain <input type="text" class="grow" data-f="contains" value="${esc(url.contains)}" placeholder="(optional) some text" autocomplete="off" aria-label="Text the page must contain"></div>
       </div>
       <div data-kind="command">
-        <div class="line" style="margin-top:8px">In <select data-f="c-repo" aria-label="Project"><option value="">Pick a project</option>${repos.map((r) => `<option${r === cmd.repo ? ' selected' : ''}>${esc(r)}</option>`).join('')}</select>
-          on <select data-f="host" aria-label="Which Mac"><option value="">any Mac that has it</option>${hosts.map((h) => `<option${h === cmd.host ? ' selected' : ''}>${esc(h)}</option>`).join('')}</select></div>
+        <div class="line" style="margin-top:8px">In <pick-list data-f="c-repo" aria-label="Project"><option value="">Pick a project</option>${repos.map((r) => `<option${r === cmd.repo ? ' selected' : ''}>${esc(r)}</option>`).join('')}</pick-list>
+          on <pick-list data-f="host" aria-label="Which Mac"><option value="">any Mac that has it</option>${hosts.map((h) => `<option${h === cmd.host ? ' selected' : ''}>${esc(h)}</option>`).join('')}</pick-list></div>
         <input type="text" class="full" data-f="command" value="${esc(cmd.command)}" placeholder="Leave empty to run the project's tests" autocomplete="off" spellcheck="false" aria-label="Command" style="margin-top:8px;font-family:var(--mono);font-size:13px">
-        <div class="line" style="margin-top:8px">every <input type="number" data-f="c-every" min="10" value="${cmd.everyMin}" aria-label="Minutes between checks"> minutes (10 at least), stopped after <input type="number" data-f="timeoutMin" min="1" max="60" value="${cmd.timeoutMin}" aria-label="Minutes before it is stopped"> minutes</div>
+        <div class="line" style="margin-top:8px">every <pick-num data-f="c-every" step="5" min="10" value="${cmd.everyMin}" aria-label="Minutes between checks"></pick-num> minutes (10 at least), stopped after <pick-num data-f="timeoutMin" min="1" max="60" value="${cmd.timeoutMin}" aria-label="Minutes before it is stopped"></pick-num> minutes</div>
         <p class="dim">A worker runs it in the project's folder at low priority, never while a task is at work in that project. It is broken when the command fails.</p>
       </div>
       <div class="label">The fix task it starts</div>
       <textarea data-f="prompt" placeholder="The site is down. Find out why and fix it." aria-label="The fix request">${esc(v.job.prompt || '')}</textarea>${jobFields(v.job)}
       <p class="dim">What the check found is put where you write <code>{{evidence}}</code>, or added at the end. One task per outage: it stays quiet until the check passes again.</p>
-      <div class="line" style="margin-top:10px">At most <input type="number" data-f="dailyCap" min="1" max="20" value="${v.dailyCap}" aria-label="Fix tasks a day"> fix tasks a day, at least <input type="number" data-f="cooldownMin" min="0" value="${v.cooldownMin}" aria-label="Minutes between fix tasks"> minutes apart</div>
+      <div class="line" style="margin-top:10px">At most <pick-num data-f="dailyCap" min="1" max="20" value="${v.dailyCap}" aria-label="Fix tasks a day"></pick-num> fix tasks a day, at least <pick-num data-f="cooldownMin" step="5" min="0" value="${v.cooldownMin}" aria-label="Minutes between fix tasks"></pick-num> minutes apart</div>
       <label class="line" style="margin-top:14px"><input type="checkbox" data-f="paused"${w && w.paused ? ' checked' : ''}> Paused</label>`, {
       ok: w ? 'Save' : 'Create watcher',
       onOk: async () => {
@@ -347,7 +348,7 @@
   // ---- buttons on the page -----------------------------------------------------------------
   const byId = (list, id) => list.find((x) => x.id === id);
   async function call(path, body, done) {
-    try { const r = await post(path, body); if (done) toast(typeof done === 'function' ? done(r) : done); } catch (e) { if (e.needToken) oops(e); else alert(sentence(e.message)); }
+    try { const r = await post(path, body); if (done) toast(typeof done === 'function' ? done(r) : done); } catch (e) { if (e.needToken) oops(e); else tell(sentence(e.message)); }
     loadAuto();
   }
   page.addEventListener('click', (e) => {
@@ -355,7 +356,7 @@
     if (!b || !A) return;
     const id = Number(b.dataset.id), act = b.dataset.act;
     const s = byId(A.schedules, id), t = byId(A.templates, id), c = byId(A.chains, id), w = byId(A.watchers, id);
-    const gone = (what, name) => confirm(`Delete the ${what} "${name}"? Tasks it already started are kept.`);
+    const gone = (what, name) => sure(`Delete the ${what} “${name}”?`, { note: 'Tasks it already started are kept.', yes: 'Delete', bad: true });
     switch (act) {
       case 's-new': return scheduleForm(null);
       case 's-run': return call(`/api/automations/schedules/${id}/run`, {}, (r) => (r.taskId ? `Started task #${r.taskId}` : 'Started')).then(loadTasks);
@@ -365,14 +366,14 @@
         { label: 'Edit…', icon: 'edit', run: () => scheduleForm(s) },
         { label: 'History', icon: 'look', run: () => historySheet('schedule', s) },
         null,
-        { label: 'Delete…', icon: 'x', bad: true, run: () => { if (gone('schedule', s.name)) call(`/api/automations/schedules/${id}/delete`); } },
+        { label: 'Delete…', icon: 'x', bad: true, run: async () => { if (await gone('schedule', s.name)) call(`/api/automations/schedules/${id}/delete`); } },
       ]);
       case 't-new': return templateForm(null);
       case 't-run': return runTemplateForm(t);
       case 't-menu': return showMenu(b, [
         { label: 'Edit…', icon: 'edit', run: () => templateForm(t) },
         null,
-        { label: 'Delete…', icon: 'x', bad: true, run: () => { if (gone('chain', t.name)) call(`/api/automations/templates/${id}/delete`); } },
+        { label: 'Delete…', icon: 'x', bad: true, run: async () => { if (await gone('chain', t.name)) call(`/api/automations/templates/${id}/delete`); } },
       ]);
       case 'c-continue': return call(`/api/automations/chains/${id}/continue`, {}, 'Carrying on').then(loadTasks);
       case 'c-stop': return call(`/api/automations/chains/${id}/stop`, {}, 'Nothing more will follow');
@@ -388,7 +389,7 @@
         { label: 'Edit…', icon: 'edit', run: () => watcherForm(w) },
         { label: 'History', icon: 'look', run: () => historySheet('watcher', w) },
         null,
-        { label: 'Delete…', icon: 'x', bad: true, run: () => { if (gone('watcher', w.name)) call(`/api/automations/watchers/${id}/delete`); } },
+        { label: 'Delete…', icon: 'x', bad: true, run: async () => { if (await gone('watcher', w.name)) call(`/api/automations/watchers/${id}/delete`); } },
       ]);
     }
   });

@@ -43,11 +43,11 @@
 .autodlg input:focus, .autodlg textarea:focus { border-color: var(--muted); }
 .autodlg input.full, .autodlg textarea { width: 100%; }
 .autodlg textarea { min-height: 84px; resize: vertical; }
-.autodlg input[type="number"] { width: 76px; }
 .autodlg .line { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 14px; }
 .autodlg .line > span { display: inline-flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .autodlg .line > span[hidden], .autodlg [hidden] { display: none; }
-.autodlg .line select, .autodlg .chips select { background-color: var(--inset); border-color: var(--rule); }
+.autodlg pick-list, .autodlg pick-time { background: var(--inset); border-color: var(--rule); }
+.autodlg pick-list:hover, .autodlg pick-time:hover { border-color: var(--faint); }
 .autodlg .chips { margin-top: 6px; }
 .autodlg .grow { flex: 1; }
 .autodlg .days { gap: 4px; }

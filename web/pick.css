@@ -1,0 +1,85 @@
+/* The dashboard's own pickers and dialogs (web/pick.js), in place of the browser's. Only the page's variables: ink on
+   warm neutrals, no colour. Scrollbars and anything else the browser still draws follow the theme too. */
+:root { color-scheme: light dark; }
+
+/* The button of a menu or a time. In the composer they sit quietly, like the other harnesses' model and mode chips,
+   and fill in on hover. */
+pick-list, pick-time { display: inline-flex; align-items: center; gap: 5px; min-width: 0; max-width: 230px; font-size: 14px; line-height: 21px; color: var(--text); cursor: pointer; user-select: none; -webkit-user-select: none;
+  background: transparent; border: 1px solid transparent; border-radius: 9px; padding: 5px 7px 5px 10px; transition: background-color 0.12s; -webkit-tap-highlight-color: transparent; }
+pick-date, pick-num, .pick-ask { -webkit-tap-highlight-color: transparent; }
+pick-list[hidden], pick-time[hidden], pick-date[hidden], pick-num[hidden] { display: none; }
+pick-list:hover, pick-list:focus-visible, pick-list[aria-expanded="true"] { background: color-mix(in srgb, var(--text) 7%, transparent); }
+pick-list.hot { border-color: var(--warn); color: var(--warn); }
+pick-time { font-variant-numeric: tabular-nums; }
+
+/* The list. */
+.pick-pop { position: fixed; inset: auto; margin: 0; width: max-content; max-width: min(400px, calc(100vw - 16px)); border: 0; padding: 0; border-radius: 12px; overflow: hidden; background: var(--surface); color: var(--text); font-size: 14px; line-height: 20px; box-shadow: 0 0 0 1px var(--rule), 0 8px 30px rgb(0 0 0 / 0.16); }
+.pick-pop:popover-open { display: flex; flex-direction: column; }
+.pick-rows { position: relative; flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 5px; scrollbar-width: thin; }
+.pick-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 7px 9px; border-radius: 8px; cursor: pointer; font-variant-numeric: tabular-nums; -webkit-tap-highlight-color: transparent; }
+.pick-row span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pick-row.at { background: color-mix(in srgb, var(--text) 7%, transparent); }
+.pick-row[aria-selected="true"] { font-weight: 500; }
+.pick-row svg { flex: none; width: 14px; height: 14px; }
+.pick-head { padding: 10px 9px 4px; font-size: 12px; line-height: 16px; color: var(--muted); }
+.pick-none { padding: 7px 9px; color: var(--muted); font-size: 13px; }
+.pick-find { flex: none; display: flex; align-items: center; gap: 8px; padding: 0 13px; border-bottom: 1px solid var(--rule); color: var(--muted); cursor: text; }
+.pick-find svg { flex: none; width: 14px; height: 14px; }
+.pick-pop .pick-find .pick-q { flex: 1; min-width: 0; width: 100%; font: inherit; color: var(--text); background: none; border: 0; border-radius: 0; outline: 0; padding: 9px 0; }
+.pick-q::placeholder, .pick-ask input::placeholder { color: var(--muted); }
+
+/* The calendar. Six weeks tall, so what is under it doesn't jump from month to month. */
+pick-date { display: block; width: 100%; max-width: 308px; padding: 8px; border: 1px solid var(--rule); border-radius: 12px; background: var(--inset); user-select: none; -webkit-user-select: none; }
+.pick-mon { display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px; font-size: 14px; }
+.pick-mon b { font-weight: 600; }
+.pick-mon button { display: grid; place-items: center; width: 36px; height: 36px; padding: 0; border: 0; border-radius: 9px; background: none; color: var(--muted); }
+.pick-mon svg { width: 16px; height: 16px; }
+.pick-weeks { min-height: 226px; }
+.pick-week { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 2px; margin-top: 2px; }
+.pick-week.names { font-size: 11.5px; color: var(--muted); text-align: center; }
+.pick-week button { height: 36px; padding: 0; border: 1px solid transparent; border-radius: 9px; background: none; color: var(--text); font-size: 14px; font-weight: 500; font-variant-numeric: tabular-nums; }
+.pick-week button.first { border-color: var(--rule); }
+.pick-week button:hover, .pick-mon button:not(:disabled):hover { background: color-mix(in srgb, var(--text) 7%, transparent); color: var(--text); }
+.pick-week button[aria-disabled="true"] { background: none; color: var(--faint); font-weight: 400; text-decoration: line-through; cursor: default; }
+.pick-week button[aria-selected="true"] { background: var(--text); color: var(--bg); border-color: var(--text); }
+
+/* A number with − and +. */
+pick-num { display: inline-flex; align-items: stretch; height: 33px; border: 1px solid var(--rule); border-radius: 9px; overflow: hidden; background: var(--inset); }
+pick-num:focus-within { border-color: var(--muted); }
+pick-num button { width: 30px; padding: 0; border: 0; border-radius: 0; background: none; color: var(--muted); font-size: 16px; line-height: 1; touch-action: manipulation; }
+pick-num button:not(:disabled):hover { background: color-mix(in srgb, var(--text) 7%, transparent); color: var(--text); }
+pick-num input[type="text"][role="spinbutton"] { width: 40px; min-width: 0; padding: 0; border: 0; border-radius: 0; outline: 0; background: none; color: var(--text); font: inherit; font-size: 14px; text-align: center; font-variant-numeric: tabular-nums; }
+
+/* A question, a name to type, or an error. */
+.pick-ask { width: min(400px, calc(100vw - 24px)); border: 0; border-radius: 16px; padding: 18px; background: var(--surface); color: var(--text); box-shadow: 0 0 0 1px var(--rule), 0 8px 30px rgb(0 0 0 / 0.16); }
+.pick-ask::backdrop { background: rgb(0 0 0 / 0.32); }
+.pick-ask h2 { margin: 0; font-size: 15px; font-weight: 600; line-height: 21px; overflow-wrap: anywhere; text-wrap: pretty; }
+.pick-ask p { margin: 6px 0 0; font-size: 14px; line-height: 20px; color: var(--muted); overflow-wrap: anywhere; text-wrap: pretty; }
+.pick-ask input { width: 100%; margin-top: 12px; font: inherit; color: inherit; background: var(--inset); border: 1px solid var(--rule); border-radius: 8px; padding: 7px 10px; outline: 0; }
+.pick-ask input:focus { border-color: var(--muted); }
+.pick-acts { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
+
+/* Tick boxes, and the × in the search field. */
+input[type="checkbox"] { appearance: none; -webkit-appearance: none; flex: none; width: 17px; height: 17px; margin: 0; border: 1.5px solid var(--faint); border-radius: 5px; background: var(--surface); cursor: pointer; display: inline-grid; place-items: center; }
+input[type="checkbox"]::after { content: ""; width: 9px; height: 5px; margin-top: -3px; border: solid var(--bg); border-width: 0 0 1.8px 1.8px; rotate: -45deg; opacity: 0; }
+input[type="checkbox"]:checked { background: var(--text); border-color: var(--text); }
+input[type="checkbox"]:checked::after { opacity: 1; }
+label:has(> input[type="checkbox"]) { cursor: pointer; }
+input[type="search"]::-webkit-search-cancel-button { appearance: none; -webkit-appearance: none; width: 12px; height: 12px; cursor: pointer; background: var(--muted);
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 2.5l7 7M9.5 2.5l-7 7' stroke='%23000' stroke-width='1.6' stroke-linecap='round'/%3E%3C/svg%3E") center / contain no-repeat; }
+
+@media (max-width: 760px) {
+  pick-list, pick-time { padding-top: 10px; padding-bottom: 10px; }
+  .pick-row { padding-top: 12px; padding-bottom: 12px; font-size: 15px; }
+  .pick-pop .pick-find .pick-q { font-size: 16px; padding: 12px 0; }
+  pick-date { max-width: none; }
+  .pick-week button { height: 42px; padding: 0; }
+  .pick-mon button { width: 44px; height: 44px; padding: 0; }
+  .pick-weeks { min-height: 262px; }
+  pick-num { height: 43px; }
+  pick-num button { width: 42px; padding: 0; }
+  pick-num input[type="text"][role="spinbutton"] { font-size: 16px; }
+  .pick-ask { width: 100vw; max-width: 100vw; margin: auto 0 0; border-radius: 16px 16px 0 0; padding-bottom: calc(18px + env(safe-area-inset-bottom)); }
+  .pick-ask input { font-size: 16px; }
+  .pick-acts button { flex: 1; }
+}

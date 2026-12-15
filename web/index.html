@@ -12,6 +12,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <link rel="apple-touch-icon" href="/web/apple-touch-icon.png">
 <link rel="icon" type="image/png" sizes="192x192" href="/web/icon-192.png">
+<link rel="stylesheet" href="/web/pick.css">
 <link rel="stylesheet" href="/web/push.css">
 <link rel="stylesheet" href="/web/input.css">
 <link rel="stylesheet" href="/web/automation.css">
@@ -98,12 +99,6 @@
   textarea { display: block; width: 100%; min-height: 110px; border: 0; outline: 0; resize: none; background: none; color: inherit; font: inherit; padding: 2px 4px; }
   textarea::placeholder { color: var(--muted); }
   .chips { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-top: 8px; }
-  select { appearance: none; -webkit-appearance: none; font: inherit; font-size: 14px; color: var(--text); cursor: pointer; max-width: 230px; text-overflow: ellipsis; field-sizing: content;
-    background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23999' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") no-repeat right 9px center;
-    border: 1px solid transparent; border-radius: 9px; padding: 5px 26px 5px 10px; transition: background-color 0.12s; }
-  /* Pickers sit quietly in the composer, like the other harnesses' model and mode chips, and fill in on hover. */
-  select { background-color: transparent; }
-  select:hover, select:focus-visible { background-color: color-mix(in srgb, var(--text) 7%, transparent); }
   button { font: inherit; font-size: 14px; cursor: pointer; border-radius: 999px; padding: 6px 14px; }
   button:disabled { opacity: 0.3; cursor: default; }
   .ink { background: var(--text); color: var(--bg); border: 1px solid var(--text); font-weight: 600; }
@@ -374,7 +369,6 @@
   .diff .a { background: color-mix(in srgb, var(--ok) 14%, transparent); }
   .diff .d { background: color-mix(in srgb, var(--bad) 13%, transparent); }
   .diff .h { color: var(--muted); background: var(--inset); margin: 3px 0; }
-  select.hot { border-color: var(--warn); color: var(--warn); }
 
   .head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 20px; }
   .vendors { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px; align-items: start; }
@@ -391,7 +385,7 @@
   .acct .next { font-size: 10px; font-weight: 600; letter-spacing: .02em; padding: 1px 6px; border-radius: 999px; border: 1px solid var(--rule); color: var(--muted); }
   #p-quota .label { margin: 24px 0 8px; }
   .unc-rows > div { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-block: 6px; }
-  .unc-rows select { min-width: 0; max-width: 60%; }
+  .unc-rows pick-list { max-width: 60%; }
   .rows { background: var(--surface); border: 1px solid var(--rule); border-radius: 12px; }
   .rows > div { padding: 10px 14px; }
   .rows > div + div { border-top: 1px solid var(--rule); }
@@ -408,7 +402,7 @@
     .pane > section { padding: 8px 16px 24px; }
     .pane > #p-new { padding-top: 8px; }
     .ask { font-size: 24px; }
-    select, button { padding-top: 10px; padding-bottom: 10px; }
+    button { padding-top: 10px; padding-bottom: 10px; }
     .send { width: 44px; height: 44px; }
     body[data-pane="task"] .back { display: none; }
     .thead .backb { display: inline-flex; }
@@ -485,15 +479,15 @@
           <button type="button" class="ghost sq" id="clip-new" aria-label="Attach images or files" title="Attach images or files (or paste, or drop them here)"><svg class="ic"><use href="#i-clip"/></svg></button>
           <input type="file" id="file-new" multiple hidden>
           <button type="button" class="ghost sq" id="slash-new" aria-label="Commands and saved prompts" title="Commands and saved prompts (or type /)">/</button>
-          <select id="repo" aria-label="Project"><option value="">Auto project</option><option value="none">No repo</option><option value="new">New project…</option><optgroup label="Whole topic folder (reads, changes nothing)" id="folders"></optgroup><optgroup label="Projects" id="repos"></optgroup></select>
+          <pick-list id="repo" aria-label="Project"><option value="">Auto project</option><option value="none">No repo</option><option value="new">New project…</option><optgroup label="Whole topic folder (reads, changes nothing)" id="folders"></optgroup><optgroup label="Projects" id="repos"></optgroup></pick-list>
           <input id="newname" class="pill" hidden placeholder="topic/name" aria-label="New project folder, as topic/name" autocomplete="off" spellcheck="false">
-          <select id="cls" aria-label="Kind of task"><option value="">Auto kind</option></select>
-          <select id="pin" aria-label="Who runs it"><option value="">Auto by quota</option><option value="claude">Claude</option><option value="codex">Codex</option><option value="agy">Antigravity</option></select>
-          <select id="mdl" hidden aria-label="Model"></select>
-          <select id="mode" aria-label="Permission mode" title="How much it may do without asking"><option value="ask">Ask first</option><option value="auto">Auto mode</option><option value="bypass">Bypass permissions</option><option value="plan">Plan only</option></select>
-          <select id="tools" hidden aria-label="Connected tools"></select>
+          <pick-list id="cls" aria-label="Kind of task"><option value="">Auto kind</option></pick-list>
+          <pick-list id="pin" aria-label="Who runs it"><option value="">Auto by quota</option><option value="claude">Claude</option><option value="codex">Codex</option><option value="agy">Antigravity</option></pick-list>
+          <pick-list id="mdl" hidden aria-label="Model"></pick-list>
+          <pick-list id="mode" aria-label="Permission mode" title="How much it may do without asking"><option value="ask">Ask first</option><option value="auto">Auto mode</option><option value="bypass">Bypass permissions</option><option value="plan">Plan only</option></pick-list>
+          <pick-list id="tools" hidden aria-label="Connected tools"></pick-list>
           <button type="button" class="toggle" id="unc" aria-pressed="false" hidden title="Run on an uncensored (abliterated) model"><i></i>Uncensored</button>
-          <select id="uncm" hidden aria-label="Uncensored model"></select>
+          <pick-list id="uncm" hidden aria-label="Uncensored model"></pick-list>
           <button type="submit" class="send" id="send" aria-label="Run task" disabled>
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
           </button>
@@ -516,7 +510,7 @@
             <button type="button" class="ghost sq" id="clip-say" aria-label="Attach images or files" title="Attach images or files (or paste, or drop them here)"><svg class="ic"><use href="#i-clip"/></svg></button>
             <input type="file" id="file-say" multiple hidden>
             <button type="button" class="ghost sq" id="slash-say" aria-label="Commands and saved prompts" title="Commands and saved prompts (or type /)">/</button>
-            <select id="tmode" aria-label="Permission mode" title="How much it may do without asking"><option value="ask">Ask first</option><option value="auto">Auto mode</option><option value="bypass">Bypass permissions</option><option value="plan">Plan only</option></select>
+            <pick-list id="tmode" aria-label="Permission mode" title="How much it may do without asking"><option value="ask">Ask first</option><option value="auto">Auto mode</option><option value="bypass">Bypass permissions</option><option value="plan">Plan only</option></pick-list>
             <span class="grow"></span>
             <button type="submit" class="send" id="saysend" aria-label="Send message" disabled>
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg><i class="sq"></i>
@@ -547,6 +541,7 @@
 <div class="menu" id="menu" hidden role="menu"></div>
 <div class="lightbox" id="lightbox" hidden onclick="this.hidden = true"><img alt=""></div>
 <div class="toast" id="toast" role="status"></div>
+<script src="/web/pick.js"></script>
 <script src="/web/turns.js"></script>
 <script>
 const NAMES = { claude: 'Claude', codex: 'Codex', agy: 'Antigravity', switchboard: 'Switchboard' };
@@ -601,7 +596,7 @@ function askToken(wrong) {
     <div class="actions"><button class="ink">Save</button></div></form>`);
 }
 // Errors from a button: a missing token opens the token form, anything else is shown.
-function oops(e) { if (e.needToken) { askToken(!!localStorage.sbToken); location.hash = ''; } else alert(e.message); }
+function oops(e) { if (e.needToken) { askToken(!!localStorage.sbToken); location.hash = ''; } else tell(e.message); }
 function saveToken(e) {
   e.preventDefault();
   localStorage.sbToken = $('tok').value.trim();
@@ -956,8 +951,8 @@ function uncSettings(u) {
   const key = (o) => o.vendor + '/' + o.model;
   const opts = (cur, first) => first + u.options.map((o) => `<option value="${esc(key(o))}"${key(o) === cur ? ' selected' : ''}>${esc(o.model)}${o.vendor === 'local' ? ' (this Mac)' : ''}</option>`).join('');
   const def = u.chosen || (u.default ? key(u.default) : '');
-  const rows = [`<div><div><b>Default</b></div><select class="unc-set" data-kind="" aria-label="Default uncensored model">${opts(def, '')}</select></div>`,
-    ...(u.kinds || []).map((k) => `<div><div>${esc(kindName(k))}</div><select class="unc-set" data-kind="${esc(k)}" aria-label="Uncensored model for ${esc(kindName(k))} tasks">${opts(u.byKind[k] || '', '<option value="">Same as default</option>')}</select></div>`)];
+  const rows = [`<div><div><b>Default</b></div><pick-list class="unc-set" data-kind="" aria-label="Default uncensored model">${opts(def, '')}</pick-list></div>`,
+    ...(u.kinds || []).map((k) => `<div><div>${esc(kindName(k))}</div><pick-list class="unc-set" data-kind="${esc(k)}" aria-label="Uncensored model for ${esc(kindName(k))} tasks">${opts(u.byKind[k] || '', '<option value="">Same as default</option>')}</pick-list></div>`)];
   return `<div class="label">Uncensored models</div>
     <p class="dim">What the Uncensored switch runs on when its model is set to Auto by kind. Pick a smarter model for the kinds of task that need one.</p>
     <div class="rows unc-rows">${rows.join('')}</div>`;
@@ -1394,7 +1389,7 @@ async function decide(id, decision) {
   await clearing('approvals', id, () => api(`/api/approvals/${id}/decide`, { method: 'POST', body: JSON.stringify({ decision }) }));
 }
 async function act(id, action) {
-  if (action === 'cancel' && !confirm(`Cancel task #${id}?`)) return;
+  if (action === 'cancel' && !await sure(`Cancel task #${id}?`, { yes: 'Cancel the task', no: 'Keep it going', bad: true })) return;
   try { await api(`/api/tasks/${id}/${action}`, { method: 'POST' }); } catch (e) { oops(e); }
   loadTasks();
 }
@@ -1577,7 +1572,7 @@ function wirePop(w, ta, repoOf) {
     if (!all && !st.items.length) return shut();
     if (all && typed && !typed.startsWith('/')) st.items.push({ html: `<b>Save what's typed</b><span>as a prompt you can reuse with /</span>`, run: async () => {
       shut();
-      const nm = (window.prompt('Name this prompt (you\'ll type / and this name)') || '').trim().replace(/^\//, '');
+      const nm = (await askFor('Name this prompt', { note: 'You\'ll type / and this name to use it.', placeholder: 'review' }) || '').trim().replace(/^\//, '');
       if (!nm) return;
       try { await api('/api/prompts', { method: 'POST', body: JSON.stringify({ name: nm, text: typed }) }); await loadPrompts(); toast(`Saved as /${nm}`); } catch (e) { oops(e); }
     } });
@@ -1672,7 +1667,7 @@ function taskMenu(e, id) {
   const text = tokenFetch(`/api/tasks/${id}/export`).then((r) => r.text()).then((x) => (menuExport = x));
   showMenu(anchor, [
     { label: t.pinned ? 'Unpin' : 'Pin to the top', icon: 'pin', run: () => tact(id, 'pin', { on: !t.pinned }) },
-    { label: 'Rename…', icon: 'edit', run: () => { const v = window.prompt('Name this task (leave empty to go back to its first line)', titleOf(t)); if (v !== null) tact(id, 'rename', { title: v.trim() }); } },
+    { label: 'Rename…', icon: 'edit', run: async () => { const v = await askFor('Name this task', { note: 'Leave it empty to go back to its first line.', value: titleOf(t) }); if (v !== null) tact(id, 'rename', { title: v.trim() }); } },
     { label: 'Run again as a new task', icon: 'retry', run: async () => { try { const n = await api(`/api/tasks/${id}/fork`, { method: 'POST', body: '{}' }); await loadTasks(); location.hash = `#task/${n.id}`; } catch (err) { oops(err); } } },
     { label: 'Edit as a new task', icon: 'note', run: () => editAsNew(t) },
     null,
@@ -1686,7 +1681,7 @@ function taskMenu(e, id) {
     null,
     { label: t.archived ? 'Unarchive' : 'Archive', icon: 'box', run: () => tact(id, 'archive', { on: !t.archived }) },
     { label: 'Delete…', icon: 'x', bad: true, run: async () => {
-      if (!confirm(`Delete task #${id} and its conversation? This can't be undone. (Anything it already merged stays merged.)`)) return;
+      if (!await sure(`Delete task #${id} and its conversation?`, { note: 'This can\'t be undone. Anything it already merged stays merged.', yes: 'Delete', bad: true })) return;
       try { await api(`/api/tasks/${id}/delete`, { method: 'POST', body: '{}' }); if (open === id) location.hash = ''; } catch (err) { oops(err); }
       loadTasks();
     } },
@@ -1789,7 +1784,7 @@ let walking = false; // j and k are going down the list: the next press has to r
 function typeHere() {
   const a = document.activeElement, h = location.hash.slice(1), ta = $(open ? 'msg' : 'task');
   if (!FINE.matches || (!open && h && h !== 'new')) return;
-  if (a && a !== ta && a.offsetParent && a.matches('input, textarea, select, [contenteditable]')) return;
+  if (a && a !== ta && a.offsetParent && a.matches('input, textarea, pick-list, [contenteditable]')) return;
   if (!getSelection().isCollapsed) return;
   ta.focus({ preventScroll: true });
 }
@@ -1797,7 +1792,7 @@ addEventListener('focus', typeHere);
 
 // ---- keys: ⌘K or / searches, c starts a task, j and k walk the list, Esc closes whatever is open ----
 addEventListener('keydown', (e) => {
-  const el = document.activeElement, typing = el && /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName);
+  const el = document.activeElement, typing = el && el.matches('input, textarea, pick-list');
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); if (matchMedia('(max-width: 760px)').matches) location.hash = ''; $('q').focus(); $('q').select(); return; }
   if (e.key === 'Escape') {
     if (!$('menu').hidden) return hideMenu();

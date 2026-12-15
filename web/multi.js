@@ -24,14 +24,14 @@
     } catch { cache.set(id, { at: Date.now(), data: c ? c.data : null, key: c ? c.key : '' }); }
     busy.delete(id);
   }
-  async function post(id, what, body, sure) {
-    if (sure && !confirm(sure)) return;
+  async function post(id, what, body, check) {
+    if (check && !await sure(...check)) return;
     try { const d = await api0(`/api/multi/${id}/${what}`, { method: 'POST', body: JSON.stringify(body || {}) }); cache.set(id, { at: Date.now(), data: d, key: JSON.stringify(d) }); }
     catch (e) { oops(e); cache.delete(id); }
     await loadTasks();
   }
-  window.multiUse = (id, slot, sw) => post(id, 'use', { slot }, sw ? `Switch to attempt ${slot}? The other one is stopped before it merges, and this one goes on to be checked and merged.` : `Use attempt ${slot}? It goes on to be checked and merged.`);
-  window.multiDiscard = (id, kind) => post(id, 'discard', {}, kind === 'race' ? 'Discard both attempts? Nothing will be merged.' : 'Discard all the parts? Nothing will be merged.');
+  window.multiUse = (id, slot, sw) => post(id, 'use', { slot }, sw ? [`Switch to attempt ${slot}?`, { note: 'The other one is stopped before it merges, and this one goes on to be checked and merged.', yes: 'Switch' }] : [`Use attempt ${slot}?`, { note: 'It goes on to be checked and merged.', yes: 'Use it' }]);
+  window.multiDiscard = (id, kind) => post(id, 'discard', {}, [kind === 'race' ? 'Discard both attempts?' : 'Discard all the parts?', { note: 'Nothing will be merged.', yes: 'Discard', bad: true }]);
   window.multiRetry = (id, part) => post(id, 'retry', part ? { part } : {});
   // An attempt's Changes: its own conversation, with the diff open.
   let wantDiff = null;
@@ -39,7 +39,7 @@
 
   // ---- the composer: Race and Split switches ----
   const race = el('<button type="button" class="toggle" id="race" aria-pressed="false" title="Two agents each try it; a third picks the better result"><i></i>Race</button>');
-  const go = el('<select id="racego" hidden aria-label="What happens after the judge picks"><option value="merge">Winner merges</option><option value="ask">Ask me first</option></select>');
+  const go = el('<pick-list id="racego" hidden aria-label="What happens after the judge picks"><option value="merge">Winner merges</option><option value="ask">Ask me first</option></pick-list>');
   const split = el('<button type="button" class="toggle" id="split" aria-pressed="false" title="Break a big task into parts that are built side by side, then put together"><i></i>Split</button>');
   const hint = el('<p id="mg-hint" class="where" hidden></p>');
   $('send').before(race, go, split);

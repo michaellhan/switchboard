@@ -24,7 +24,7 @@ function fillSelect(sel, opts, value) {
   if (value !== undefined && document.activeElement !== sel) sel.value = value;
 }
 function chip(id, label, title, after) {
-  const s = document.createElement('select');
+  const s = document.createElement('pick-list');
   s.id = id; s.title = title; s.setAttribute('aria-label', label);
   after.after(s);
   return s;
@@ -61,7 +61,7 @@ tmdl.hidden = teff.hidden = true;
 async function setNext(body) {
   if (!open) return;
   try { await api(`/api/tasks/${open}/model`, { method: 'POST', body: JSON.stringify(body) }); }
-  catch (e) { oops(e); if (document.activeElement) document.activeElement.blur(); }
+  catch (e) { document.activeElement?.blur(); oops(e); }
   loadDetail();
 }
 tmdl.addEventListener('change', () => setNext({ model: tmdl.value || null }));

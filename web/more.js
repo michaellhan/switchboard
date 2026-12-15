@@ -10,7 +10,7 @@
 
   // Is this chip changed from its default? A menu's default is its first choice.
   function changed(x) {
-    if (x.matches('select')) {
+    if (x.matches('pick-list')) {
       if (x.id === 'mdl') return !!(byId('pin') && byId('pin').value);
       if (x.id === 'uncm') return pressed(byId('unc'));
       if (x.id === 'racego') return pressed(byId('race'));

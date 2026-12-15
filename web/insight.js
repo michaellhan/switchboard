@@ -123,7 +123,7 @@
     const id = Number(btn.dataset.task);
     btn.disabled = true; btn.textContent = 'Publishing…';
     let d;
-    try { d = await post(`/api/tasks/${id}/share`, { confirm: true, hash: btn.dataset.hash }); } catch (e) { btn.disabled = false; btn.textContent = 'Publish'; return e.needToken ? oops(e) : alert(e.message); }
+    try { d = await post(`/api/tasks/${id}/share`, { confirm: true, hash: btn.dataset.hash }); } catch (e) { btn.disabled = false; btn.textContent = 'Publish'; return e.needToken ? oops(e) : tell(e.message); }
     await loadShares();
     if (!sheet) return;
     sheet.firstChild.innerHTML = `<h2>${d.dryRun ? 'Written, not published' : 'Shared'}</h2>${linkRow(d)}
@@ -132,9 +132,9 @@
   }
 
   async function unshare(btn) {
-    if (!confirm('Take this page down? The link will stop working.')) return;
+    if (!await sure('Take this page down?', { note: 'The link will stop working.', yes: 'Take it down', bad: true })) return;
     btn.disabled = true;
-    try { const d = await post(`/api/shares/${btn.dataset.slug}/unshare`); toast(d.note || 'Unshared'); } catch (e) { btn.disabled = false; return e.needToken ? oops(e) : alert(e.message); }
+    try { const d = await post(`/api/shares/${btn.dataset.slug}/unshare`); toast(d.note || 'Unshared'); } catch (e) { btn.disabled = false; return e.needToken ? oops(e) : tell(e.message); }
     closeSheet();
     await loadShares();
   }
@@ -271,7 +271,7 @@
     try { const d = await api(repo == null ? '/api/memory' : `/api/memory?repo=${encodeURIComponent(repo)}`); if (repo !== memRepo) return; mem = d; } catch (e) { if (e.needToken) return oops(e); return setHTML(pane, `<div class="head"><h1>Memory</h1></div><p class="bad">${esc(e.message)}</p>`); }
     if (view === 'memory') drawMemory();
   }
-  const guard = async (fn) => { try { await fn(); } catch (e) { if (e.needToken) oops(e); else alert(e.message); } };
+  const guard = async (fn) => { try { await fn(); } catch (e) { if (e.needToken) oops(e); else tell(e.message); } };
 
   // ---- clicks ----
   document.addEventListener('click', (e) => {
@@ -286,7 +286,7 @@
     else if (act === 'days') { days = Number(b.dataset.v); localStorage.sbUsageDays = days; usage = null; loadUsage(); }
     else if (act === 'by') { by = b.dataset.v; localStorage.sbUsageBy = by; drawUsage(); }
     else if (act === 'note') guard(async () => { await post(`/api/memory/${b.dataset.id}`, { [b.dataset.k]: b.dataset.v === 'true' }); await loadMemory(); });
-    else if (act === 'note-del') { if (confirm('Delete this note? Agents will no longer be told it.')) guard(async () => { await post(`/api/memory/${b.dataset.id}/delete`); await loadMemory(); }); }
+    else if (act === 'note-del') guard(async () => { if (!await sure('Delete this note?', { note: 'Agents will no longer be told it.', yes: 'Delete', bad: true })) return; await post(`/api/memory/${b.dataset.id}/delete`); await loadMemory(); });
     else if (act === 'edit') { editing = Number(b.dataset.id); drawMemory(); document.getElementById('ins-edit')?.focus(); }
     else if (act === 'edit-cancel') { editing = null; drawMemory(); }
     else if (act === 'edit-save') guard(async () => { await post(`/api/memory/${b.dataset.id}`, { text: document.getElementById('ins-edit').value }); editing = null; await loadMemory(); });

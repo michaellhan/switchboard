@@ -223,6 +223,11 @@ The dashboard and the apps share one set of features:
 - Pick the model and the effort: "Who runs it" opens a second chip with that vendor's models (Auto leaves it to
   switchboard), and Effort goes from low to max (Auto is the vendor's default). Picking a model pins the task to its
   vendor. The reply box has the same two chips for the next turn.
+- The dashboard draws its own menus, calendar and questions, so they look the same in every browser, in light and dark.
+  Type to find something in a menu (a long one has a search field), type any time such as `9:07p` where a time is
+  asked for, and pick the day of a one-off schedule on a calendar. They are in `web/pick.js` and `web/pick.css`
+  (`<pick-list>`, `<pick-time>`, `<pick-date>`, `<pick-num>`, `sure()`, `askFor()`, `tell()`); a test fails if a
+  browser-default one comes back.
 - When the agent needs a decision it asks: a card under "Needs you" and above the reply box, with a few options to
   tap, "Something else" to type an answer, and Send when there is more than one thing to pick. The agent carries on
   with your answer; the question and the answer stay in the conversation.
