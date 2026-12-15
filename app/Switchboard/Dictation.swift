@@ -282,7 +282,11 @@ private final class Listener {
         #if os(iOS)
         let audio = AVAudioSession.sharedInstance()
         // The ordinary mode, not .measurement: that one turns off the gain that makes a quiet voice loud enough.
-        try audio.setCategory(.playAndRecord, mode: .default, options: [.duckOthers, .defaultToSpeaker, .allowBluetoothHFP, .bluetoothHighQualityRecording])
+        // AirPods record in their better quality where they can; a phone that won't take that gets the plain set.
+        let plain: AVAudioSession.CategoryOptions = [.duckOthers, .defaultToSpeaker, .allowBluetoothHFP]
+        do { try audio.setCategory(.playAndRecord, mode: .default, options: plain.union(.bluetoothHighQualityRecording)) } catch {
+            try audio.setCategory(.playAndRecord, mode: .default, options: plain)
+        }
         try? audio.setAllowHapticsAndSystemSoundsDuringRecording(true)
         try audio.setActive(true, options: .notifyOthersOnDeactivation)
         #endif
