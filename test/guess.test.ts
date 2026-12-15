@@ -334,3 +334,38 @@ test('asksOnly: a question or a hands-off request ends as answered; a change tha
   for (const q of ['add a dark mode', 'fix the footer typo', 'can you add a test for the route?', 'make the deploy faster',
     'blackjack trainer: add a package.json whose npm test runs the strategy tests']) assert.equal(asksOnly(q), false, q);
 });
+
+// --- a second opinion, and asking while the request is typed ---------------------------------------------
+const say = (by: string, o: object, ms = 0) => { const f: any = async () => { f.n++; await new Promise((ok) => setTimeout(ok, ms)); return { text: JSON.stringify(o), by }; }; f.n = 0; return f; };
+const unsure = { kind: 'repo', repo: 'poker/gtosolver', confidence: 0.7 }, firmly = { ...unsure, confidence: 0.95 };
+const two = (a: any, b: any) => { const g = new Guesser(noEmbed, null, root, a); g.second = b; return g; };
+const asking = 'speed up the slow river lookups in production';
+
+test('second opinion: not waited for when the first is sure; two models agreeing settles an unsure one', async () => {
+  const t0 = Date.now();
+  assert.equal((await two(say('x', firmly), say('y', firmly, 2000)).guess(asking, repos)).sure, true);
+  assert.ok(Date.now() - t0 < 1000);
+  const b = await two(say('x', unsure), say('y', firmly, 5)).guess(asking, repos);
+  assert.deepEqual([b.repo, b.sure], ['poker/gtosolver', true]);
+});
+
+test('second opinion: disagreeing, shaky, late or from the same model never settles it', async () => {
+  const other = await two(say('x', unsure), say('y', { ...firmly, repo: 'sites/website' })).guess(asking, repos);
+  assert.deepEqual([other.repo, other.sure, other.choices.slice(0, 2)], ['sites/website', false, ['sites/website', 'poker/gtosolver']]);
+  assert.equal((await two(say('x', unsure), say('y', unsure)).guess(asking, repos)).sure, false);
+  assert.equal((await two(say('x', unsure), say('x', firmly)).guess(asking, repos)).sure, false);
+  const slow = two(say('x', unsure), say('y', firmly, 300)); slow.secondWait = 20;
+  assert.deepEqual([(await slow.guess(asking, repos)).sure, (await slow.guess(asking, repos)).repo], [false, 'poker/gtosolver']);
+  const alone = await two(async () => { throw new Error('down'); }, say('y', firmly)).guess(asking, repos);
+  assert.deepEqual([alone.repo, alone.sure], ['poker/gtosolver', true]);
+});
+
+test('a draft asks one model, and the finished request does not ask it again', async () => {
+  const a = say('x', unsure), b = say('y', firmly), g = two(a, b);
+  assert.equal((await g.draft(asking, repos)).sure, false);
+  assert.deepEqual([a.n, b.n], [1, 0]);
+  assert.equal((await g.guess(`${asking} `, repos)).sure, true);
+  assert.deepEqual([a.n, b.n], [1, 1]);
+  assert.equal((await g.draft('fix the edit engine', repos)).sure, true); // named: no model at all
+  assert.deepEqual([a.n, b.n], [1, 1]);
+});

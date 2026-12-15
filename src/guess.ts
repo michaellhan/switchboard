@@ -32,7 +32,11 @@ export type Guess = {
   /** What to offer when not sure, as the submit form's repo values (markets/kalshi, folder:markets, none,
    *  new:sites/x), the guess itself first. */
   choices: string[];
+  /** The model that picked it. */
+  by?: string;
 };
+/** What is known about a request before any model is asked. `done`: it settles the project by itself. */
+type Start = { done: Guess | null; cards: Map<string, Card>; sig: Signals; hist: History };
 /** A past request and where the user said it belongs: shown to the picker model so it files alike. */
 export type Pick = { prompt: string; target: string };
 
@@ -293,8 +297,8 @@ export function asksOnly(text: string): boolean {
 }
 
 type Related = (q: string) => Promise<{ project: string; score: number; title?: string }[]>;
-/** Asks a chat model; returns its reply text. */
-export type Ask = (system: string, user: string) => Promise<string>;
+/** Asks a chat model; returns its reply text, and which model that was when there is more than one to ask. */
+export type Ask = (system: string, user: string) => Promise<string | { text: string; by: string }>;
 
 const PICK_SYSTEM = `You file one person's request into the right project folder on their Mac. Reply with JSON only:
 {"kind": "repo" | "folder" | "new" | "none", "repo": "<a listed path, or empty>", "new_topic": "<topic folder>", "new_name": "<short kebab-case name for a new project>", "alternatives": ["<other listed paths that could also be right, likeliest first, at most 3>"], "confidence": <0..1>, "why": "<under 15 words>"}
@@ -405,10 +409,17 @@ export class Guesser {
   private root: string;
   private ask: Ask | null;
   private cache = new Map<string, Promise<Guess>>();
+  private starts = new Map<string, Promise<Start>>();
+  private firsts = new Map<string, Promise<Guess | null>>();
   /** Where the user put earlier requests (their answers and picks), newest first. */
   examples: () => Pick[] = () => [];
   /** Projects worked in lately, latest first (see recentRepos). */
   recent: (repos: string[]) => string[] = () => [];
+  /** A different model, asked alongside the first. Its word counts only when the first isn't sure: the two agreeing
+   *  settles it, otherwise its pick leads the choices, unsure. Null: one model decides alone. */
+  second: Ask | null = null;
+  /** How long an unsure first answer waits for the second, ms after both were asked. */
+  secondWait = 3000;
   /** Told when the picker model could not be asked or answered something unreadable. */
   onError: (msg: string) => void = () => {};
   /** A repo's card from elsewhere (the workers that have it checked out); null → read this Mac's disk. */
@@ -418,16 +429,32 @@ export class Guesser {
   }
 
   /** Same answer for the same prompt and repo list, so the composer's preview and the Run agree. */
-  async guess(prompt: string, repos: string[]): Promise<Guess> {
-    const key = prompt.trim() + '\n' + repos.join(',');
-    let g = this.cache.get(key);
-    if (!g) {
-      g = this.decide(prompt, repos);
-      this.cache.set(key, g);
-      g.catch(() => this.cache.delete(key));
-      if (this.cache.size > 300) this.cache.delete(this.cache.keys().next().value!);
-    }
-    return g;
+  guess(prompt: string, repos: string[]): Promise<Guess> {
+    return once(this.cache, keyOf(prompt, repos), async () => this.decide(prompt.trim(), repos, await this.start(prompt, repos)));
+  }
+
+  /** While the request is still being typed: the first model's answer alone, which the finished request replaces. */
+  async draft(prompt: string, repos: string[]): Promise<Guess> {
+    const text = prompt.trim(), s = await this.start(prompt, repos);
+    return s.done ?? (await this.first(text, repos, s)) ?? this.byMeaning(text, repos, s);
+  }
+
+  private first(text: string, repos: string[], s: Start): Promise<Guess | null> {
+    const key = keyOf(text, repos);
+    const p = once(this.firsts, key, () => this.byModel(text, repos, s.cards, s.sig, s.hist));
+    p.then((g) => { if (!g && this.firsts.get(key) === p) this.firsts.delete(key); }, () => {}); // no answer is asked for again
+    return p;
+  }
+
+  /** Have everything a guess reads in memory before the first one is asked for. */
+  async warm(repos: string[]) {
+    const cards = this.cards(repos);
+    signals('warm up', repos, cards); everyday('warm');
+    await this.profiles(repos, cards);
+  }
+
+  private start(prompt: string, repos: string[]): Promise<Start> {
+    return once(this.starts, keyOf(prompt, repos), () => this.look(prompt.trim(), repos));
   }
 
   /** Every repo's card: the workers' where there is one, else this Mac's disk (read again when the repo changed). */
@@ -469,8 +496,19 @@ export class Guesser {
   }
 
   /** The picker model's choice, shown the cards, the prompt's signals and the closest past chats. Null when it can't answer. */
-  private async byModel(text: string, repos: string[], cards: Map<string, Card>, sig: Signals, hist: History, typed = ''): Promise<Guess | null> {
-    if (!this.ask) return null;
+  private async byModel(text: string, repos: string[], cards: Map<string, Card>, sig: Signals, hist: History, typed = '', ask = this.ask): Promise<Guess | null> {
+    if (!ask) return null;
+    let by = '';
+    const g = await this.filed(async (sys, user) => {
+      const out = await ask(sys, user);
+      if (typeof out === 'string') return out;
+      by = out.by;
+      return out.text;
+    }, text, repos, cards, sig, hist, typed);
+    return g && by ? { ...g, by } : g;
+  }
+
+  private async filed(ask: (system: string, user: string) => Promise<string>, text: string, repos: string[], cards: Map<string, Card>, sig: Signals, hist: History, typed: string): Promise<Guess | null> {
     const topics = topicsOf(repos);
     const listed = repos.filter((r) => !r.startsWith('archive/'));
     // A site checkout filled by another repo's deploy script says so: the work goes in the source.
@@ -496,10 +534,11 @@ export class Guesser {
       typed ? `Asked which project this is for, they typed: ${JSON.stringify(typed.slice(0, 200))}. File it where that says.` : '',
     ].filter(Boolean).join('\n\n');
     let j: any;
-    for (let tries = 0; !j && tries < 2; tries++) {
+    const t0 = Date.now(); // a second try only when the first failed fast: someone is waiting
+    for (let tries = 0; !j && tries < 2 && Date.now() - t0 < 4000; tries++) {
       try {
         // An empty reply is the model thinking until it runs out of room: the retry asks it to be brief.
-        const out = await this.ask(PICK_SYSTEM.replace('${TOPICS}', topics.join(', ')), tries ? `${user}\n\nThink briefly, then answer with the JSON.` : user);
+        const out = await ask(PICK_SYSTEM.replace('${TOPICS}', topics.join(', ')), tries ? `${user}\n\nThink briefly, then answer with the JSON.` : user);
         j = JSON.parse(out.slice(out.indexOf('{'), out.lastIndexOf('}') + 1));
       } catch (e: any) { this.onError(`picker: ${e?.message ?? e}`); }
     }
@@ -564,18 +603,19 @@ export class Guesser {
     return new Map(repos.map((r) => [r, this.vecs.get(r)!.v]));
   }
 
-  private async decide(prompt: string, repos: string[]): Promise<Guess> {
-    const text = prompt.trim();
+  /** The request's own words and links, and the closest past chats. */
+  private async look(text: string, repos: string[]): Promise<Start> {
     const cards = this.cards(repos);
     const sig = signals(text, repos, cards);
+    const settled = (done: Guess): Start => ({ done, cards, sig, hist: { repos: [], share: new Map(), lines: [], past: [] } });
     const named = sig.named;
     const reading = READING.test(text) || (QUESTION.test(text) && !CHANGE.test(text));
     // Several named projects of one topic folder, only to read: the whole folder.
     if (named.length > 1 && !sig.links.length) {
       const tops = [...new Set(named.map((r) => r.split('/')[0]))];
       if (tops.length === 1 && reading && !CHANGE.test(text)) {
-        return { mode: 'folder', repo: tops[0], sure: true, why: `the prompt names ${named.map((r) => r.split('/').pop()).join(', ')}, all in ${tops[0]}`,
-          alternatives: named.map((repo) => ({ repo, score: 1 })), choices: dedupe([`folder:${tops[0]}`, ...named]).slice(0, 6) };
+        return settled({ mode: 'folder', repo: tops[0], sure: true, why: `the prompt names ${named.map((r) => r.split('/').pop()).join(', ')}, all in ${tops[0]}`,
+          alternatives: named.map((repo) => ({ repo, score: 1 })), choices: dedupe([`folder:${tops[0]}`, ...named]).slice(0, 6) });
       }
     }
     // A topic folder named as a whole: "all my poker projects", "markets/".
@@ -583,7 +623,7 @@ export class Guesser {
       const re = new RegExp(`(^|\\s)${t}\\/(?![\\w-])|\\b(all|every|each|across|my|the)\\s+(of\\s+)?(my\\s+)?${t}\\s+(projects?|repos?|stuff|code|folder|work|things)\\b`, 'i');
       if (!re.test(text)) continue;
       const inside = repos.filter((r) => r.startsWith(t + '/'));
-      return { mode: 'folder', repo: t, sure: !CHANGE.test(text), why: `the prompt names the ${t} folder`, alternatives: [], choices: dedupe([`folder:${t}`, ...inside]).slice(0, 6) };
+      return settled({ mode: 'folder', repo: t, sure: !CHANGE.test(text), why: `the prompt names the ${t} folder`, alternatives: [], choices: dedupe([`folder:${t}`, ...inside]).slice(0, 6) });
     }
     const hist = await this.history(text, repos, cards);
     // Everything the prompt points at is one project, and the user's past chats don't say otherwise: that one.
@@ -596,14 +636,32 @@ export class Guesser {
         // Named outright, and no other project has a folder by that name: the name decides. Past chats filed
         // elsewhere (a session started in another folder, a folder since renamed) don't outvote it.
         const byName = named.length === 1 && !sig.also.length;
-        return { mode: 'repo', repo: det[0], sure: !elsewhere || byName, why: whyOf(sig), basis: named.length ? 'named' : sig.links.length ? 'link' : 'folder', alternatives: sig.also.map((repo) => ({ repo, score: 0 })),
-          choices: dedupe([det[0], ...sig.also, ...(elsewhere ? hist.repos.slice(0, 2) : [])]) };
+        return settled({ mode: 'repo', repo: det[0], sure: !elsewhere || byName, why: whyOf(sig), basis: named.length ? 'named' : sig.links.length ? 'link' : 'folder', alternatives: sig.also.map((repo) => ({ repo, score: 0 })),
+          choices: dedupe([det[0], ...sig.also, ...(elsewhere ? hist.repos.slice(0, 2) : [])]) });
       }
     }
-    // The picker model, with the signals, the closest past chats and recent work.
-    const picked = await this.byModel(text, repos, cards, sig, hist);
-    if (picked) return picked;
-    // No model. What the prompt points at, unsure; a plain question needs no project; else meaning and history.
+    return { done: null, cards, sig, hist };
+  }
+
+  private async decide(text: string, repos: string[], s: Start): Promise<Guess> {
+    if (s.done) return s.done;
+    // The picker model, with the signals, the closest past chats and recent work; the second one is asked at the same
+    // time, so an unsure first answer costs no more than the slower of the two.
+    const other = this.second ? this.byModel(text, repos, s.cards, s.sig, s.hist, '', this.second).catch(() => null) : null;
+    const late = new Promise<null>((ok) => { setTimeout(() => ok(null), this.secondWait).unref?.(); });
+    const a = await this.first(text, repos, s);
+    if (a?.sure || !other) return a ?? this.byMeaning(text, repos, s);
+    const b = await Promise.race([other, late]);
+    if (!a || !b || a.by === b.by) return a ?? b ?? this.byMeaning(text, repos, s); // one model twice is no second opinion
+    const same = target(a) === target(b) || (a.mode === 'new' && b.mode === 'new');
+    if (same && b.sure) return { ...a, sure: true, basis: `${a.basis}; second ${b.basis}` };
+    // Still open: the second, slower model is the better guesser of the two (bin/guess-eval.ts), so its pick leads.
+    return { ...b, sure: false, basis: `${b.basis}; first ${target(a)} ${a.basis}`, choices: dedupe([b.choices[0], ...(same ? [] : [target(a)]), ...b.choices.slice(1), ...a.choices]).slice(0, 6) };
+  }
+
+  /** No model: what the prompt points at, a plain question needs no project, else meaning and history. Never sure. */
+  private async byMeaning(text: string, repos: string[], { cards, sig, hist }: Start): Promise<Guess> {
+    const named = sig.named, det = detOf(sig);
     if (det.length) {
       const tops = [...new Set(named.map((r) => r.split('/')[0]))];
       if (named.length > 1 && tops.length === 1) {
@@ -667,6 +725,21 @@ export class Guesser {
   }
 }
 
+const keyOf = (prompt: string, repos: string[]) => `${prompt.trim()}\n${repos.join(',')}`;
+/** Remember the latest 300: the composer asks for every few letters typed. */
+function keep<T>(m: Map<string, T>, key: string, v: T): T {
+  m.delete(key); m.set(key, v);
+  if (m.size > 300) m.delete(m.keys().next().value!);
+  return v;
+}
+/** One run per key; a failed one is forgotten. */
+function once<T>(m: Map<string, Promise<T>>, key: string, run: () => Promise<T>): Promise<T> {
+  const have = m.get(key);
+  if (have) return have;
+  const p = run();
+  p.catch(() => { if (m.get(key) === p) m.delete(key); });
+  return keep(m, key, p);
+}
 const dedupe = (xs: string[]) => [...new Set(xs.filter(Boolean))];
 /** The projects a prompt's own signals point at. */
 const detOf = (s: Signals) => dedupe([...s.named, ...s.links.filter((l) => !l.loose).flatMap((l) => l.repos), ...s.folders.flatMap((f) => [...f.claimed, f.repo])]);

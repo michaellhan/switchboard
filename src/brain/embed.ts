@@ -10,15 +10,32 @@ const PER_DOC = 300;
 
 export type Embedder = (texts: string[]) => Promise<number[][]>;
 
-export const ollamaEmbed: Embedder = async (texts) => {
+const embedWith = (keepAlive: string): Embedder => async (texts) => {
   const r = await fetch(`${OLLAMA}/api/embed`, {
     method: 'POST', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ model: MODEL, input: texts, truncate: true, keep_alive: '2m' }),
+    body: JSON.stringify({ model: MODEL, input: texts, truncate: true, keep_alive: keepAlive }),
     signal: AbortSignal.timeout(120_000),
   });
   if (!r.ok) throw new Error(`ollama ${r.status}: ${(await r.text()).slice(0, 200)}`);
   return (await r.json()).embeddings;
 };
+export const ollamaEmbed: Embedder = embedWith('2m');
+
+/** For what someone is waiting on: the model stays loaded for an hour (about 0.3 GB), and a text embedded a moment
+ *  ago (the same request, looked up in the past chats and against the projects) isn't embedded again. */
+export function warmEmbed(embed: Embedder = embedWith('60m'), keep = 200): Embedder {
+  const seen = new Map<string, Promise<number[]>>();
+  return async (texts) => {
+    const fresh = [...new Set(texts)].filter((t) => !seen.has(t));
+    if (fresh.length) {
+      const all = embed(fresh);
+      fresh.forEach((t, i) => { const one = all.then((v) => v[i]); one.catch(() => seen.delete(t)); seen.set(t, one); });
+    }
+    const out = texts.map((t) => seen.get(t)!);
+    while (seen.size > keep) seen.delete(seen.keys().next().value!);
+    return Promise.all(out);
+  };
+}
 
 export function quantize(v: number[]): { q: Uint8Array; scale: number } {
   const norm = Math.hypot(...v) || 1;
@@ -129,4 +146,80 @@ export async function related(b: Brain, query: string, o: { source?: string; pro
     const d = b.db.prepare('SELECT d.host, d.text, COALESCE(s.title, \'\') title FROM docs d LEFT JOIN sessions s ON s.source=d.source AND s.session=d.session WHERE d.id=?').get(r.first_doc) as any;
     return { source: r.source, session: r.session, project: r.project, at: r.at, doc: r.first_doc, score, host: d?.host ?? '', title: d?.title ?? '', text: String(d?.text ?? '').replace(/\s+/g, ' ').slice(0, 240) };
   });
+}
+
+/** The same answer as related(), from vectors held in memory (about 800 bytes a chunk): a few milliseconds instead of
+ *  reading them all out of the database for every question. Read again in the background, at most once a minute, after
+ *  something wrote to the brain; until that is done the answers come from the copy before it. */
+export class Recall {
+  private b: Brain;
+  private embed: Embedder;
+  private ix: { n: number; dim: number; q: Int8Array; scale: Float32Array; doc: Float64Array; of: Int32Array; chats: { source: string; session: string; project: string }[]; at: number; version: number } | null = null;
+  private loading: Promise<void> | null = null;
+  constructor(b: Brain, embed: Embedder = ollamaEmbed) { this.b = b; this.embed = embed; }
+
+  private version(): number { return Number(Object.values(this.b.db.prepare('PRAGMA data_version').get() as any)[0]); }
+
+  /** Read the vectors, a few thousand at a time so nothing else in the process waits. */
+  load(): Promise<void> {
+    return this.loading ??= this.read().finally(() => { this.loading = null; });
+  }
+  private async read() {
+    const version = this.version();
+    const room = Number((this.b.db.prepare('SELECT COUNT(*) n FROM vec_chunks').get() as any).n) + 4096;
+    const page = this.b.db.prepare('SELECT id, source, session, project, first_doc, q, scale FROM vec_chunks WHERE id > ? ORDER BY id LIMIT 2000');
+    const chats: { source: string; session: string; project: string }[] = [], chat = new Map<string, number>();
+    const scale = new Float32Array(room), doc = new Float64Array(room), of = new Int32Array(room);
+    let q = new Int8Array(0), dim = 0, n = 0;
+    for (let last = -1; n < room;) {
+      const rows = page.all(last) as any[];
+      if (!rows.length) break;
+      if (!dim) { dim = rows[0].q.byteLength; q = new Int8Array(room * dim); }
+      for (const r of rows) {
+        last = r.id;
+        if (r.q.byteLength !== dim || n >= room) continue;
+        const key = `${r.source}\u0000${r.session}`;
+        let k = chat.get(key);
+        if (k === undefined) { k = chats.push({ source: r.source, session: r.session, project: r.project }) - 1; chat.set(key, k); }
+        q.set(new Int8Array(r.q.buffer, r.q.byteOffset, dim), n * dim);
+        scale[n] = r.scale; doc[n] = r.first_doc; of[n] = k; n++;
+      }
+      await new Promise((ok) => setImmediate(ok));
+    }
+    this.ix = { n, dim, q, scale, doc, of, chats, at: Date.now(), version };
+  }
+
+  async related(query: string, o: { limit?: number; exclude?: Set<string> } = {}): Promise<Related[]> {
+    const vec = this.embed([`search_query: ${query}`]);
+    vec.catch(() => {}); // awaited below; a failed load must not leave it unhandled
+    if (!this.ix) await this.load();
+    else if (Date.now() - this.ix.at > 60_000 && this.version() !== this.ix.version) this.load().catch(() => {});
+    const { n, dim, q, scale, doc, of, chats } = this.ix!;
+    const [qv] = await vec;
+    if (!n || qv.length !== dim) return [];
+    const norm = Math.hypot(...qv) || 1, f = Float32Array.from(qv, (x) => x / norm);
+    const dot = (i: number, to: number) => {
+      let a = 0, b = 0, c = 0, d = 0;
+      for (let j = 0, p = i * dim; j < to; j += 4, p += 4) { a += q[p] * f[j]; b += q[p + 1] * f[j + 1]; c += q[p + 2] * f[j + 2]; d += q[p + 3] * f[j + 3]; }
+      return (a + b + c + d) * scale[i];
+    };
+    // The first third of a vector says most of what the whole one does: it picks the few thousand chunks that are
+    // then scored in full. (Vector lengths here are multiples of 4.)
+    const head = n > 8000 && dim >= 768 ? 256 : dim, rough = new Float32Array(n);
+    for (let i = 0; i < n; i++) rough[i] = dot(i, head);
+    const bar = head === dim ? -Infinity : Float32Array.from(rough).sort()[n - 4000];
+    const score = new Float64Array(chats.length).fill(-Infinity), best = new Int32Array(chats.length);
+    for (let i = 0; i < n; i++) {
+      if (rough[i] < bar) continue;
+      const s = head === dim ? rough[i] : dot(i, dim), k = of[i];
+      if (s > score[k]) { score[k] = s; best[k] = i; }
+    }
+    const top = [...chats.keys()].filter((k) => score[k] > -Infinity && !o.exclude?.has(`${chats[k].source}\u0000${chats[k].session}`))
+      .sort((x, y) => score[y] - score[x]).slice(0, Math.min(20, o.limit ?? 5));
+    const read = this.b.db.prepare("SELECT d.host, d.at, d.text, COALESCE(s.title, '') title FROM docs d LEFT JOIN sessions s ON s.source=d.source AND s.session=d.session WHERE d.id=?");
+    return top.map((k) => {
+      const d = read.get(doc[best[k]]) as any;
+      return { ...chats[k], at: d?.at ?? 0, doc: doc[best[k]], score: score[k], host: d?.host ?? '', title: d?.title ?? '', text: String(d?.text ?? '').replace(/\s+/g, ' ').slice(0, 240) };
+    });
+  }
 }

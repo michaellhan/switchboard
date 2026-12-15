@@ -317,21 +317,34 @@
       "local/sb-gemma4:12b"
     ],
     "repo_picker": {
-      "_doc": "Picks the project when a task's repo is left on Auto and the request itself doesn't settle it (a project's name, a link to its page, a folder only it has): this source's chat model reads the request, a card for each repo (what it is, its folders, where it is live, recent commits), the closest past chats and where earlier requests were filed. fallback: asked in order when the source can't answer (out of credit, no key, an outage). Spend counts toward the shared monthly cap. With no source answering, a local guess is used and the user is asked.",
-      "source": "ou",
-      "model": "glm-5.3-flash-uncensored",
-      "usd_per_mtok": [
-        0.11,
-        0.45
-      ],
+      "_doc": "Picks the project when a task's repo is left on Auto and the request itself doesn't settle it (a project's name, a link to its page, a folder only it has): this source's chat model reads the request, a card for each repo (what it is, its folders, where it is live, recent commits), the closest past chats and where earlier requests were filed. Someone is watching it answer, so it is a model that replies without thinking first, from OpenRouter's quickest host that keeps no data. fallback: asked in order as well when the one before takes longer than patience_ms, and at once when it can't answer (out of credit, no key, an outage); the first answer wins, and after deadline_ms none is waited for. Spend counts toward the shared monthly cap. With no source answering, a local guess is used and the user is asked. Compare models with bin/guess-eval.ts before changing this: gpt-oss-120b is as quick but files a third of requests wrong without asking (2026-12-15).",
+      "source": "openrouter",
+      "model": "deepseek/deepseek-v4.1-flash-1017",
+      "usd_per_mtok": [0.15, 0.6],
+      "max_tokens": 600,
+      "body": { "reasoning": { "enabled": false }, "provider": { "sort": "latency", "data_collection": "deny" } },
+      "patience_ms": 1500,
+      "deadline_ms": 9000,
+      "second": {
+        "_doc": "A second opinion from another model, asked at the same time and used only when the first isn't sure: when both name the same project it runs without asking.",
+        "source": "openrouter",
+        "model": "z-ai/glm-5.3-flash",
+        "usd_per_mtok": [0.15, 0.5],
+        "body": { "reasoning": { "effort": "low" }, "provider": { "sort": "latency", "data_collection": "deny" } }
+      },
+      "second_wait_ms": 3000,
       "fallback": [
         {
           "source": "openrouter",
           "model": "z-ai/glm-5.3-flash",
-          "usd_per_mtok": [
-            0.074,
-            0.24
-          ]
+          "usd_per_mtok": [0.15, 0.5],
+          "body": { "reasoning": { "effort": "low" }, "provider": { "sort": "latency", "data_collection": "deny" } }
+        },
+        {
+          "source": "ou",
+          "model": "glm-5.3-flash-uncensored",
+          "usd_per_mtok": [0.11, 0.45],
+          "body": { "reasoning_effort": "none" }
         }
       ]
     }

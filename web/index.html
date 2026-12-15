@@ -542,6 +542,7 @@
 <div class="lightbox" id="lightbox" hidden onclick="this.hidden = true"><img alt=""></div>
 <div class="toast" id="toast" role="status"></div>
 <script src="/web/pick.js"></script>
+<script src="/web/guess.js"></script>
 <script src="/web/turns.js"></script>
 <script>
 const NAMES = { claude: 'Claude', codex: 'Codex', agy: 'Antigravity', switchboard: 'Switchboard' };
@@ -773,46 +774,51 @@ $('repo').addEventListener('change', () => {
 });
 $('newname').addEventListener('input', preview);
 
-// Where the task goes. Auto asks the daemon to pick a project (or name a new one) a moment after typing stops;
-// the Run uses the same pick, so what this line says is where it lands.
+// Where the task goes. Auto asks the daemon to pick a project (or name a new one) while the request is typed
+// (web/guess.js); the Run uses the pick for the whole request, so what this line ends up saying is where it lands.
 const NEW_RE = /^[a-z]+\/[a-z0-9][a-z0-9-]{0,39}$/;
-let guessTimer, lastGuess = null, guessFor = '';
+let lastGuess = null;
+const guesses = guessing({
+  ask: (task, draft) => api(`/api/tasks/guess?task=${encodeURIComponent(task)}${draft ? '&draft=1' : ''}`),
+  show({ guess, open, failed }) {
+    lastGuess = guess;
+    if ($('repo').value) return;
+    if (guess) showGuess(guess, open);
+    else {
+      $('repo').options[0].text = 'Auto project';
+      where(failed ? (failed.needToken ? 'Paste your token to see which project it goes to.' : 'Couldn\'t pick yet; it will pick when it runs.') : open ? 'Picking a project…' : '', 'var(--faint)', open);
+    }
+  },
+});
 function whereOk() {
   return $('repo').value !== 'new' || NEW_RE.test($('newname').value.trim().toLowerCase());
 }
-function where(html, c, live) { $('where').hidden = !html; $('where').innerHTML = html ? `${lamp(c || 'var(--faint)', live)}<span>${html}</span>` : ''; }
+let whereNow = '';
+function where(html, c, live) {
+  const line = html ? `${lamp(c || 'var(--faint)', live)}<span>${html}</span>` : '';
+  if (line === whereNow) return; // asked at every key: the lamp keeps its pulse
+  $('where').hidden = !html; $('where').innerHTML = whereNow = line;
+}
 function guessWhere() {
   const v = $('repo').value, task = asked();
-  clearTimeout(guessTimer); // a pick that was still to come for what the box said before
   $('newname').classList.toggle('bad', v === 'new' && !!$('newname').value.trim() && !whereOk());
   if (v === 'none') return where('No repo: it works in a scratch folder and answers here.');
   if (v.startsWith('folder:')) return where(`Reads every project in <b>${esc(v.slice(7))}</b> and changes none of them; the answer comes here.`);
   if (v === 'new') return where(whereOk() ? `New private repo <b>${esc($('newname').value.trim().toLowerCase())}</b>, created in ~/projects and on GitHub.` : 'Name it topic/name, like sites/recipe-scaler.');
   if (v) return where('');
-  $('repo').options[0].text = 'Auto project';
-  if (!task) { lastGuess = null; guessFor = ''; return where(''); }
-  if (lastGuess && guessFor === task) return showGuess(lastGuess);
-  clearTimeout(guessTimer);
-  guessTimer = setTimeout(async () => {
-    where('Picking a project…', 'var(--faint)', true);
-    try {
-      const g = await api(`/api/tasks/guess?task=${encodeURIComponent(task)}`);
-      if (asked() !== task) return;
-      lastGuess = g; guessFor = task;
-      if (!$('repo').value) showGuess(g);
-    } catch (e) { if (asked() === task) where(e.needToken ? 'Paste your token to see which project it goes to.' : 'Couldn\'t pick yet; it will pick when it runs.'); }
-  }, 1200);
+  guesses.typed($('task').value, task);
 }
-function showGuess(g) {
+// open: for the text a moment ago, with the pick for what is there now still to come.
+function showGuess(g, open) {
   const short = g.repo.split('/').pop();
   $('repo').options[0].text = g.mode === 'none' ? 'Auto: no repo' : g.mode === 'new' ? `Auto: new ${short}` : g.mode === 'folder' ? `Auto: all of ${g.repo}` : `Auto: ${short}`;
-  const ask = g.sure || (g.choices || []).length < 2 ? '' : ' · not sure, so it will ask you which project before it starts (or pick one above)';
-  if (g.mode === 'none') return where(`No repo: it answers here${g.why ? ` · ${esc(g.why)}` : ''}${ask}`, g.sure ? 'var(--ok)' : 'var(--warn)');
-  if (g.mode === 'folder') return where(`Reads all of <b>${esc(g.repo)}</b>, changes nothing${g.why ? ` · ${esc(g.why)}` : ''}${ask}`, g.sure ? 'var(--ok)' : 'var(--warn)');
-  where(g.mode === 'new'
-    ? `New project <b>${esc(g.repo)}</b>${g.why ? ` · ${esc(g.why)}` : ''}`
-    : `Goes to <b>${esc(g.repo)}</b>${g.why ? ` · ${esc(g.why)}` : ''}${ask || (g.sure ? '' : ' · pick another above if that\'s wrong')}`,
-    g.sure ? 'var(--ok)' : 'var(--warn)');
+  const why = g.why ? ` · ${esc(g.why)}` : '';
+  const ask = open || g.sure || (g.choices || []).length < 2 ? '' : ' · not sure, so it will ask you which project before it starts (or pick one above)';
+  const line = g.mode === 'none' ? `No repo: it answers here${why}${ask}`
+    : g.mode === 'folder' ? `Reads all of <b>${esc(g.repo)}</b>, changes nothing${why}${ask}`
+    : g.mode === 'new' ? `New project <b>${esc(g.repo)}</b>${why}${ask}`
+    : `Goes to <b>${esc(g.repo)}</b>${why}${ask || (g.sure || open ? '' : ' · pick another above if that\'s wrong')}`;
+  where(line, open ? 'var(--faint)' : g.sure ? 'var(--ok)' : 'var(--warn)', open);
 }
 $('pin').addEventListener('change', () => { fillModels(); preview(); });
 $('ask').onsubmit = async (e) => {

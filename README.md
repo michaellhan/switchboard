@@ -177,8 +177,15 @@ The dashboard and the apps share one set of features:
   three days (tasks and chats in every harness), and its pick runs without asking only when something else agrees. When it isn't sure it asks "Which project is this for?" with the likely ones to tap; you can also
   type a name, a page or a link, and an answer it can't place is asked again rather than run on the guess you turned
   down. Your answers are remembered and shown to the model next time.
+  The line under the box names the project while you type: after each word a quick model is asked about the text so
+  far, and 0.2 s after the last key the whole request is (`web/guess.js`, `app/Switchboard/Guessing.swift`). A name,
+  a link or a page needs no model and takes about 0.1 s; the rest takes about 0.8 s, 9 in 10 under 1.3 s. A second model is asked
+  alongside the first. When the first isn't sure, the two agreeing settles it; otherwise the second one's pick leads
+  the list and it asks. A source that hasn't answered in 1.5 s gets company from the next one. All of it is set in
+  `extra.repo_picker` in `config/routing.json`, costs about a cent per request typed, and counts toward the monthly cap.
   `node bin/guess-eval.ts` measures the guess against your own past requests (the first message of each past
-  conversation, labelled with the project it happened in) and the hand-labelled cases in `test/guess-cases.json`.
+  conversation, labelled with the project it happened in) and the hand-labelled cases in `test/guess-cases.json`;
+  `--chain` asks the way the daemon does, second model included, and times it.
 - **Which Mac**: say it and the task runs there: "on this Mac" is the Mac you send it from (from the phone, `home_mac`
   in `config/repos.json`), "on the mini" or "on my MacBook" is that one. Said in a follow-up, it moves the task: the
   agent there gets a recap. A request about your own data (Messages, Downloads...) goes to `home_mac`. If that Mac is

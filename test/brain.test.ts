@@ -159,3 +159,23 @@ test('meaning search: chunks embed incrementally, re-indexed docs are re-embedde
   assert.equal(await embedNew(b, fake), 1);
   assert.equal((b.db.prepare("SELECT COUNT(*) n FROM vec_chunks WHERE session='s3'").get() as any).n, 1);
 });
+
+import { Recall, embedNew, related, warmEmbed } from '../src/brain/embed.ts';
+test('recall: the in-memory copy answers like the database, and takes in what is added', async () => {
+  const b = new Brain(':memory:');
+  const words = ['website', 'solver', 'deploy', 'kalshi'];
+  let calls = 0;
+  const fake = async (texts: string[]) => { calls += texts.length; return texts.map((t) => [...words.map((w) => (t.includes(w) ? 1 : 0.1)), 0.2, 0.1, 0.3, 0.1]); };
+  const add = (session: string, text: string) => b.add({ source: 'claude', session, project: `p/${session}`, role: 'user', at: 100, text });
+  add('s1', 'deploy the website'); add('s2', 'make the solver faster'); add('s3', 'kalshi fees');
+  await embedNew(b, fake, 1000);
+  const keep = warmEmbed(fake), r = new Recall(b, keep);
+  for (const q of ['the website is down', 'a faster solver']) assert.deepEqual(
+    (await r.related(q, { limit: 5 })).map((x) => [x.session, x.project, x.title, x.score.toFixed(5)]), (await related(b, q, { limit: 5 }, fake)).map((x) => [x.session, x.project, x.title, x.score.toFixed(5)]));
+  assert.ok(!(await r.related('kalshi', { limit: 5, exclude: new Set(['claude\u0000s3']) })).some((x) => x.session === 's3'));
+  add('s4', 'kalshi website deploy'); await embedNew(b, fake, 1000); await r.load();
+  assert.equal((await r.related('kalshi website deploy', { limit: 1 }))[0].session, 's4');
+  calls = 0;
+  await Promise.all([keep(['one']), keep(['one']), keep(['one', 'two'])]);
+  assert.equal(calls, 2); // a text is embedded once
+});

@@ -24,7 +24,8 @@ import { wherePicks, storedCard, whereHooks } from './features/where.ts';
 import { asMode, asKind, pickTools, splitAtts, MODES, type Att } from './session.ts';
 import { shapeEvent, exportLine } from './follow.ts';
 import { Brain } from './brain/db.ts';
-import { related } from './brain/embed.ts';
+import { Recall, warmEmbed } from './brain/embed.ts';
+import { Picker, type PickerSource } from './picker.ts';
 import type { Snapshot } from './pace.ts';
 import { FEATURES, each, type Ctx } from './features/index.ts';
 import { asEffort, catalog, pinModel } from './control.ts';
@@ -456,10 +457,14 @@ function connectors(): string[] {
 // The repo for a task left on Auto. The picker model is asked through an extra source's chat API; its spend
 // counts toward that source's monthly cap. The brain (read-only) says which projects similar past chats were in.
 let brainRO: Brain | null = null;
-const guesser = new Guesser(undefined, async (q) => {
+// The past chats' vectors stay in memory and the embedding model stays loaded, so the composer can ask as you type.
+const embedder = warmEmbed();
+let recall: Recall | null = null;
+const pastChats = () => {
   brainRO ??= new Brain(process.env.BRAIN_DB ?? join(homedir(), '.switchboard', 'brain.db'), true);
-  return related(brainRO, q, { limit: 25 });
-}, undefined, askPicker);
+  return (recall ??= new Recall(brainRO, embedder));
+};
+const guesser = new Guesser(embedder, async (q) => pastChats().related(q, { limit: 25 }), undefined, (system, user) => askPicker(system, user));
 guesser.examples = () => wherePicks(store.db);
 // Cards for repos the workers have (this Mac may not), and where the latest tasks ran.
 guesser.cardOf = (repo) => storedCard(store.db, repo);
@@ -475,54 +480,22 @@ guesser.recent = (repos) => {
 whereHooks.resolve = (answer, prompt, repos) => guesser.resolveAnswer(answer, prompt, repos);
 guesser.onError = (m) => console.error(m);
 
-// The picker is asked at its source; when that source can't answer (no credit, no key, an outage) the next one in
-// repo_picker.fallback is asked instead, and a source that failed is left alone for a while (10 minutes after a
-// refusal such as "no credit", 1 minute after anything else) so a guess never waits on it twice.
-// max_tokens is generous because these models think before they answer: with too little, the thinking uses it all
-// and the reply comes back empty (about 1 call in 10 at 1500).
-const pickerDown = new Map<string, { until: number; why: string }>();
-async function askPicker(system: string, user: string): Promise<string> {
-  const cfg = loadCfg();
-  const pc = cfg.extra?.repo_picker;
+// The picker model and the sources that stand in for it (config extra.repo_picker); see src/picker.ts. The second
+// opinion is another model, asked alongside and heard only when the first isn't sure.
+const picker = new Picker();
+async function askPicker(system: string, user: string, second = false) {
+  const cfg = loadCfg(), pc = cfg.extra?.repo_picker;
   if (!pc) throw new Error('no repo picker configured');
-  const chain: { source: string; model: string; usd_per_mtok?: [number, number] }[] = [pc, ...(Array.isArray(pc.fallback) ? pc.fallback : [])];
+  if (second && !pc.second) throw new Error('no second picker configured');
   if (hostedSpent(cfg) >= Math.min(...Object.values(extras(cfg)).map((e) => e.monthly_cap_usd ?? Infinity))) throw new Error('monthly budget used up');
-  const errors: string[] = [];
-  for (const c of chain) {
-    const e = extras(cfg)[c.source];
-    if (!e) { errors.push(`${c.source}: not configured`); continue; }
-    const down = pickerDown.get(c.source);
-    if (down && down.until > now()) { errors.push(`${e.name}: ${down.why}`); continue; }
-    const key = readKey(e);
-    if (e.key_file && !key) { errors.push(`${e.name}: no API key`); continue; }
-    try {
-      const r = await fetch(`${e.base_url.replace(/\/$/, '')}/chat/completions`, {
-        // A guess is waited for on screen: a slow source gets 15 s when another one can answer instead.
-        method: 'POST', signal: AbortSignal.timeout(c === chain[chain.length - 1] ? 30_000 : 15_000),
-        headers: { ...(key ? { authorization: `Bearer ${key}` } : {}), 'content-type': 'application/json' },
-        body: JSON.stringify({ model: c.model, temperature: 0, max_tokens: 4000, messages: [{ role: 'system', content: system }, { role: 'user', content: user }] }),
-      });
-      if (!r.ok) {
-        const refused = [401, 402, 403, 429].includes(r.status);
-        const why = r.status === 402 ? 'out of credit' : `answered ${r.status}`;
-        if (!down) console.error(`repo picker: ${e.name} ${why}${chain.length > 1 ? '; using the next source' : ''}`);
-        pickerDown.set(c.source, { until: now() + (refused ? 600 : 60), why });
-        errors.push(`${e.name}: ${why}`);
-        continue;
-      }
-      pickerDown.delete(c.source);
-      const j: any = await r.json();
-      const [pin, pout] = c.usd_per_mtok ?? [0, 0];
-      const usd = ((j.usage?.prompt_tokens ?? 0) * pin + (j.usage?.completion_tokens ?? 0) * pout) / 1e6;
-      if (usd > 0) store.db.prepare('INSERT INTO spend (at, vendor, usd, note) VALUES (?,?,?,?)').run(now(), c.source, usd, 'repo picker');
-      return j.choices?.[0]?.message?.content ?? '';
-    } catch (err: any) {
-      pickerDown.set(c.source, { until: now() + 60, why: 'did not answer' });
-      errors.push(`${e.name}: ${err?.name === 'TimeoutError' ? 'timed out' : err?.message ?? err}`);
-    }
-  }
-  throw new Error(errors.join('; ') || 'no repo picker configured');
+  const chain: PickerSource[] = second ? [pc.second] : [pc, ...(Array.isArray(pc.fallback) ? pc.fallback : [])];
+  return picker.ask(chain, system, user, {
+    sources: extras(cfg), patience: pc.patience_ms, deadline: second ? pc.second_wait_ms : pc.deadline_ms, log: (m) => console.error(m),
+    spent: (source, usd) => { store.db.prepare('INSERT INTO spend (at, vendor, usd, note) VALUES (?,?,?,?)').run(now(), source, usd, 'repo picker'); },
+  });
 }
+guesser.second = loadCfg().extra?.repo_picker?.second ? (system, user) => askPicker(system, user, true) : null;
+guesser.secondWait = loadCfg().extra?.repo_picker?.second_wait_ms ?? guesser.secondWait;
 
 function knownRepos(): string[] {
   const all = new Set<string>();
@@ -747,7 +720,9 @@ async function handleTasks(req: IncomingMessage, res: ServerResponse, p: string,
   if (req.method === 'GET' && p === '/api/tasks/guess') {
     const text = (url.searchParams.get('task') ?? '').trim();
     if (!text) { send(res, 400, { error: 'empty prompt' }); return true; }
-    send(res, 200, await guesser.guess(text.slice(0, 4000), knownRepos()));
+    // draft: the request is still being typed, so one model's word is enough.
+    const ask = url.searchParams.get('draft') ? guesser.draft(text.slice(0, 4000), knownRepos()) : guesser.guess(text.slice(0, 4000), knownRepos());
+    send(res, 200, await ask);
     return true;
   }
   if (req.method === 'POST' && p === '/api/tasks') {
@@ -1114,6 +1089,10 @@ function main() {
   }
   each((f) => f.init?.(ctx));
   setInterval(() => each((f) => f.tick?.(ctx)), 60000);
+  // Read in what a project guess needs before someone starts typing, and again when the projects change.
+  const warm = async () => { try { await pastChats().load(); } catch (e: any) { console.error(`past chats: ${e?.message ?? e}`); } await guesser.warm(knownRepos()).catch(() => {}); };
+  setTimeout(warm, 2000);
+  setInterval(() => guesser.warm(knownRepos()).catch(() => {}), 600000);
   setInterval(() => {
     for (const id of tasks.requeueStale(now())) console.log(`task ${id}: worker went quiet; held`);
     try { costs.settle(store.latest(), now()); } catch (e) { console.error('costs:', e); }
