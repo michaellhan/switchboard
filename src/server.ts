@@ -619,6 +619,22 @@ function exportMarkdown(task: Task, origin = ''): string {
 const WORKER_PATCH = ['status', 'vendor', 'model', 'billing', 'branch', 'sessionId', 'attempts', 'result', 'review', 'url'];
 /** Queue a task from a request body: picks the repo, the kind, the vendor pin and the tools. Throws (code 400) on a bad one. */
 const bad = (msg: string) => Object.assign(new Error(msg), { code: 400 });
+// A request carries an id of its own (`once`), so an app whose answer got lost can send it again: the same id is the
+// same task, whether that one is made already or still being made.
+const sent = new Map<string, Promise<Task>>();
+function submitOnce(b: any, t: number, from: string | null): Promise<Task> {
+  const id = typeof b?.once === 'string' && /^[\w-]{8,64}$/.test(b.once) ? b.once : '';
+  if (!id) return submitTask(b, t, from);
+  let made = sent.get(id);
+  if (!made) {
+    made = submitTask(b, t, from);
+    sent.set(id, made);
+    made.catch(() => sent.delete(id));
+    if (sent.size > 200) sent.delete(sent.keys().next().value!);
+  }
+  return made;
+}
+
 async function submitTask(b: any, t: number, from: string | null = null): Promise<Task> {
   let repo = String(b.repo ?? '').trim();
   const prompt = String(b.prompt ?? '').trim();
@@ -735,7 +751,7 @@ async function handleTasks(req: IncomingMessage, res: ServerResponse, p: string,
     return true;
   }
   if (req.method === 'POST' && p === '/api/tasks') {
-    try { send(res, 200, await submitTask(await json(), t, hostAt.get(addressOf(req)) ?? null)); } catch (e: any) { if (e?.code !== 400) throw e; send(res, 400, { error: e.message }); }
+    try { send(res, 200, await submitOnce(await json(), t, hostAt.get(addressOf(req)) ?? null)); } catch (e: any) { if (e?.code !== 400) throw e; send(res, 400, { error: e.message }); }
     return true;
   }
   if (m) {
@@ -1077,7 +1093,9 @@ function gitHead(): string {
 function main() {
   const head = gitHead();
   for (const h of HOSTS) {
-    createServer((req, res) => handle(req, res).catch((e) => send(res, e?.message === 'body too large' ? 413 : 500, { error: e?.message === 'body too large' ? 'that file is too large (25 MB at most)' : String(e?.message ?? e) })))
+    // Idle connections stay open longer than the apps keep them. At Node's 5 s the daemon could close one just as a
+    // request came in on it, and a POST lost that way is not sent again by the system.
+    createServer({ keepAliveTimeout: 120_000 }, (req, res) => handle(req, res).catch((e) => send(res, e?.message === 'body too large' ? 413 : 500, { error: e?.message === 'body too large' ? 'that file is too large (25 MB at most)' : String(e?.message ?? e) })))
       .listen(PORT, h, () => console.log(`switchboard ${head.slice(0, 7)} on http://${h}:${PORT}`))
       .on('error', (e) => console.error(`listen ${h}:${PORT}: ${e.message}`));
   }

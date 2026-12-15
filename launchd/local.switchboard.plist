@@ -7,7 +7,7 @@
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
   <key>ThrottleInterval</key><integer>20</integer>
-  <key>ProcessType</key><string>Background</string>
+  <key>ProcessType</key><string>Interactive</string>
   <key>StandardOutPath</key><string>__HOME__/Library/Logs/switchboard.log</string>
   <key>StandardErrorPath</key><string>__HOME__/Library/Logs/switchboard.log</string>
 </dict>

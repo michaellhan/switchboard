@@ -245,8 +245,8 @@ struct SBClient {
     }
 
     /// POSTs JSON and returns the status code and the answer, whatever the code: the caller decides what a 404 means.
-    func post(_ path: String, _ body: [String: Any]) async throws -> (code: Int, data: Data) {
-        let (data, code) = try await send(path, body: try JSONSerialization.data(withJSONObject: body), type: "application/json")
+    func post(_ path: String, _ body: [String: Any], timeout: TimeInterval? = nil) async throws -> (code: Int, data: Data) {
+        let (data, code) = try await send(path, body: try JSONSerialization.data(withJSONObject: body), type: "application/json", timeout: timeout)
         return (code, data)
     }
 
@@ -273,7 +273,8 @@ struct SBClient {
     func createTask(prompt: String, attachments: [Int] = []) async throws -> Int? {
         var body: [String: Any] = ["repo": "auto", "prompt": prompt]
         if !attachments.isEmpty { body["attachments"] = attachments }
-        let (code, data) = try await post("/api/tasks", body)
+        // Picking the project can take a model a while.
+        let (code, data) = try await post("/api/tasks", body, timeout: 60)
         return SBClient.id(in: try checked(data, code))
     }
 

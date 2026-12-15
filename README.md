@@ -23,6 +23,8 @@ agy                             # once, to sign in
 ```
 
 Deploys: push to `main`. repo-sync fast-forwards the mini within 5 minutes and the daemon restarts itself.
+A changed plist in `launchd/` is not picked up that way: run the `sed` line above again, then
+`launchctl bootout gui/$(id -u)/local.switchboard` and the `bootstrap` line.
 
 ## Each Mac (Claude quota feed)
 

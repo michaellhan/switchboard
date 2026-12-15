@@ -109,3 +109,18 @@ test('codex: a finished step is an opening; words and reasoning are not', async 
   assert.deepEqual([openings, steered], [1, ['also this']]);
   assert.equal(await control!.steer('too late'), false);
 });
+
+test('daemon: a new task sent again under the same id is the same task, and idle connections are kept open', async () => {
+  const ids = (xs: any[]) => new Set(xs.map((x) => x.id)).size;
+  const ask = { repo: 'sites/website', prompt: 'fix the header', once: 'a1b2c3d4-0000' };
+  const twice = await Promise.all([call('POST', '/api/tasks', ask), call('POST', '/api/tasks', ask)]);
+  assert.ok(twice[0].id);
+  assert.equal(ids([...twice, await call('POST', '/api/tasks', ask)]), 1);
+  assert.equal(ids([twice[0], await call('POST', '/api/tasks', { ...ask, once: 'a1b2c3d4-0001' }), await call('POST', '/api/tasks', { ...ask, once: undefined })]), 3);
+  // A request that was refused is not remembered: sent again once it is right, it goes through.
+  assert.ok((await call('POST', '/api/tasks', { ...ask, prompt: '', once: 'a1b2c3d4-0002' })).error);
+  assert.ok((await call('POST', '/api/tasks', { ...ask, once: 'a1b2c3d4-0002' })).id);
+  const r = await fetch(URL_ + '/api/state', { headers: { 'x-sb-token': TOKEN } });
+  await r.arrayBuffer();
+  assert.equal(r.headers.get('keep-alive'), 'timeout=120');
+});

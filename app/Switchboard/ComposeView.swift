@@ -468,6 +468,8 @@ struct ComposeView: View {
             problem = nil
             // An older daemon doesn't say which task it made: the newest one is it.
             if let id = made ?? store.tasks?.tasks.map(\.id).max() { go(.task(id)) }
+        } catch let e as URLError {
+            problem = SBNet.unreachable(e)
         } catch {
             problem = error.localizedDescription
         }

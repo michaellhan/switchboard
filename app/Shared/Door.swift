@@ -16,7 +16,7 @@ enum SBNet {
                      timeout: TimeInterval = 15, progress: (@Sendable (Double) -> Void)? = nil) async throws -> (Data, Int) {
         let call = Call(path: path, method: method, body: body, type: type, timeout: timeout, progress: progress)
         #if os(iOS)
-        guard let door = Door.saved, door.server == c.server else { return try await direct(call, c) }
+        guard let door = Door.saved, door.server == c.server else { return try await plain { try await direct(call, c) } }
         // The tailnet goes first only while it is known to work and the door is known not to.
         if Door.state.tailnetFirst {
             do { return try await direct(call, c) } catch let e as Missed {
@@ -39,7 +39,7 @@ enum SBNet {
             } catch is Missed { throw e.error }
         }
         #else
-        return try await direct(call, c)
+        return try await plain { try await direct(call, c) }
         #endif
     }
 
@@ -58,7 +58,7 @@ enum SBNet {
         var repeatable: Bool { method == "GET" }
     }
 
-    /// No answer came. `sent` is false only when the request never left this device.
+    /// No answer came. `sent` is false only when the request never left this device. Stays in here: callers get its URLError.
     struct Missed: Error { let error: URLError, sent: Bool }
 
     private static func plain<T>(_ work: () async throws -> T) async throws -> T {

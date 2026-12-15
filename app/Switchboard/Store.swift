@@ -60,6 +60,8 @@ final class Store: ObservableObject {
     /// that was already on its way doesn't bring them back.
     private var goneApprovals: Set<Int> = []
     private var goneQuestions: Set<Int> = []
+    /// The last new task the server never answered, and the id it was sent under (sendTask).
+    private var unanswered: (what: Data, once: String)?
     /// What was picked and typed on a question whose answer didn't get through, for the card that comes back.
     var unsent: [Int: UnsentAnswer] = [:]
 
@@ -309,11 +311,38 @@ final class Store: ObservableObject {
         }
         if !attachments.isEmpty { body["attachments"] = attachments }
         if let effort { body["effort"] = effort }
-        let made = Self.taskId(try await raw("/api/tasks", method: "POST", body: body))
+        let made = Self.taskId(try await sendTask(body))
         if let made { Surfaces.shared.started(made) }
         await refresh()
         return made
     }
+
+    /// Sends a new task, and sends it again when the connection broke before an answer came (the server restarting, a
+    /// network change). The id in `once` tells the server it is the same request, so it never makes two tasks; a request
+    /// nobody answered keeps its id, for when you press the button again.
+    private func sendTask(_ body: [String: Any]) async throws -> Data {
+        let what = try JSONSerialization.data(withJSONObject: body, options: .sortedKeys)
+        let once = unanswered.flatMap { $0.what == what ? $0.once : nil } ?? UUID().uuidString
+        unanswered = (what, once)
+        let broken: Set<URLError.Code> = [.networkConnectionLost, .cannotConnectToHost]
+        var waits = [1.0, 3, 6]
+        while true {
+            do {
+                let data = try await raw("/api/tasks", method: "POST", body: body.merging(["once": once]) { $1 }, timeout: Self.thinking)
+                unanswered = nil
+                return data
+            } catch let e as URLError {
+                guard broken.contains(e.code), !waits.isEmpty else { throw e }
+                try await Task.sleep(for: .seconds(waits.removeFirst()))
+            } catch {
+                unanswered = nil
+                throw error
+            }
+        }
+    }
+
+    /// How long an answer may take that waits for a model to pick the project.
+    private static let thinking: TimeInterval = 60
 
     /// The id of the task in an answer that is a task, or holds one under "task".
     private static func taskId(_ data: Data) -> Int? {
