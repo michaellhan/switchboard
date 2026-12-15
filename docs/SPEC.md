@@ -154,7 +154,11 @@ Tasks (all need the `x-sb-token` header when `SB_TOKEN` is set, reads included):
   (Claude: an SDK `PostToolUse` hook that waits for it; Codex: `item/completed`, then `turn/steer`) and when the turn ends.
   `POST …/unqueue {message}` takes a pending one back (a finished task it had requeued is finished again) and
   `POST …/hurry {message}` turns it into `now`, which stops the turn and resumes the session with it. Both answer
-  `{ok}`: false once the agent has it.
+  `{ok}`: false once the agent has it. `hurry` on a stopped task puts it back in the queue with that message.
+  A message a worker has taken is `sent`, with `delivering: true` until its `user` line is in the log (matched by text),
+  so clients show it all the way. A worker that can't give one to the running turn hands it back (`back: [ids]` on
+  `/events`) and leaves it out until the turn ends (`skip: [ids]`). When a run ends, is held or is stopped, whatever it
+  took but never logged is `pending` again (three tries at most, then it is logged with a note).
 - Questions an agent asks: `GET /api/tasks` and `GET /api/tasks/:id` carry `questions` (the pending ones:
   `{id, task_id, vendor, questions:[{header, question, options:[{label, description}], multi}]}`).
   `GET /api/questions` lists the pending ones (`?task=N`: all of a task's), `GET /api/questions/:id` reads one,

@@ -1103,15 +1103,28 @@ function bubble(k, text, atts) {
   raw.set(k, text);
   return { k, cls: 'turn', html: `${sentFiles(atts)}<div class="you${shut ? ' clip' : ''}">${esc(text)}</div>${long ? `<button type="button" class="more" onclick="unclip('${k}')">${shut ? 'Show more' : 'Show less'}</button>` : ''}` };
 }
-// Sent, but the agent hasn't taken it yet: it can be copied, taken back into the box to edit, or sent at once.
+// Where a message is that the agent doesn't have yet, in a few words.
+function whereIs(t, m) {
+  if (m.key) return 'Sending…';
+  if (m.delivering) return 'Handing it over…';
+  if (t.status === 'running') return m.kind === 'now' ? 'Sending now…' : t.vendor === 'agy' ? 'Queued for the end of this turn' : 'Queued for after this step';
+  if (t.status === 'queued') return 'Queued for when it starts';
+  return LIVE.includes(t.status) ? 'Queued for when it finishes' : 'Not sent: the task stopped';
+}
+// Sent, but the agent doesn't have it yet: it stays in sight, and until a Mac takes it, it can be taken back into the
+// box to edit, or sent at once.
 function waitingBubble(t, m) {
-  const b = bubble('q' + m.id, m.text, m.attachments), now = m.kind === 'now';
-  b.html += `<div class="wacts">${now ? '<span>Sending…</span>' : ''}
-    <button type="button" class="ghost sq" aria-label="Copy this message" title="Copy" onclick="copySay(raw.get('q${m.id}'))">${ICON('copy')}</button>
-    <button type="button" class="ghost sq" aria-label="Take it back to edit" title="Take it back to edit" onclick="takeBack(${t.id},${m.id})">${ICON('x')}</button>
-    ${t.status === 'running' && !now ? `<button type="button" class="ghost" title="Cut off what it's doing and send this now. Otherwise it goes in after the current step." onclick="sendNow(${t.id},${m.id})">Send now</button>` : ''}</div>`;
+  const k = m.id ? 'q' + m.id : m.key, b = bubble(k, m.text, m.attachments), held = !m.key && !m.delivering, ended = !LIVE.includes(t.status);
+  const at = held && (ended ? 'Send' : t.status === 'running' && m.kind !== 'now' ? 'Send now' : '');
+  b.html += `<div class="wacts"><span>${whereIs(t, m)}</span>
+    <button type="button" class="ghost sq" aria-label="Copy this message" title="Copy" onclick="copySay(raw.get('${k}'))">${ICON('copy')}</button>
+    ${held ? `<button type="button" class="ghost sq" aria-label="Take it back to edit" title="Take it back to edit" onclick="takeBack(${t.id},${m.id})">${ICON('x')}</button>` : ''}
+    ${at ? `<button type="button" class="ghost" title="${ended ? 'Start the task again with this message' : "Cut off what it's doing and send this now"}" onclick="sendNow(${t.id},${m.id})">${at}</button>` : ''}</div>`;
   return b;
 }
+// What was just sent shows at once: here until the daemon's own list has it. { key, task, id once it has one, … }
+let outbox = [], outKey = 0;
+const unsent = (id) => [...lastMessages.filter((m) => m.kind !== 'side' && (m.state === 'pending' || m.delivering)), ...outbox.filter((m) => m.task === id)];
 // What a live task is doing: a word for it, or what it waits for from you. Other scripts add to it (control.js, follow.js).
 // A queued task only waits for a Mac when the daemon says so; otherwise one picks it up within seconds.
 function nowDoing(t, approvals) {
@@ -1189,7 +1202,7 @@ function blocks(t, live, approvals) {
   });
   for (const a of approvals) out.push({ k: 'a' + a.id, cls: '', html: approvalCard(a) });
   if (planned) out.push({ k: 'next', cls: 'next', html: `<span>That's the plan. Nothing has been changed yet.</span><button type="button" class="ink" onclick="goAhead(${t.id})">Go ahead</button>` });
-  for (const m of lastMessages) if (m.kind !== 'side' && m.state === 'pending') out.push(waitingBubble(t, m));
+  for (const m of unsent(t.id)) out.push(waitingBubble(t, m));
   return out;
 }
 // Keyed redraw: only blocks that changed are touched, so selections, open steps and scroll survive the polling.
@@ -1241,12 +1254,14 @@ async function loadDetail() {
 }
 async function drawDetail(id) {
   let d;
+  const there = outbox.filter((m) => m.id); // the daemon had these before this was asked, so its answer covers them
   try { d = await api(`/api/tasks/${id}?after=${openAfter}`); } catch (e) { if (!e.needToken) setHTML($('thead'), `<p class="bad">${esc(e.message)}</p>`); return; }
   if (id !== open) return;
   const fresh = d.events.filter((e) => e.id > openAfter);
   if (fresh.length) { openLog.push(...fresh); openAfter = fresh.at(-1).id; }
   const t = d.task, live = LIVE.includes(t.status), pane = $('pane');
   openVendor = t.vendor || ''; openLive = live; lastMessages = d.messages || []; lastTask = t;
+  outbox = outbox.filter((m) => !there.includes(m) && !lastMessages.some((x) => x.id === m.id));
   const stick = !logReady || pane.scrollTop + pane.clientHeight >= pane.scrollHeight - 80;
   drawHead(t, lastMessages);
   drawLog(blocks(t, live, ((lastTasks || {}).approvals || []).filter((a) => a.task_id === t.id)));
@@ -1330,14 +1345,39 @@ async function say(now, as) {
   if (!open || attBusy('say')) return;
   if (!as && text && slash.run('say', text)) return;
   if (!text && !files.length) { if (openLive && !hearing) stopTask(); return; }
-  $('saysend').disabled = true;
+  // It is in the conversation and out of the box right away; if it doesn't get through, it goes back in the box.
+  const how = now && openLive ? 'now' : 'queue';
+  const m = { key: 'o' + ++outKey, task: to, kind: how, text: text || 'See the attached.', attachments: picked.say.filter((a) => a.id).map((a) => ({ id: a.id, name: a.name, mime: a.mime || '', size: a.size || 0 })) };
+  outbox.push(m);
+  $('msg').value = ''; clearAtts('say'); sayReady();
+  redrawLog(); toEnd();
+  const before = saying;
+  let done; saying = new Promise((ok) => { done = ok; });
   try {
-    await api(`/api/tasks/${open}/message`, { method: 'POST', body: JSON.stringify({ text, how: now && openLive ? 'now' : 'queue', attachments: files, mode: as && as.mode }) });
-    $('msg').value = ''; clearAtts('say');
-    await loadTasks();
-    toEnd();
-  } catch (err) { if (as && !$('msg').value) $('msg').value = text; oops(err); }
-  sayReady();
+    await before; // one after the other, so they arrive in the order they were sent
+    const r = await api(`/api/tasks/${to}/message`, { method: 'POST', body: JSON.stringify({ text, how, attachments: files, mode: as && as.mode }) });
+    const n = document.querySelector(`#t-log > [data-k="${m.key}"]`);
+    if (n) n.dataset.k = 'q' + r.message.id; // the same bubble carries on
+    m.id = r.message.id;
+  } catch (err) {
+    outbox = outbox.filter((x) => x !== m);
+    backInBox(to, m);
+    redrawLog();
+    oops(err);
+  } finally { done(); }
+  await loadTasks();
+}
+let saying = Promise.resolve();
+// A message's words and files, back in the box ahead of anything typed since.
+function backInBox(id, m) {
+  const files = m.attachments || [], text = files.length && m.text === 'See the attached.' ? '' : m.text;
+  const join = (typed) => [text, typed.trim() ? typed : ''].filter(Boolean).join('\n\n');
+  if (open !== id) { const left = join(localStorage['sbDraft' + id] || ''); if (left) localStorage['sbDraft' + id] = left; return; }
+  const box = $('msg');
+  box.value = join(box.value);
+  attachAgain('say', files);
+  box.focus();
+  box.setSelectionRange(text.length, text.length);
 }
 onEnter($('msg'), say);
 $('say').onsubmit = (e) => { e.preventDefault(); say(false); };
@@ -1356,23 +1396,19 @@ async function takeBack(id, message) {
     const { ok } = await api(`/api/tasks/${id}/unqueue`, { method: 'POST', body: JSON.stringify({ message }) });
     if (!ok) toast('Too late to take back: the agent already has it');
     else {
-      const files = m.attachments || [], text = files.length && m.text === 'See the attached.' ? '' : m.text;
-      const join = (typed) => [text, typed.trim() ? typed : ''].filter(Boolean).join('\n\n');
-      if (open !== id) { const left = join(localStorage['sbDraft' + id] || ''); if (left) localStorage['sbDraft' + id] = left; }
-      else {
-        const box = $('msg');
-        box.value = join(box.value);
-        attachAgain('say', files);
-        box.focus();
-        box.setSelectionRange(text.length, text.length);
-      }
+      lastMessages = lastMessages.filter((x) => x.id !== message);
+      redrawLog();
+      backInBox(id, m);
     }
   } catch (e) { oops(e); }
   loadTasks();
 }
 // Sent straight in instead: it cuts off what the agent is doing.
 async function sendNow(id, message) {
-  try { await api(`/api/tasks/${id}/hurry`, { method: 'POST', body: JSON.stringify({ message }) }); } catch (e) { oops(e); }
+  try {
+    const { ok } = await api(`/api/tasks/${id}/hurry`, { method: 'POST', body: JSON.stringify({ message }) });
+    if (!ok) toast('The agent already has it');
+  } catch (e) { oops(e); }
   loadTasks();
 }
 // A plan the user accepts: the same session carries it out, in the default mode.
@@ -1548,7 +1584,7 @@ async function addFiles(w, files) {
           headers: { 'content-type': f.type || 'application/octet-stream', 'x-sb-token': localStorage.sbToken || '' } });
         const body = await r.json().catch(() => ({}));
         if (!r.ok) throw new Error(body.error || `upload failed (${r.status})`);
-        a.id = body.id; a.state = 'ok';
+        a.id = body.id; a.state = 'ok'; a.mime = f.type; a.size = f.size;
       } catch (e) { a.state = 'fail'; a.why = e.message; }
       if (picked[w].includes(a)) attChanged(w);
     })();
@@ -1556,7 +1592,7 @@ async function addFiles(w, files) {
 }
 // Files that are already up, back in the box.
 function attachAgain(w, files) {
-  const back = files.map((f) => ({ key: ++attKey, name: f.name || 'file', state: 'ok', id: f.id, url: '' }));
+  const back = files.map((f) => ({ key: ++attKey, name: f.name || 'file', mime: f.mime, size: f.size, state: 'ok', id: f.id, url: '' }));
   picked[w].unshift(...back);
   attChanged(w);
   back.forEach((a, i) => {

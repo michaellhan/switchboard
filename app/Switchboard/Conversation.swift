@@ -446,17 +446,19 @@ struct Elapsed: View {
     }
 }
 
-/// A message the agent hasn't taken yet: a bubble at the foot of the conversation, with what can still be done about
-/// it. It goes in after the agent's current step; until then it can be copied, taken back to edit, or sent at once.
+/// A message the agent doesn't have yet: a bubble at the foot of the conversation that says where it is, with what can
+/// still be done about it. Until a Mac takes it, it can be taken back to edit or sent at once.
 struct WaitingBubble<Content: View>: View {
     let message: SessionMessage
-    /// The agent is at work, so sending it now would cut that off.
-    let working: Bool
+    let task: TaskItem
     let copy: () -> Void
     let takeBack: () async -> Void
     let sendNow: () async -> Void
     @ViewBuilder let bubble: () -> Content
     @State private var busy = false
+
+    /// It waits with the daemon, so it can still be changed.
+    private var held: Bool { !message.leaving && !message.delivering }
 
     #if os(iOS)
     private let height: CGFloat = 36
@@ -468,15 +470,19 @@ struct WaitingBubble<Content: View>: View {
         VStack(alignment: .trailing, spacing: 4) {
             bubble()
             HStack(spacing: 2) {
-                if message.kind == "now" {
-                    Text("Sending…").font(.system(size: 13)).foregroundStyle(Theme.muted).padding(.horizontal, 8)
-                }
+                Text(message.place(in: task)).font(.system(size: 13)).foregroundStyle(Theme.muted).padding(.horizontal, 8)
                 icon("doc.on.doc", "Copy", action: copy)
-                icon("xmark", "Take it back to edit") { act(takeBack) }
-                if working, message.kind != "now" {
-                    Button("Send now") { act(sendNow) }
-                        .buttonStyle(GhostButton(height: height))
-                        .help("Cut off what it's doing and send this now. Otherwise it goes in after the current step.")
+                if held {
+                    icon("xmark", "Take it back to edit") { act(takeBack) }
+                    if !task.isLive {
+                        Button("Send") { act(sendNow) }
+                            .buttonStyle(GhostButton(height: height))
+                            .help("Start the task again with this message")
+                    } else if task.status == "running", message.kind != "now" {
+                        Button("Send now") { act(sendNow) }
+                            .buttonStyle(GhostButton(height: height))
+                            .help("Cut off what it's doing and send this now")
+                    }
                 }
             }
             .disabled(busy)
@@ -520,7 +526,9 @@ struct ReplyBox: View {
     let problem: String?
     /// Run a session call, show its error under the box and reload the task.
     let run: (() async throws -> Void) async -> Bool
-    let sent: () -> Void
+    /// Send a message: text, queue or now, permission mode, files. It is in the conversation at once; false when it
+    /// didn't get through.
+    let post: (String, String, String?, [Attachment]) async -> Bool
     // RootView makes the task screen once per task (.id(id)) and a refresh only hands this new values, so the
     // text being typed stays through a refresh. What isn't sent is kept per task (Drafts) and put back.
     @State private var draft = ""
@@ -705,9 +713,7 @@ struct ReplyBox: View {
 
     /// A message taken back before the agent had it: its words and files go ahead of anything typed since.
     private func putBack(_ m: SessionMessage) {
-        let typed = trimmed.isEmpty ? "" : draft
-        draft = [m.written, typed].filter { !$0.isEmpty }.joined(separator: "\n\n")
-        uploads.add(again: m.attachments, store: store)
+        putBack(m.written, m.attachments)
         typing = true
         #if os(macOS)
         // A field that takes the keyboard selects everything, and the next key would wipe it: the cursor goes after
@@ -721,6 +727,15 @@ struct ReplyBox: View {
         #endif
     }
 
+    private func putBack(_ text: String, _ files: [Attachment]) {
+        // The saved draft is what the box holds, and is there even when another task has been opened since.
+        let key = Drafts.task(task.id), typed = Drafts.get(key)
+        let all = [text, typed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : typed].filter { !$0.isEmpty }.joined(separator: "\n\n")
+        Drafts.set(all, for: key)
+        draft = all
+        uploads.add(again: files, store: store)
+    }
+
     private func send(now: Bool) async {
         // Sent while it was being dictated: first the last words, put right.
         await Dictation.shared.finish()
@@ -728,25 +743,20 @@ struct ReplyBox: View {
         switch Slash.run($draft, Slash.open(commands, store.prompts)) {
         case .ran: return
         case .stuck(let why): note(why)
-        case .no: await post(trimmed, now: now)
+        case .no: await say(trimmed, now: now)
         }
     }
 
     /// Send a message, with the files picked for it and, from a command, another permission mode.
-    private func post(_ text: String, now: Bool = false, mode: String? = nil) async {
-        let files = uploads.ids
-        guard !text.isEmpty || !files.isEmpty, uploads.settled, !sending else { return }
-        sending = true
-        defer { sending = false }
-        guard await run({ try await store.message(task: task.id, text: text, how: now && live ? "now" : "queue", mode: mode, attachments: files) }) else {
-            // A command had already emptied the box.
-            if trimmed.isEmpty { draft = text }
-            return
-        }
+    private func say(_ text: String, now: Bool = false, mode: String? = nil) async {
+        let files = uploads.items.compactMap(\.file)
+        guard !text.isEmpty || !files.isEmpty, uploads.settled else { return }
+        // Out of the box and into the conversation right away; back in the box if it doesn't get through.
         if trimmed == text { draft = "" }
+        Drafts.set(draft, for: Drafts.task(task.id))
         uploads.clear()
         replyToolsOpen = false
-        sent()
+        if !(await post(text, now && live ? "now" : "queue", mode, files)) { putBack(text, files) }
     }
 
     // MARK: Commands (Commands.swift; the dashboard's are in web/commands.js)
@@ -755,12 +765,12 @@ struct ReplyBox: View {
         let first = ["btw", "changes"], vendor = task.vendor ?? task.vendorPin ?? ""
         var list = screen.filter { $0.name == "btw" }
         if live {
-            list.append(Command(name: "now", says: "Send it now, not after the current step", icon: "bolt.horizontal", takes: "message", must: true) { text in Task { await post(text, now: true) } })
+            list.append(Command(name: "now", says: "Send it now, not after the current step", icon: "bolt.horizontal", takes: "message", must: true) { text in Task { await say(text, now: true) } })
             list.append(Command(name: "stop", says: "Stop the task", icon: "stop.circle") { _ in Task { await stop() } })
         }
         list += screen.filter { $0.name == "changes" }
         list += Command.modes(takes: "message") { mode, text in
-            if !text.isEmpty { Task { await post(text, mode: mode == "auto" ? "smart" : mode) }; return }
+            if !text.isEmpty { Task { await say(text, mode: mode == "auto" ? "smart" : mode) }; return }
             setMode(mode, from: modePick ?? task.mode)
             let name = Modes.name[mode] ?? mode
             note("\(name.prefix(1).uppercased())\(name.dropFirst()) from the next turn")

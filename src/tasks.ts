@@ -1,6 +1,6 @@
 // Task queue, per-task event log and pending approvals, in the daemon's SQLite file.
 import type { DatabaseSync } from 'node:sqlite';
-import type { Mode, MessageKind, Att } from './session.ts';
+import { splitAtts, type Mode, type MessageKind, type Att } from './session.ts';
 
 export type TaskStatus =
   | 'queued' | 'running' | 'testing' | 'reviewing' | 'merging' | 'deploying'
@@ -82,6 +82,8 @@ export interface Message {
   answer: string | null;
   answeredAt: number | null;
   attachments: Att[];
+  /** A worker has it, but it isn't in the conversation yet: shown as on its way, so it never drops out of sight. */
+  delivering: boolean;
 }
 
 /** pick: the user chose the repo; guess: switchboard chose it; new: create it first; none: no repo, a scratch folder. */
@@ -108,7 +110,8 @@ const safeAtts = (s: any): Att[] => { try { const j = JSON.parse(s ?? '[]'); ret
 const upload = (r: any): Upload => ({ id: r.id, at: r.at, name: r.name, mime: r.mime, size: r.size, taskId: r.task_id ?? null, path: r.path });
 export const attOf = (u: Upload): Att => ({ id: u.id, name: u.name, mime: u.mime, size: u.size });
 const safeList = (s: any): string[] => { try { const j = JSON.parse(s ?? '[]'); return Array.isArray(j) ? j.map(String) : []; } catch { return []; } };
-const msg = (r: any): Message => ({ id: r.id, taskId: r.task_id, at: r.at, kind: r.kind, text: r.text, state: r.state, answer: r.answer ?? null, answeredAt: r.answered_at ?? null, attachments: safeAtts(r.attachments) });
+const msg = (r: any): Message => ({ id: r.id, taskId: r.task_id, at: r.at, kind: r.kind, text: r.text, state: r.state, answer: r.answer ?? null, answeredAt: r.answered_at ?? null, attachments: safeAtts(r.attachments),
+  delivering: r.kind !== 'side' && r.state === 'sent' && !r.logged });
 
 const COLS: Record<string, string> = {
   status: 'status', host: 'host', hostPin: 'host_pin', vendor: 'vendor', account: 'account', model: 'model', billing: 'billing', branch: 'branch',
@@ -159,6 +162,9 @@ export class Tasks {
       try { this.db.exec(`ALTER TABLE tasks ADD COLUMN ${col}`); } catch {} // already there
     }
     try { this.db.exec("ALTER TABLE messages ADD COLUMN attachments TEXT NOT NULL DEFAULT '[]'"); } catch {}
+    // logged: the message is in the task's log, so the agent has it. takes: how often a worker was given it.
+    try { this.db.exec('ALTER TABLE messages ADD COLUMN logged INTEGER NOT NULL DEFAULT 0'); this.db.exec("UPDATE messages SET logged=1 WHERE state='sent'"); } catch {}
+    try { this.db.exec('ALTER TABLE messages ADD COLUMN takes INTEGER NOT NULL DEFAULT 0'); } catch {}
     for (const col of ['parent INTEGER', 'grp TEXT', 'account TEXT', 'host_pin TEXT', 'was TEXT']) { try { this.db.exec(`ALTER TABLE tasks ADD COLUMN ${col}`); } catch {} }
   }
 
@@ -323,6 +329,7 @@ export class Tasks {
 
   addEvent(taskId: number, kind: string, text: string, now: number) {
     this.db.prepare('INSERT INTO events (task_id, at, kind, text) VALUES (?,?,?,?)').run(taskId, now, kind, text.slice(0, 20000));
+    if (kind === 'user') this.delivered(taskId, splitAtts(text).text);
   }
 
   events(taskId: number, after = 0, limit = 500) {
@@ -344,10 +351,40 @@ export class Tasks {
     return Number((this.db.prepare("SELECT COUNT(*) AS n FROM messages WHERE task_id=? AND state='pending' AND kind!='side'").get(taskId) as any).n);
   }
 
-  /** Hand a task's waiting messages to its worker: each is given out once. urgent: only those sent "now". */
-  takeMessages(taskId: number, urgent = false): Message[] {
-    return (this.db.prepare(`UPDATE messages SET state='sent' WHERE task_id=? AND state='pending' AND kind${urgent ? "='now'" : "!='side'"} RETURNING *`).all(taskId) as any[])
+  /** Hand a task's waiting messages to its worker. urgent: only those sent "now". skip: ones it gave back until the
+   *  turn ends (one sent "now" since goes anyway). */
+  takeMessages(taskId: number, urgent = false, skip: number[] = []): Message[] {
+    return (this.db.prepare(`UPDATE messages SET state='sent', takes=takes+1 WHERE task_id=? AND state='pending' AND kind${urgent ? "='now'" : "!='side'"}
+      AND (kind='now' OR id NOT IN (SELECT value FROM json_each(?))) RETURNING *`).all(taskId, JSON.stringify(skip)) as any[])
       .map(msg).sort((a, b) => a.id - b.id);
+  }
+
+  /** The worker says the agent was given this message. One that was put back meanwhile counts as delivered after all. */
+  private delivered(taskId: number, text: string) {
+    const m = this.db.prepare(`SELECT id FROM messages WHERE task_id=? AND kind!='side' AND logged=0 AND takes>0 AND state IN ('sent','pending') AND text=?
+      ORDER BY state='sent' DESC, id LIMIT 1`).get(taskId, text) as any;
+    if (m) this.db.prepare("UPDATE messages SET state='sent', logged=1 WHERE id=?").run(m.id);
+  }
+
+  /** The worker can't give this one to the turn that is running: it waits here again, where it can be taken back. */
+  handBack(id: number, taskId: number): boolean {
+    return Number(this.db.prepare("UPDATE messages SET state='pending', takes=0 WHERE id=? AND task_id=? AND state='sent' AND logged=0 AND kind!='side'").run(id, taskId).changes) === 1;
+  }
+
+  /** The run is over: what its worker had taken but never gave to the agent waits again instead of getting lost. After
+   *  three tries a message goes in the log as it is, so a run that always fails early can't repeat itself for ever. */
+  putBack(taskId: number, now: number): void {
+    for (const r of this.db.prepare("SELECT id, text, takes FROM messages WHERE task_id=? AND state='sent' AND logged=0 AND kind!='side' ORDER BY id").all(taskId) as any[]) {
+      if (r.takes < 3) { this.db.prepare("UPDATE messages SET state='pending' WHERE id=?").run(r.id); continue; }
+      this.addEvent(taskId, 'user', r.text, now); // marks it delivered
+      this.addEvent(taskId, 'error', "That message never reached the agent. Send it again once the task runs.", now);
+    }
+  }
+
+  /** A worker sends back a message it took too late for its run: that same message waits again, not a copy of it. */
+  revive(taskId: number, text: string): Message | null {
+    const m = this.db.prepare("SELECT id FROM messages WHERE task_id=? AND kind!='side' AND logged=0 AND takes>0 AND state IN ('sent','pending') AND text=? ORDER BY id LIMIT 1").get(taskId, text) as any;
+    return m ? msg(this.db.prepare("UPDATE messages SET state='pending' WHERE id=? RETURNING *").get(m.id)) : null;
   }
 
   /** Side questions nobody is answering yet, oldest first, with their tasks. */
@@ -423,7 +460,7 @@ export class Tasks {
     const stale = (this.db.prepare(
       `SELECT id FROM tasks WHERE status IN (${ACTIVE.map(() => '?').join(',')}) AND heartbeat < ?`,
     ).all(...ACTIVE, now - maxAge) as any[]).map((r) => r.id);
-    for (const id of stale) this.update(id, { status: 'held', result: 'worker stopped responding; press Retry to run it again' } as any, now);
+    for (const id of stale) { this.update(id, { status: 'held', result: 'worker stopped responding; press Retry to run it again' } as any, now); this.putBack(id, now); }
     return stale;
   }
 }

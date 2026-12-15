@@ -46,6 +46,8 @@ test('daemon: a message waits for an opening; until then it can be taken back or
   await say('four');
   assert.deepEqual(await beat(), ['four']); // a worker that doesn't know openings gets everything, as before
 
+  await call('POST', `/api/tasks/${t.id}/events`, { events: ['two', 'three', 'four'].map((text) => ({ kind: 'user', text })) }); // the agent has them
+
   // A follow-up to a finished task, taken back before it ran: the task is finished again, with its answer.
   await call('POST', `/api/tasks/${t.id}/update`, { status: 'answered', result: 'The footer is fixed.' });
   const d = await say('and the header');
@@ -57,6 +59,58 @@ test('daemon: a message waits for an opening; until then it can be taken back or
   const e = await say('x'); await say('y');
   await call('POST', `/api/tasks/${t.id}/unqueue`, { message: e });
   assert.equal((await call('GET', `/api/tasks/${t.id}`)).task.status, 'queued');
+});
+
+test('daemon: a message a worker took stays in sight until it is in the log, and is never lost with a run', async () => {
+  for (const x of (await call('GET', '/api/tasks')).tasks) if (x.status === 'queued') await call('POST', `/api/tasks/${x.id}/cancel`);
+  const t = await call('POST', '/api/tasks', { repo: 'sites/website', prompt: 'fix the menu' });
+  const start = async () => assert.equal((await call('POST', '/api/worker/heartbeat', worker())).task?.id, t.id);
+  await start();
+  const say = async (text: string) => (await call('POST', `/api/tasks/${t.id}/message`, { text, how: 'queue' })).message.id;
+  const beat = (more: any) => call('POST', `/api/tasks/${t.id}/events`, { events: [], accepting: true, ...more });
+  const got = (r: any) => r.messages.map((m: any) => m.text);
+  const view = async (id: number) => { const m = (await call('GET', `/api/tasks/${t.id}`)).messages.find((x: any) => x.id === id); return [m.state, m.delivering]; };
+  const status = async () => (await call('GET', `/api/tasks/${t.id}`)).task.status;
+
+  // Taken: on its way, until the log has it.
+  const a = await say('one');
+  assert.deepEqual(await view(a), ['pending', false]);
+  assert.deepEqual(got(await beat({ opening: true })), ['one']);
+  assert.deepEqual(await view(a), ['sent', true]);
+  await beat({ events: [{ kind: 'user', text: 'one' }], opening: false });
+  assert.deepEqual(await view(a), ['sent', false]);
+
+  // Given back: it waits again, isn't handed over a second time in this turn, and can still be taken back or sent now.
+  const b = await say('two'), c = await say('three');
+  assert.deepEqual(got(await beat({ opening: true })), ['two', 'three']);
+  assert.equal((await beat({ back: [b, c], opening: false })).back, 2);
+  assert.deepEqual(await view(b), ['pending', false]);
+  assert.deepEqual(got(await beat({ opening: true, skip: [b, c] })), []);
+  assert.deepEqual(await call('POST', `/api/tasks/${t.id}/unqueue`, { message: b }), { ok: true });
+  assert.deepEqual(await call('POST', `/api/tasks/${t.id}/hurry`, { message: c }), { ok: true });
+  assert.deepEqual(got(await beat({ opening: false, skip: [b, c] })), ['three']);
+  assert.equal((await beat({ events: [{ kind: 'user', text: 'three' }], back: [c], opening: false })).back, 0); // the agent has it
+
+  // The run fails with a message in the worker's hands: it runs as a follow-up.
+  const d = await say('four');
+  assert.deepEqual(got(await beat({ opening: true })), ['four']);
+  await call('POST', `/api/tasks/${t.id}/update`, { status: 'failed', result: 'no network' });
+  assert.deepEqual([await status(), await view(d)], ['queued', ['pending', false]]);
+  await start();
+  assert.deepEqual(await view(d), ['sent', true]);
+
+  // A worker sending it back itself doesn't make a copy; stopped, the task stays stopped until it is sent again.
+  await call('POST', `/api/tasks/${t.id}/cancel`);
+  assert.equal((await call('POST', `/api/tasks/${t.id}/message`, { text: 'four', attachments: [] })).message.id, d);
+  assert.deepEqual([await status(), await view(d)], ['cancelled', ['pending', false]]);
+  assert.equal((await call('GET', `/api/tasks/${t.id}`)).messages.filter((m: any) => m.text === 'four').length, 1);
+  assert.deepEqual(await call('POST', `/api/tasks/${t.id}/hurry`, { message: d }), { ok: true });
+  assert.equal(await status(), 'queued');
+
+  // A run that always ends before the agent gets it doesn't go round for ever: the message ends up in the log.
+  for (let i = 0; i < 5 && (await status()) === 'queued'; i++) { await start(); await call('POST', `/api/tasks/${t.id}/update`, { status: 'failed', result: 'no network' }); }
+  assert.deepEqual([await status(), await view(d)], ['failed', ['sent', false]]);
+  assert.ok((await call('GET', `/api/tasks/${t.id}`)).events.some((e: any) => e.kind === 'user' && e.text === 'four'));
 });
 
 test('claude: checks in after a step, and a message steered in then arrives before the check-in is answered', async () => {

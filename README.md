@@ -223,8 +223,11 @@ The dashboard and the apps share one set of features:
 - Copy any answer, or copy or download the whole conversation as Markdown.
 - An unsent message is kept as a draft.
 - A message sent while the agent works goes in after its current step, without stopping it (Antigravity takes it when
-  its turn ends). Until then it sits at the foot of the conversation: **X** brings its text and files back into the box
-  to edit, **Send now** (or ⌘↩ when you send it) cuts off what the agent is doing and sends it at once.
+  its turn ends). It is in the conversation from the moment you send it, with a line that says where it is ("Queued for
+  after this step", "Handing it over…"). Until a Mac takes it, **X** brings its text and files back into the box
+  to edit, and **Send now** (or ⌘↩ when you send it) cuts off what the agent is doing and sends it at once. If the run
+  fails before the agent got it, it runs as a follow-up; if you stopped the task, it stays there with **Send**. One that
+  doesn't reach the daemon goes back in the box.
 - Each turn is your message, one shut line for the process ("Worked for 3m 18s · 17 commands"), and the answer as
   plain text, with what became of the work on a quiet line under it (merged, deployed). Click the line for everything in between: what the agent
   said along the way, its steps, the notes and the second opinion.
