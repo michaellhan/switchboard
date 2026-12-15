@@ -1,0 +1,15 @@
+#!/bin/bash
+# Antigravity sidecar: gives messages from other agents to Antigravity conversations through agentapi.
+# Sleeps on a pipe that the sender nudges; looks by itself every 5 minutes in case a nudge was missed.
+root="${SB_MAIL:-$HOME/.switchboard/mail}"
+pipe="$root/wait/agy-bridge"
+mkdir -p -m 700 "$root/new" "$root/wait"
+rm -f "$pipe"
+mkfifo -m 600 "$pipe" || exit 1
+exec 3<>"$pipe"
+while :; do
+  set -- "$root/new/agy."*
+  [ -e "$1" ] && "$(dirname "$0")/sb-mail" agy-deliver
+  read -r -t 300 -u 3 x
+  [ "$(ps -o ppid= -p $$ | tr -d ' ')" = 1 ] && { rm -f "$pipe"; exit 0; }
+done

@@ -1,9 +1,11 @@
 #!/usr/bin/python3 -I
-"""Register the brain MCP with Claude Code, Codex and Antigravity on this Mac and install the index job.
-Idempotent; backs up each config file once as <file>.bak-brain-<date>. --uninstall removes it again."""
-import json, os, re, shutil, subprocess, sys, datetime
+"""Register the brain MCP with Claude Code, Codex and Antigravity on this Mac, add the hooks that hand messages
+between their sessions (bin/sb-mail-*), and install the index job.
+Idempotent; backs up each config file once as <file>.bak-brain-<date>. --uninstall removes it again.
+--hooks-only touches just the messaging hooks. BRAIN_HOME installs into another home folder (tests)."""
+import json, os, re, shutil, subprocess, sys, datetime, tempfile
 
-HOME = os.path.expanduser("~")
+HOME = os.environ.get("BRAIN_HOME") or os.path.expanduser("~")
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CMD = os.path.join(REPO, "bin", "brain-mcp")
 TAG = datetime.date.today().strftime("%Y%m%d")
@@ -64,6 +66,92 @@ def gemini(p):
         open(p, "a").write("\n")
     return f"{p.replace(HOME, '~')}: " + ("removed" if UNINSTALL else "registered")
 
+def save(p, d):
+    """Swap the new file in whole: a running session may read it at any moment."""
+    if os.path.basename(p) != "sidecar.json":
+        backup(p)
+    mode = os.stat(p).st_mode & 0o777 if os.path.exists(p) else 0o600
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(p), prefix=".brain-")
+    with os.fdopen(fd, "w") as f:
+        json.dump(d, f, indent=2, ensure_ascii=False)
+        f.write("\n")
+    os.chmod(tmp, mode)
+    os.replace(tmp, os.path.realpath(p))
+
+def sh(script, *args):
+    """A hook command that does nothing when this repo is moved or on a commit without the script."""
+    path = os.path.join(REPO, "bin", script)
+    return f"[ ! -x '{path}' ] || " + " ".join([f"'{path}'", *args])
+
+def hook(command, timeout, **more):
+    return {"type": "command", "command": command, "timeout": timeout, **more}
+
+WAIT = lambda: hook(sh("sb-mail-wait"), 604800, asyncRewake=True)  # sleeps until a message comes, for up to a week
+CLAUDE = lambda: {
+    "SessionStart": [{"hooks": [hook(sh("sb-mail-hook", "claude"), 10), WAIT()]}],
+    "UserPromptSubmit": [{"hooks": [hook(sh("sb-mail-hook", "claude", "prompt"), 10)]}],
+    "PostToolUse": [{"matcher": "*", "hooks": [hook(sh("sb-mail-hook", "claude"), 10)]}],
+    "Stop": [{"hooks": [hook(sh("sb-mail-hook", "claude"), 10), WAIT()]}],
+}
+CODEX = lambda: {e: [{"hooks": [hook(sh("sb-mail-hook", "codex"), 10)]}] for e in ["SessionStart", "UserPromptSubmit", "PostToolUse", "Stop"]}
+
+def hooks(p, ours, name):
+    """Ours go last, behind hooks of others, which stay as they are."""
+    if not os.path.isdir(os.path.dirname(p)):
+        return f"{name} hooks: not installed"
+    raw = open(p).read().strip() if os.path.exists(p) else ""
+    try:
+        d = json.loads(raw) if raw else {}
+    except ValueError:
+        return f"{name} hooks: {p.replace(HOME, '~')} is not valid JSON, left alone"
+    before = json.dumps(d)
+    all_ = d.setdefault("hooks", {})
+    for event in list(all_):
+        kept = []
+        for g in all_[event]:
+            hs = [h for h in g.get("hooks", []) if "/bin/sb-mail-" not in h.get("command", "")]
+            if hs or not g.get("hooks"):
+                kept.append({**g, "hooks": hs} if "hooks" in g else g)
+        all_[event] = kept
+        if not kept:
+            del all_[event]
+    if not UNINSTALL:
+        for event, groups in ours.items():
+            all_.setdefault(event, []).extend(groups)
+    if not all_:
+        del d["hooks"]
+    if json.dumps(d) != before:
+        save(p, d)
+    return f"{name} hooks: " + ("removed" if UNINSTALL else "messages from other agents")
+
+def antigravity():
+    base = os.path.join(HOME, ".gemini", "config")
+    if not os.path.isdir(base):
+        return "Antigravity messages: not installed"
+    p = os.path.join(base, "hooks.json")
+    raw = open(p).read().strip() if os.path.exists(p) else ""
+    try:
+        d = json.loads(raw) if raw else {}
+    except ValueError:
+        return "Antigravity messages: ~/.gemini/config/hooks.json is not valid JSON, left alone"
+    before = json.dumps(d)
+    side = os.path.join(base, "sidecars", "switchboard-mail")
+    if UNINSTALL:
+        d.pop("switchboard-mail", None)
+        shutil.rmtree(side, ignore_errors=True)
+    else:
+        h = hook(sh("sb-mail-hook", "agy"), 10)
+        d["switchboard-mail"] = {"PreInvocation": [h], "Stop": [h]}
+        os.makedirs(side, exist_ok=True)
+        save(os.path.join(side, "sidecar.json"), {
+            "command": os.path.join(REPO, "bin", "sb-mail-agy"), "args": [], "restart_policy": "always",
+            "display_name": "Messages from other agents (Switchboard)",
+            "description": "Hands messages that Claude Code and Codex sessions send to an Antigravity conversation to it right away, also when it is idle. Uses no model by itself.",
+        })
+    if json.dumps(d) != before:
+        save(p, d)
+    return "Antigravity messages: " + ("removed" if UNINSTALL else "hooks, and the sidecar switchboard-mail (turn it on in Antigravity's Automations)")
+
 def launchd():
     uid = os.getuid()
     dst = os.path.join(HOME, "Library/LaunchAgents/local.brain-index.plist")
@@ -77,6 +165,11 @@ def launchd():
     r = subprocess.run(["launchctl", "bootstrap", f"gui/{uid}", dst], capture_output=True, text=True)
     return "launchd: " + ("local.brain-index every 30 min" if r.returncode == 0 else f"failed: {r.stderr.strip()}")
 
-for line in [claude(), codex(), gemini(os.path.join(HOME, ".gemini/settings.json")),
-             gemini(os.path.join(HOME, ".gemini/config/mcp_config.json")), launchd()]:
+if "--hooks-only" not in sys.argv:
+    for line in [claude(), codex(), gemini(os.path.join(HOME, ".gemini/settings.json")),
+                 gemini(os.path.join(HOME, ".gemini/config/mcp_config.json")), launchd()]:
+        print(line)
+for line in [hooks(os.path.join(HOME, ".claude/settings.json"), CLAUDE(), "Claude Code"),
+             hooks(os.path.join(HOME, ".codex/hooks.json"), CODEX(), "Codex") + ("" if UNINSTALL else " (Codex runs them once you trust them: /hooks in a Codex session)"),
+             antigravity()]:
     print(line)

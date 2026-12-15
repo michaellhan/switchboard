@@ -82,7 +82,7 @@ test('mcp server answers initialize, tools/list and a search', async () => {
   for (let i = 0; i < 50 && out.length < 3; i++) await new Promise((r) => setTimeout(r, 100));
   p.kill();
   assert.equal(out[0].result.serverInfo.name, 'brain');
-  assert.equal(out[1].result.tools.length, 3);
+  assert.deepEqual(out[1].result.tools.map((t: any) => t.name), ['search_history', 'read_session', 'recent_sessions', 'list_sessions', 'send_message', 'check_messages']);
   assert.match(out[2].result.content[0].text, /«ramen»/);
   rmSync(dir, { recursive: true });
 });

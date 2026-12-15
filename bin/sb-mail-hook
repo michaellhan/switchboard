@@ -1,0 +1,19 @@
+#!/bin/bash
+# Hook for Claude Code, Codex and Antigravity: hands over messages from other agent sessions.
+#   sb-mail-hook <claude|codex|agy> [prompt]
+# Runs after every tool call, so with no mail it must cost nothing: one look at a folder, no node.
+root="${SB_MAIL:-$HOME/.switchboard/mail}"
+v="$1"
+# The user is typing in this Claude session again: its idle waiter (sb-mail-wait) can go.
+if [ "$2" = prompt ] && [ -n "$CLAUDE_CODE_SESSION_ID" ] && [ -p "$root/wait/claude.$CLAUDE_CODE_SESSION_ID" ]; then
+  printf 'quit\n' 1<>"$root/wait/claude.$CLAUDE_CODE_SESSION_ID"
+  rm -f "$root/wait/claude.$CLAUDE_CODE_SESSION_ID"
+fi
+who="$v."
+[ "$v" = claude ] && [ -n "$CLAUDE_CODE_SESSION_ID" ] && who="claude.$CLAUDE_CODE_SESSION_ID."
+set -- "$root/new/$who"*
+if [ ! -e "$1" ]; then
+  [ "$v" = claude ] || echo '{}'
+  exit 0
+fi
+exec "$(dirname "$0")/sb-mail" hook "$v"

@@ -1,0 +1,26 @@
+#!/bin/bash
+# Claude Code hook (Stop and SessionStart, asyncRewake): sleeps while the session is idle and wakes it with
+# exit code 2 when another agent sends it a message. Sleeps on a pipe, so it uses no CPU; one per session.
+case "$CLAUDE_CODE_ENTRYPOINT" in cli|claude-desktop|claude-vscode) ;; *) exit 0 ;; esac # claude -p ends with its turn
+s="$CLAUDE_CODE_SESSION_ID"
+case "$s" in ''|*[!A-Za-z0-9-]*) exit 0 ;; esac
+root="${SB_MAIL:-$HOME/.switchboard/mail}"
+pipe="$root/wait/claude.$s"
+mkdir -p -m 700 "$root/new" "$root/wait"
+exec </dev/null >/dev/null
+[ -p "$pipe" ] && printf 'quit\n' 1<>"$pipe" # an earlier waiter of this session
+rm -f "$pipe"
+mkfifo -m 600 "$pipe" || exit 0
+exec 3<>"$pipe"
+sleep 1 # the Stop hook hands over what came in during the turn
+while :; do
+  set -- "$root/new/claude.$s."*
+  if [ -e "$1" ]; then
+    "$(dirname "$0")/sb-mail" wake "$s"
+    [ $? = 2 ] && { rm -f "$pipe"; exit 2; }
+  fi
+  x=
+  read -r -t 300 -u 3 x
+  [ "$x" = quit ] && exit 0
+  [ "$(ps -o ppid= -p $$ | tr -d ' ')" = 1 ] && { rm -f "$pipe"; exit 0; } # the session is gone
+done

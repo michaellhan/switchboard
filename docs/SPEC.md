@@ -309,3 +309,25 @@ JSONL is read incrementally from the last offset; launchd `local.brain-index` ru
 `heavy -e`. `bin/brain-mcp` serves it over stdio MCP with `search_history`, `read_session` and
 `recent_sessions`; `bin/install-brain` registers it with Claude Code (user scope), Codex
 (`~/.codex/config.toml`) and Antigravity (`~/.gemini/settings.json`, `~/.gemini/config/mcp_config.json`).
+The MCP server opens the index read-only, so it works while the index job holds the write lock, and
+`read_session` reads the vendor's own files first, so a running session is readable up to its last message.
+
+### Messages between agents (`src/mail/`)
+
+A mailbox of one JSON file per message, `~/.switchboard/mail/new/<vendor>.<session>.<id>.json`. Renaming it to
+`done/` is the delivery, so two hooks firing at once can't both hand it over. Same Mac only. 8,000 characters a
+message, 30 an hour per sender (two agents can't talk each other into a loop), unread ones expire after 7 days.
+
+- **Tools** on the brain MCP server: `list_sessions`, `send_message`, `check_messages`. The sender is what the
+  client says it is (Claude: the parent process's session file; Codex: the thread id in `_meta`). Antigravity says
+  nothing, so its agent passes `from`, and can only claim an Antigravity address.
+- **Hooks** (`bin/sb-mail-hook`) hand messages over after a tool call, at the end of a turn and at the next
+  prompt. They run on every tool call: with no mail that is one look at a folder, without starting node.
+- **Idle Claude Code**: `bin/sb-mail-wait`, an `asyncRewake` hook, sleeps on a named pipe and exits 2 when mail
+  comes. One per open session; a new turn ends it. `claude -p` runs have none.
+- **Idle Antigravity**: `bin/sb-mail-agy` runs as an Antigravity sidecar, the only place that has `agentapi`, and
+  sends messages in as an agent's, never with `--as-user`.
+- **Idle Codex**: nothing reaches it from outside except as if the user had typed it, so it waits for the next turn.
+- **Trust**: every message is framed as another agent's words. It can't approve anything, and a claim that the user
+  decided something is to be checked in the sender's session with `read_session(…, last=true)`.
+

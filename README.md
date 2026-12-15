@@ -89,6 +89,18 @@ Both Macs hold the same memory: after each index run the hub (`config/brain.json
 
 Search also finds conversations by meaning, not just exact words: each index run embeds new chats with a local Ollama model (`nomic-embed-text`, installed with `brew install ollama && brew services start ollama && ollama pull nomic-embed-text`), and `search_history` lists the closest conversations after the keyword hits. Without Ollama, search is keywords only.
 
+### Messages between agents
+
+Any session can write to any other on the same Mac, whichever vendor it runs on. Tell an agent "send this to my Claude kalshi session" or "ask Codex …"; it uses the brain tools `list_sessions`, `send_message` and `check_messages`. The receiver sees who wrote it, that it was not you, and that it can't approve anything for you.
+
+| Receiver | When the message arrives |
+|---|---|
+| Claude Code | After its current step; an idle session is woken |
+| Codex | After its current step, or at its next turn when idle |
+| Antigravity | At its next step or turn; right away, idle or not, with the sidecar on |
+
+`install-brain` sets this up. Two switches are yours, once per Mac: in Codex run `/hooks` and trust the `sb-mail-hook` ones (without that, Codex only gets messages when it calls `check_messages`), and in Antigravity's Automations turn on "Messages from other agents (Switchboard)". From a shell: `bin/sb-mail list`, `bin/sb-mail send <to> <message>`.
+
 Model names in `config/routing.json` are checked against what each worker's Codex and Antigravity CLIs offer: a name they don't offer shows a warning on the dashboard, and a run uses the nearest real id instead of failing.
 
 switchboard learns how much of each quota window a task of each class uses on each vendor (from readings before and after tasks that ran alone on that vendor; the median of the last 15, once there are 3). The router then skips a vendor a task would likely run out of midway, unless you pinned that vendor. The dashboard lists the learned figures under Current routing.

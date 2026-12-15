@@ -45,6 +45,13 @@ export class Brain {
       CREATE TRIGGER IF NOT EXISTS docs_hw AFTER INSERT ON docs BEGIN UPDATE hw SET v = MAX(v, new.id) WHERE k = 0; END;`);
   }
 
+  /** For looking things up only: never waits for the indexer, which holds the write lock for minutes at a time. */
+  static reader(path: string): Brain {
+    if (!existsSync(path)) return new Brain(path);
+    const b = new Brain(path, true);
+    try { b.db.prepare('SELECT host FROM docs LIMIT 1').get(); b.db.prepare('SELECT v FROM hw').get(); return b; } catch { b.db.close(); return new Brain(path); } // made by an older version
+  }
+
   file(path: string): { size: number; mtime: number; offset: number; meta: any } | null {
     const r = this.db.prepare('SELECT size, mtime, offset, meta FROM files WHERE path=?').get(path) as any;
     return r ? { size: r.size, mtime: r.mtime, offset: r.offset, meta: r.meta ? JSON.parse(r.meta) : {} } : null;
@@ -133,9 +140,9 @@ export class Brain {
     return all.length ? all : run(quoted.join(' OR '));
   }
 
-  session(source: string, session: string, aroundId?: number, limit = 40) {
+  session(source: string, session: string, aroundId?: number, limit = 40, last = false) {
     const rows = this.db.prepare('SELECT id, role, at, text, project FROM docs WHERE source=? AND session=? ORDER BY at, id').all(source, session) as any[];
-    if (!aroundId) return rows.slice(0, limit);
+    if (!aroundId) return last ? rows.slice(-limit) : rows.slice(0, limit);
     const i = Math.max(0, rows.findIndex((r) => r.id === aroundId));
     return rows.slice(Math.max(0, i - Math.floor(limit / 2)), i + Math.ceil(limit / 2));
   }

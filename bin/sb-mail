@@ -1,0 +1,4 @@
+#!/bin/bash
+# Messages between agent sessions on this Mac, from a shell: sb-mail list | send <to> <message> | check
+export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$HOME/.nvm/versions/node/$(ls "$HOME/.nvm/versions/node" 2>/dev/null | tail -1)/bin:/usr/bin:/bin:$PATH"
+exec node --disable-warning=ExperimentalWarning "$(dirname "$0")/../src/mail/cli.ts" "$@"

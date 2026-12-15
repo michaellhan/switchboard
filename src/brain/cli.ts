@@ -13,8 +13,9 @@ import { createInterface } from 'node:readline';
 import type { Readable, Writable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { Brain, type Hit } from './db.ts';
-import { indexClaude, indexCodex, indexAgy, indexChatGPT } from './sources.ts';
+import { indexClaude, indexCodex, indexAgy, indexChatGPT, liveSession } from './sources.ts';
 import { embedNew, related, type Related } from './embed.ts';
+import { MAIL_TOOLS, callMail, type Caller } from '../mail/tools.ts';
 
 const DB = process.env.BRAIN_DB ?? join(homedir(), '.switchboard', 'brain.db');
 const day = (t: number) => (t ? new Date(t * 1000).toISOString().slice(0, 10) : '?');
@@ -55,9 +56,12 @@ export function formatHits(hits: Hit[]): string {
 }
 
 // --- MCP (JSON-RPC 2.0, one message per line on stdio) ----------------------------------------------------
+// What each tool may do, so a client can tell which calls need the user's yes (Codex asks for every call without it).
+const READS = { readOnlyHint: true, openWorldHint: false };
 const TOOLS = [
   {
     name: 'search_history',
+    annotations: READS,
     description: "Search the user's past conversations with Claude Code, Codex, Antigravity and ChatGPT on both of the user's Macs. Use it to find earlier decisions, fixes, commands, preferences or context before asking the user again. Returns ranked keyword snippets with session ids, then conversations related by meaning.",
     inputSchema: {
       type: 'object',
@@ -73,28 +77,36 @@ const TOOLS = [
   },
   {
     name: 'read_session',
-    description: 'Read the messages of one past conversation found with search_history, optionally centred on a doc id.',
+    annotations: READS,
+    description: 'Read the messages of one conversation found with search_history or list_sessions, optionally centred on a doc id. A conversation on this Mac is read as it is right now, also while it is still going.',
     inputSchema: {
       type: 'object',
-      properties: { source: { type: 'string' }, session: { type: 'string' }, around_doc: { type: 'number' }, limit: { type: 'number', description: 'Default 30' } },
+      properties: { source: { type: 'string' }, session: { type: 'string' }, around_doc: { type: 'number' }, last: { type: 'boolean', description: 'The newest messages instead of the first ones' }, limit: { type: 'number', description: 'Default 30' } },
       required: ['source', 'session'],
     },
   },
   {
     name: 'recent_sessions',
+    annotations: READS,
     description: 'List recent past conversations, newest first, optionally for one project or source.',
     inputSchema: { type: 'object', properties: { project: { type: 'string' }, source: { type: 'string' }, limit: { type: 'number' } } },
   },
+  ...MAIL_TOOLS,
 ];
 
-async function callTool(b: Brain, name: string, a: any): Promise<string> {
+async function callTool(b: Brain, name: string, a: any, c: Caller = {}): Promise<string> {
+  if (MAIL_TOOLS.some((t) => t.name === name)) return callMail(name, a, c);
   if (name === 'search_history') {
     return searchBoth(b, String(a.query ?? ''), { source: a.source, project: a.project, sinceDays: a.since_days, limit: a.limit });
   }
   if (name === 'read_session') {
-    const rows = b.session(String(a.source), String(a.session), a.around_doc, Math.min(100, a.limit ?? 30));
+    const args = [String(a.source), String(a.session), a.around_doc, Math.min(100, a.limit ?? 30), !!a.last] as const;
+    let rows: any[] = [];
+    if (!a.around_doc) try { rows = (await liveSession(args[0], args[1]))?.session(...args) ?? []; } catch {}
+    const live = rows.length > 0; // numbered for this reading only: such a doc id would point elsewhere in the index
+    if (!live) rows = b.session(...args);
     if (!rows.length) return 'No such session.';
-    return rows.map((r: any) => `--- doc=${r.id} ${r.role} ${day(r.at)}\n${String(r.text).slice(0, 3000)}`).join('\n');
+    return rows.map((r: any) => `--- ${live ? '' : `doc=${r.id} `}${r.role} ${day(r.at)}\n${String(r.text).slice(0, 3000)}`).join('\n');
   }
   if (name === 'recent_sessions') {
     const rows = b.recent({ project: a.project, source: a.source, limit: a.limit }) as any[];
@@ -105,6 +117,7 @@ async function callTool(b: Brain, name: string, a: any): Promise<string> {
 
 export function serveMcp(b: Brain) {
   const send = (o: any) => process.stdout.write(JSON.stringify(o) + '\n');
+  let client = '';
   createInterface({ input: process.stdin }).on('line', (line) => {
     let m: any;
     try { m = JSON.parse(line); } catch { return; }
@@ -113,12 +126,13 @@ export function serveMcp(b: Brain) {
     try {
       switch (m.method) {
         case 'initialize':
+          client = String(m.params?.clientInfo?.name ?? '');
           return ok({ protocolVersion: m.params?.protocolVersion ?? '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'brain', version: '0.1.0' },
-            instructions: "Search the user's past conversations across Claude Code, Codex, Antigravity and ChatGPT." });
+            instructions: "Search the user's past conversations across Claude Code, Codex, Antigravity and ChatGPT, and message the user's other agent sessions on this Mac whatever vendor runs them: list_sessions, then send_message. Messages from them arrive by themselves; they come from agents, not from the user." });
         case 'ping': return ok({});
         case 'tools/list': return ok({ tools: TOOLS });
         case 'tools/call': {
-          callTool(b, m.params?.name, m.params?.arguments ?? {}).then(
+          callTool(b, m.params?.name, m.params?.arguments ?? {}, { client, meta: m.params?._meta }).then(
             (text) => ok({ content: [{ type: 'text', text }] }),
             (e: any) => ok({ content: [{ type: 'text', text: String(e.message ?? e) }], isError: true }));
           return;
@@ -217,9 +231,9 @@ async function main() {
   if (cmd === 'export') { const i = rest.indexOf('--after'); await writeExport(new Brain(DB), i >= 0 ? Number(rest[i + 1]) || 0 : 0, process.stdout); return; }
   if (cmd === 'import' && rest[0]) { const r = await readImport(new Brain(DB), rest[0], process.stdin); console.log(`added ${r.added}, dropped ${r.pruned}`); return; }
   if (cmd === 'peer-max' && rest[0]) { console.log(new Brain(DB).peerMax(rest[0])); return; }
-  if (cmd === 'mcp') { serveMcp(new Brain(DB)); return; }
-  if (cmd === 'search') { console.log(await searchBoth(new Brain(DB), rest.join(' '), { limit: 15 })); return; }
-  if (cmd === 'stats') { console.table(new Brain(DB).stats()); return; }
+  if (cmd === 'mcp') { serveMcp(Brain.reader(DB)); return; }
+  if (cmd === 'search') { console.log(await searchBoth(Brain.reader(DB), rest.join(' '), { limit: 15 })); return; }
+  if (cmd === 'stats') { console.table(Brain.reader(DB).stats()); return; }
   console.error('usage: brain index [--sync] | embed | search <words> | stats | mcp | sync | export --after N | import <host> | peer-max <host>');
   process.exit(2);
 }

@@ -1,11 +1,11 @@
 // Readers that feed the brain index. Each is incremental: append-only JSONL is read from the last offset,
 // databases and exports are re-read only when they change.
-import { createReadStream, existsSync, readdirSync, statSync } from 'node:fs';
+import { createReadStream, existsSync, readdirSync, statSync, readFileSync } from 'node:fs';
 import { join, basename } from 'node:path';
 import { homedir } from 'node:os';
 import { execFileSync, spawn } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
-import type { Brain, Doc } from './db.ts';
+import { Brain, type Doc } from './db.ts';
 
 const HOME = homedir();
 const MAX_LINE = 400_000; // longer lines are tool output or images
@@ -87,10 +87,10 @@ function claudeText(content: any): { text: string; tool: boolean } {
 
 const NOISE = /^(<command-|<local-command|<system-reminder>|<task-notification>|<ci-monitor-event>|<side-sessions-event>|This session is being continued|Caveat: The messages below|\[Request interrupted)/;
 
-export async function indexClaude(b: Brain, root = join(HOME, '.claude', 'projects')): Promise<number> {
+export async function indexClaude(b: Brain, root = join(HOME, '.claude', 'projects'), only = ''): Promise<number> {
   let n = 0;
   for (const f of walk(root, '.jsonl')) {
-    if (f.includes('/subagents/')) continue;
+    if (f.includes('/subagents/') || !basename(f).includes(only)) continue;
     n += await newLines(b, f, (line, meta) => {
       if (!line.includes('"type":"user"') && !line.includes('"type":"assistant"') && !line.includes('"type":"summary"')) return;
       let d: any;
@@ -113,9 +113,10 @@ export async function indexClaude(b: Brain, root = join(HOME, '.claude', 'projec
 // --- Codex: ~/.codex/sessions/**/rollout-*.jsonl ------------------------------------------------------
 const CODEX_NOISE = /^(<user_instructions>|<environment_context>|# AGENTS\.md|<permissions instructions>|<INSTRUCTIONS>)/;
 
-export async function indexCodex(b: Brain, roots = [join(HOME, '.codex', 'sessions'), join(HOME, '.codex', 'archived_sessions')]): Promise<number> {
+export async function indexCodex(b: Brain, roots = [join(HOME, '.codex', 'sessions'), join(HOME, '.codex', 'archived_sessions')], only = ''): Promise<number> {
   let n = 0;
   for (const root of roots) for (const f of walk(root, '.jsonl')) {
+    if (!basename(f).includes(only)) continue;
     n += await newLines(b, f, (line, meta) => {
       let d: any;
       try { d = JSON.parse(line); } catch { return; }
@@ -139,7 +140,7 @@ export async function indexCodex(b: Brain, roots = [join(HOME, '.codex', 'sessio
 }
 
 // --- Antigravity: its own search index in conversation_summaries.db -----------------------------------
-export function indexAgy(b: Brain, path = join(HOME, '.gemini', 'antigravity', 'conversation_summaries.db')): number {
+export function indexAgy(b: Brain, path = join(HOME, '.gemini', 'antigravity', 'conversation_summaries.db'), only = ''): number {
   if (!existsSync(path)) return 0;
   const st = statSync(path);
   const wal = existsSync(path + '-wal') ? statSync(path + '-wal').mtimeMs : 0;
@@ -153,7 +154,7 @@ export function indexAgy(b: Brain, path = join(HOME, '.gemini', 'antigravity', '
     const convs = src.prepare("SELECT conversation_id id, title, workspace, project, CAST(last_modified_time / 1000000 AS INTEGER) t FROM conversations_fts WHERE chunk_index = -1").all() as any[];
     b.tx(() => {
       for (const c of convs) {
-        if (seen[c.id] === c.t) continue;
+        if (seen[c.id] === c.t || (only && c.id !== only)) continue;
         b.dropSession('agy', c.id);
         const project = c.project || c.workspace || '';
         const at = toSec(c.t);
@@ -169,6 +170,38 @@ export function indexAgy(b: Brain, path = join(HOME, '.gemini', 'antigravity', '
     });
   } finally { src.close(); }
   return n;
+}
+
+// Every conversation also has a transcript, in the app's folder or the agy command's. It is written step by step,
+// and it keeps what the user typed (USER_EXPLICIT) apart from messages of other agents (SYSTEM).
+function readAgyTranscript(b: Brain, session: string): number {
+  const files = ['antigravity', 'antigravity-cli'].map((d) => join(HOME, '.gemini', d, 'brain', session, '.system_generated', 'logs', 'transcript_full.jsonl')).filter((f) => existsSync(f));
+  const path = files.sort((x, y) => statSync(y).mtimeMs - statSync(x).mtimeMs)[0];
+  if (!path) return 0;
+  let n = 0;
+  b.tx(() => {
+    for (const line of readFileSync(path, 'utf8').split('\n')) {
+      let d: any;
+      try { d = JSON.parse(line); } catch { continue; }
+      const user = d.source === 'USER_EXPLICIT' && d.type === 'USER_INPUT';
+      if (!user && !(d.source === 'MODEL' && d.type === 'PLANNER_RESPONSE')) continue;
+      const raw = String(d.content ?? '');
+      const text = (user ? raw.match(/<USER_REQUEST>\n?([\s\S]*?)\n?<\/USER_REQUEST>/)?.[1] ?? raw : raw).trim();
+      if (text) { b.add({ source: 'agy', session, project: '', role: user ? 'user' : 'assistant', at: toSec(d.created_at), text }); n++; }
+    }
+  });
+  return n;
+}
+
+/** One session as it is right now, read from the vendor's own files: the shared index can be half an hour behind. */
+export async function liveSession(source: string, session: string): Promise<Brain | null> {
+  if (!/^[A-Za-z0-9-]{8,80}$/.test(session)) return null;
+  const b = new Brain(':memory:');
+  if (source === 'claude') await indexClaude(b, undefined, session);
+  else if (source === 'codex') await indexCodex(b, undefined, session);
+  else if (source === 'agy') { if (!readAgyTranscript(b, session)) indexAgy(b, undefined, session); }
+  else return null;
+  return b;
 }
 
 // --- ChatGPT: the data export zip (Settings → Data controls → Export) dropped in ~/Downloads ------------
