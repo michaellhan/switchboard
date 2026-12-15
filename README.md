@@ -190,6 +190,9 @@ The dashboard and the apps share one set of features:
   in `config/repos.json`), "on the mini" or "on my MacBook" is that one. Said in a follow-up, it moves the task: the
   agent there gets a recap. A request about your own data (Messages, Downloads...) goes to `home_mac`. If that Mac is
   asleep the task waits and says so. Nothing said: any Mac with room.
+- **Busy Macs**: a task with a project waits for a Mac with a free task slot, enough free memory and a CPU under its
+  limit (`limits` in `config/repos.json`). Only normal-priority work counts as CPU load: long jobs run under `heavy` give
+  way to a task. A question about a whole topic folder only reads, so it starts on a Mac at once, like a chat.
 - **Chats** (requests without a project) don't wait for a free Mac: they run on the rented server when there is one
   (see A server instead of a Mac). Without it they start within seconds on `server_mac` in
   `config/repos.json`, the Mac that is always on, however busy its CPU or task slots are. They are held only when it has

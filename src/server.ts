@@ -271,13 +271,14 @@ function canTake(q: Task, w: any): boolean {
 
 const BUSY: Record<string, string> = { cpu: 'its CPU load is over its limit', memory: 'it is low on free memory', slots: 'it is running as many tasks as it takes' };
 
-// A chat is a question or errand with no project: the agent itself is light and nothing is built or tested, so it
-// doesn't wait for a Mac to be free. It starts next to long CPU jobs and full task slots, and is only held when a Mac
+// A chat is a question or errand with no project, or one about a whole topic folder, which is only read: the agent
+// itself is light and nothing is built or tested, so it doesn't wait for a Mac to be free. It starts next to long CPU jobs and full task slots, and is only held when a Mac
 // has almost no memory left or already runs this many tasks over its slots.
 const CHAT_MIN_FREE_MEM = 10, CHAT_OVER_SLOTS = 4;
+const isChat = (q: Task) => q.repoMode === 'none' || q.repoMode === 'folder';
 
 /** Whether this Mac can start the task now. */
-export const roomFor = (q: Task, w: any): boolean => !!w.room || (q.repoMode === 'none' && !!BUSY[w.busy]
+export const roomFor = (q: Task, w: any): boolean => !!w.room || (isChat(q) && !!BUSY[w.busy]
   && (w.freeMemPct ?? 0) >= CHAT_MIN_FREE_MEM && (w.running ?? []).length < (w.maxRunning ?? 2) + CHAT_OVER_SLOTS);
 
 /** Whether this machine leaves a new task to one that should have it (config/repos.json): `server`, the rented Linux

@@ -148,12 +148,15 @@ test('a chat with no project starts on the server at once, however busy the Macs
   assert.equal(await beat({ busy: 'memory', freeMemPct: 5 }), undefined);
   assert.match(await result(c.id), /^waiting: (?:\w+ is busy \(it is low on free memory\)(?:; )?){2}: it starts when one has room$/);
   assert.equal(await beat({}), c.id);
+  // A question about a whole topic folder only reads, so it starts too.
+  const { body: f } = await call('POST', '/api/tasks', { repo: 'folder:markets', prompt: 'which of my bots makes money', vendor: 'codex' });
+  assert.equal(await beat({ running: [] }), f.id);
   // A task with a project still waits for a Mac with room.
   const { body: d } = await call('POST', '/api/tasks', { repo: 'sites/website', prompt: 'tighten the header spacing', vendor: 'codex' });
   assert.equal(await beat(mini), undefined);
   assert.equal(await beat({}), undefined);
   assert.match(await result(d.id), /^waiting: .*macbook is busy/);
-  for (const x of [a, b, c, d]) await call('POST', `/api/tasks/${x.id}/cancel`);
+  for (const x of [a, b, c, d, f]) await call('POST', `/api/tasks/${x.id}/cancel`);
 });
 
 test('the rented server gets every task it can run, and the Macs take the rest', async () => {

@@ -2,7 +2,7 @@
 // runs them in a git worktree on the chosen vendor, tests, gets a second-vendor review, then merges into main and deploys.
 import { readFileSync, existsSync, readdirSync, statSync, mkdirSync, symlinkSync, writeFileSync, rmdirSync, rmSync } from 'node:fs';
 import { join, dirname } from 'node:path';
-import { homedir, hostname, loadavg, cpus } from 'node:os';
+import { homedir, hostname } from 'node:os';
 import { execFile, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { claudeDriver } from './drivers/claude.ts';
@@ -25,7 +25,7 @@ import { readLinks, linkNote, type LinkFile } from './links.ts';
 import { Follower, Outbox, showPictures, renderShots, shrinkPic, uploadFile, showRules } from './follow.ts';
 import { checkRunner } from './features/automation-check.ts';
 import { card, asksOnly, type Card } from './guess.ts';
-import { MACHINE, freeMemPct, isMac, sandboxWorks, toJpeg } from './machine.ts';
+import { MACHINE, cpuLoad, freeMemPct, isMac, sandboxWorks, toJpeg } from './machine.ts';
 import { CLOSED_RULES, canAccess, howToOpen, needsAccess, openRules, stripNeeds, sweepAccess, wantsAccess } from './access.ts';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -1215,7 +1215,7 @@ async function tick() {
     for (const name of caps.accounts.codex ?? [MAIN]) codexFor(name).poll().catch(() => {}); // snapshots go to the daemon through each client's callback
   }
   const lim = limits();
-  const load = loadavg()[0] / cpus().length;
+  const load = cpuLoad();
   const mem = freeMemPct();
   const busy = running.size - asking.size >= lim.max_running ? 'slots' : mem < lim.min_free_mem_pct ? 'memory' : load >= lim.max_load_per_core ? 'cpu' : null; // cpu: the CPU and nothing else
   const room = !busy;
