@@ -139,6 +139,17 @@ The dashboard and the apps share one set of features:
   down. Your answers are remembered and shown to the model next time.
   `node bin/guess-eval.ts` measures the guess against your own past requests (the first message of each past
   conversation, labelled with the project it happened in) and the hand-labelled cases in `test/guess-cases.json`.
+- **Which Mac**: say it and the task runs there: "on this Mac" is the Mac you send it from (from the phone, `home_mac`
+  in `config/repos.json`), "on the mini" or "on my MacBook" is that one. Said in a follow-up, it moves the task: the
+  agent there gets a recap. A request about your own data (Messages, Downloads...) goes to `home_mac`. If that Mac is
+  asleep the task waits and says so. Nothing said: any Mac with room.
+- **Private data** (Messages, WhatsApp, Contacts, Mail, Safari, other apps' files): agents can't read it by default. A
+  task that names it, or an agent that runs into it, puts up an Allow card; allow it and only that task's agent can,
+  until the task ends. In bypass mode there is no card when you typed the request and it names the data;
+  automations always ask. Reviewers, side chats and other tasks never get it. It works once Switchboard is switched
+  on in System Settings → Privacy & Security → Full Disk Access on that Mac: the app, not Codex or Claude, opens the
+  data for the agent, so one switch covers them all. While it is off the task tells you so. The switch applies to
+  anything that starts the app's `--agent-job`, so other programs running as you could use it too. How: `src/access.ts`.
 - Changes shows the task's diff, file by file, and stays after the task is merged.
 - The agent's to-do list sits above the reply box while it works. A finished task shows its time and tokens.
 - Search the task list, pin, rename, archive, delete, run again, or edit and run as a new task (the ⋯ menu).

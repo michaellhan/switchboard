@@ -30,6 +30,8 @@
       "_why": "its deploy scripts publish the legacy site"
     }
   ],
+  "home_mac": "macbook",
+  "_home_mac_doc": "the Mac you use: where a request from the phone that says \"this Mac\", or names your own data (Messages, Downloads), runs",
   "limits": {
     "macbook": {
       "max_running": 2,

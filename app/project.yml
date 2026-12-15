@@ -50,6 +50,8 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         LSApplicationCategoryType: public.app-category.developer-tools
         ITSAppUsesNonExemptEncryption: false
+        # This build understands --agent-job (Switchboard/AgentJob.swift); the worker looks for it before starting one.
+        SwitchboardAgentJobs: true
         # The daemon is plain http on the private Tailscale network.
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true

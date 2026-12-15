@@ -5,6 +5,7 @@ import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import type { Driver, RunOpts, RunResult } from './types.ts';
 import { RATE_LIMIT_RE, tryJson } from './types.ts';
+import { accessSpawn } from '../access.ts';
 
 export function agyArgs(o: RunOpts): string[] {
   const a = ['-p', o.prompt, '--output-format', 'stream-json', '--model', o.model];
@@ -24,7 +25,8 @@ export const agyDriver = (bin = 'agy'): Driver => ({
       resolve({ ok: false, rateLimited: false, text: '', sessionId: null, costUsd: 0, error: 'Antigravity API overflow is not set up' });
       return;
     }
-    const p = spawn(bin, agyArgs(o), { cwd: o.cwd, stdio: ['ignore', 'pipe', 'pipe'] });
+    const p = o.access ? accessSpawn(bin, agyArgs(o), { cwd: o.cwd }) : spawn(bin, agyArgs(o), { cwd: o.cwd, stdio: ['ignore', 'pipe', 'pipe'] });
+    if (o.access) p.stdin?.end();
     let sessionId: string | null = o.sessionId ?? null;
     let final: any = null;
     let lastText = '';

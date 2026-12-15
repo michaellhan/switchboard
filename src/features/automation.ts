@@ -727,4 +727,6 @@ export const automation: Feature = {
   tick: () => engine?.tick(),
   onStatus(_ctx, task) { engine?.onTask(task).catch((e) => console.error('automation: chain:', e)); },
   onCheckin(_ctx, body, reply) { engine?.heartbeat(body, reply); },
+  // Its prompt may hold what a watcher found or an earlier step wrote, so the worker never takes it for the user's own words.
+  onPlan(ctx, task, _d, more) { if (ctx.db.prepare('SELECT 1 FROM auto_origins WHERE task_id=?').get(task.id)) more.composed = true; },
 };

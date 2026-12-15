@@ -3,6 +3,7 @@
 // Field names checked against `codex app-server generate-json-schema` for codex-cli 0.177.1.
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createInterface } from 'node:readline';
+import { accessSpawn } from '../access.ts';
 import type { Snapshot } from '../pace.ts';
 
 export function parseRateLimits(res: any, now: number, source = 'codex-app-server'): Snapshot[] {
@@ -38,6 +39,8 @@ export class CodexClient {
   bin: string;
   /** Which login this app-server runs as (its CODEX_HOME is in env); its quota readings carry the name. */
   account: string | undefined;
+  /** Started with private data on this Mac open (src/access.ts): one run's own app-server, stopped when it ends. */
+  access = false;
 
   args: string[];
   env: Record<string, string>;
@@ -64,7 +67,8 @@ export class CodexClient {
   }
 
   private async start() {
-    const p = spawn(this.bin, [...this.args, 'app-server'], { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, ...this.env } });
+    const args = [...this.args, 'app-server'], env = { ...process.env, ...this.env };
+    const p = this.access ? accessSpawn(this.bin, args, { env }) as unknown as ChildProcessWithoutNullStreams : spawn(this.bin, args, { stdio: ['pipe', 'pipe', 'pipe'], env });
     this.proc = p;
     p.on('exit', (code) => {
       this.lastError = `app-server exited (${code})`;
@@ -73,10 +77,17 @@ export class CodexClient {
       if (this.proc === p) this.proc = null;
       for (const l of this.listeners) l('app-server/exited', { code });
     });
-    p.on('error', (e) => { this.lastError = String(e); });
+    p.on('error', (e) => {
+      this.lastError = String(e);
+      if (!this.access) return;
+      // It never started, so there is no exit to wait for.
+      for (const { reject } of this.pending.values()) reject(e);
+      this.pending.clear();
+      if (this.proc === p) this.proc = null;
+    });
     p.stderr.on('data', () => {});
     createInterface({ input: p.stdout }).on('line', (line) => this.onLine(line));
-    await this.request('initialize', { clientInfo: { name: 'switchboard', title: 'switchboard', version: '0.2.0' } });
+    await this.request('initialize', { clientInfo: { name: 'switchboard', title: 'switchboard', version: '0.2.0' } }, this.access ? 60000 : 30000);
     this.send({ method: 'initialized' });
   }
 

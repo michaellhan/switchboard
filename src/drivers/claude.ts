@@ -11,6 +11,7 @@ import { NO_ONE } from './types.ts';
 import { fromClaude, claudeAnswers } from '../control.ts';
 import { accountEnv, mcpFile } from '../accounts.ts';
 import { MAIN } from '../pace.ts';
+import { accessSpawn } from '../access.ts';
 
 // ask mode: Bash runs inside Claude Code's sandbox (writes limited to the worktree, network off) and is
 // auto-approved there; edits inside the worktree are auto-accepted; anything else asks the phone.
@@ -97,7 +98,7 @@ export const claudeDriver = (bin = 'claude'): Driver => ({
     delete env.CLAUDE_CONFIG_DIR; // the account is chosen here, not by whatever started the worker
     if (o.billing !== 'api') { delete env.ANTHROPIC_API_KEY; Object.assign(env, accountEnv('claude', o.account)); } // subscription runs must not silently bill the API key
     const account = o.billing !== 'api' && o.account ? o.account : MAIN;
-    const p = spawn(bin, claudeArgs(o), { cwd: o.cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
+    const p = o.access ? accessSpawn(bin, claudeArgs(o), { cwd: o.cwd, env }) : spawn(bin, claudeArgs(o), { cwd: o.cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
     // A fork gets its own id, so the one it was copied from must not be reported back.
     let sessionId: string | null = o.fork ? null : o.sessionId ?? null;
     let final: any = null;

@@ -25,6 +25,7 @@ import { readLinks, linkNote, type LinkFile } from './links.ts';
 import { Follower, Outbox, showPictures, renderShots, shrinkPic, uploadFile, showRules } from './follow.ts';
 import { checkRunner } from './features/automation-check.ts';
 import { card, asksOnly, type Card } from './guess.ts';
+import { CLOSED_RULES, canAccess, howToOpen, needsAccess, openRules, stripNeeds, sweepAccess, wantsAccess } from './access.ts';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const HOME = homedir();
@@ -276,10 +277,17 @@ function codexFor(account?: string | null): CodexClient {
   }
   return c;
 }
+/** A run the user opened private data to gets an app-server of its own, gone when the run ends: the shared one stays without it. */
+async function withAccess(from: CodexClient, x: Parameters<typeof codexDriver>[1], o: RunOpts): Promise<RunResult> {
+  const c = new CodexClient(from.onRateLimits, CODEX_BIN, from.args, from.env);
+  c.account = from.account; c.access = true;
+  try { return await codexDriver(c, x).run(o); } finally { c.stop(); }
+}
 const codexAs: Driver = {
   vendor: 'codex',
   run(o) {
     const name = o.account || MAIN;
+    if (o.access) return withAccess(codexFor(name), {}, o);
     if (!codexDrivers.has(name)) codexDrivers.set(name, codexDriver(codexFor(name)));
     return codexDrivers.get(name)!.run(o);
   },
@@ -326,7 +334,10 @@ async function postDiff(r: Run, wt: string, base: string) {
   const d = await G.diffText(wt, base, 600000);
   await api('POST', `/api/tasks/${r.t.id}/diff`, { text: d.text }).catch(() => {});
 }
-for (const id of Object.keys(extras(routingCfg()))) DRIVERS[id] = withSpend(id, codexDriver(extraClient, { vendor: id, provider: id, price: (m) => PRICES[id]?.[m] }));
+for (const id of Object.keys(extras(routingCfg()))) {
+  const x = { vendor: id, provider: id, price: (m: string) => PRICES[id]?.[m] }, shared = codexDriver(extraClient, x);
+  DRIVERS[id] = withSpend(id, { vendor: id, run: (o) => (o.access ? withAccess(extraClient, x, o) : shared.run(o)) });
+}
 
 // --- task execution --------------------------------------------------------
 const running = new Map<number, Promise<void>>();
@@ -364,6 +375,8 @@ class Run {
   waitedMs = 0;
   /** Notes earlier tasks in this project left (project memory); goes with the rules of every turn. */
   memory = '';
+  /** The private data on this Mac the user opened to this task's agent, in words; '' while it is closed. */
+  access = '';
   /** The account each vendor runs as in this task (the implementer's, the reviewer's); the main one when not named. */
   accounts: Record<string, string> = {};
   constructor(t: Task) {
@@ -513,6 +526,24 @@ class Run {
     this.ev('approval', 'no answer within 30 minutes: denied');
     return false;
   }
+  /** Open private data on this Mac to the agent: asks the user, except in bypass mode when their own words (named)
+   *  already asked for it. Returns why not, or null once it is open; off: only a switch on this Mac changes that. */
+  async openAccess(o: { vendor: string; model: string }, what: string, named: boolean): Promise<{ no: string; off?: boolean } | null> {
+    const can = await canAccess();
+    if (can !== 'open') {
+      this.ev('info', `private data (${what}) is closed on ${HOST}: ${can === 'off' ? 'Full Disk Access is off for Switchboard' : 'no Switchboard app there that can open it'}`);
+      return { no: howToOpen(HOST, can), off: true };
+    }
+    if (!(named && this.mode === 'bypass')) {
+      this.ev('approval', `asking: open private data on ${HOST} (${what})`);
+      const ok = await this.approve(o.vendor, `Open private data on ${HOST}: ${what}`.slice(0, 300),
+        `This task's agent (${o.vendor}/${o.model}) could then read files macOS keeps private on ${HOST}, such as Messages, Contacts and other apps' data, until the task ends. What it reads goes to that model.`);
+      this.ev('approval', `${ok ? 'allowed' : 'denied'}: private data on ${HOST} (${what})`);
+      if (!ok) return { no: 'The user said no to opening that data. Finish what you can without it, and say what is missing.' };
+    } else this.ev('info', `private data on ${HOST} is open to this task (${what}): you asked for it, in bypass mode`);
+    this.access = what;
+    return null;
+  }
   async done(patch: Partial<Task>) {
     clearInterval(this.timer);
     this.accepting = false;
@@ -536,7 +567,7 @@ const TASK_RULES = [
 ].join('\n');
 
 const SCRATCH_RULES = [
-  'There is no project for this task: this folder is scratch space on the user\'s Mac. Put anything you make here.',
+  `There is no project for this task: this folder is scratch space on the user's Mac (${HOST}). Put anything you make here.`,
   'Answer or do what is asked, then finish with the answer itself (or a short summary and the file names), written for the user.',
 ].join('\n');
 
@@ -551,7 +582,9 @@ type Plan = { vendor: string; account?: string; model: string; billing: string; 
   /** hold: stop once the work is committed and tested, before review and merge (a race's contender, a split's part).
    *  finish: the work is already on the task's branch; go straight to review, merge and deploy.
    *  merge: branches of a split's parts to bring into the worktree, in order, before the agent starts. */
-  hold?: boolean; finish?: boolean; merge?: { branch: string; title: string }[] };
+  hold?: boolean; finish?: boolean; merge?: { branch: string; title: string }[];
+  /** The prompt holds text the user didn't write (what a watcher found, an earlier step's result): naming private data there opens nothing by itself. */
+  composed?: boolean };
 
 /** The files that go with a run's first prompt: the task's own on a fresh session, plus whatever came with the follow-ups. */
 async function firstFiles(r: Run, t: Task, plan: Plan, session: string | null): Promise<SentFile[]> {
@@ -567,27 +600,37 @@ function logFollowups(r: Run, plan: Plan) {
 
 /** The agent's turns for one run: the first prompt, then whatever the user sends while it works. A message
  *  sent "now" steers or interrupts the turn; queued ones run as the next turn in the same session. */
-async function converse(r: Run, o: { vendor: string; model: string; billing: string; cwd: string; prompt: string; files?: SentFile[]; rules: string; session: string | null; budgetUsd: number; timeoutMs: number; addDirs?: string[] }): Promise<RunResult> {
+async function converse(r: Run, o: { vendor: string; model: string; billing: string; cwd: string; prompt: string; said?: string; composed?: boolean; files?: SentFile[]; rules: string; session: string | null; budgetUsd: number; timeoutMs: number; addDirs?: string[] }): Promise<RunResult> {
   const first = [o.prompt, fileNote(o.files ?? [])].filter(Boolean).join('\n\n');
-  let prompt = first, files = o.files ?? [], session = o.session, asks = 0;
+  let prompt = first, files = o.files ?? [], session = o.session, asks = 0, opens = 0;
+  // The user's own words since the last turn, looked at for private data they name (src/access.ts).
+  let said = o.said ?? '', theirs = !o.composed;
   r.accepting = true;
   try {
     for (;;) {
+      const named = r.access ? [] : wantsAccess(said);
+      said = '';
+      if (named.length) {
+        const no = await r.openAccess(o, named.join(', '), theirs);
+        if (r.ac.signal.aborted) return { ok: false, rateLimited: false, text: '', sessionId: session, costUsd: 0, error: 'cancelled' };
+        if (no) { opens = 2; prompt = `${prompt}\n\n(Private data on this Mac stays closed for now. ${no.no}${no.off ? ' Tell the user that if the task needs it.' : ''})`; } // asked once: the agent doesn't ask again
+      }
+      theirs = true; // what comes next is typed by the user
       const ac = new AbortController();
       const stop = () => ac.abort();
       r.ac.signal.addEventListener('abort', stop);
       if (r.ac.signal.aborted) ac.abort();
       r.redirect = null;
       r.turn = { abort: stop };
-      const rules = [r.mode === 'plan' ? '' : o.rules, r.mode === 'plan' ? '' : showRules(r.box.dir, ROOT), questionRules(askTool(o.vendor, r.mode)), MODE_RULES[r.mode], r.memory].filter(Boolean).join('\n\n');
+      const rules = [r.mode === 'plan' ? '' : o.rules, r.mode === 'plan' ? '' : showRules(r.box.dir, ROOT), questionRules(askTool(o.vendor, r.mode)), r.access ? openRules(r.access) : CLOSED_RULES, MODE_RULES[r.mode], r.memory].filter(Boolean).join('\n\n');
       // The model for this turn: the one the user picked since the run began, else the plan's.
       const model = r.pin?.vendor === o.vendor ? r.pin.model : o.model;
       if (model !== r.t.model && o.vendor === r.t.vendor) await r.set({ model });
       const res = await meter(r, o.vendor, {
         cwd: o.cwd, prompt: `${prompt}\n\n${rules}`, files, model, billing: o.billing as any, sessionId: session, timeoutMs: o.timeoutMs,
-        budgetUsd: o.budgetUsd, signal: ac.signal, ...r.opts(o.vendor), ...(o.addDirs?.length ? { addDirs: o.addDirs } : {}),
+        budgetUsd: o.budgetUsd, signal: ac.signal, ...r.opts(o.vendor), ...(o.addDirs?.length ? { addDirs: o.addDirs } : {}), ...(r.access ? { access: true } : {}),
         ask: (qs) => r.ask(o.vendor, qs, ac.signal),
-        onEvent: (k, x) => { const y = k === 'text' ? stripQuestionBlock(x) : x; if (y) r.ev(k, y); },
+        onEvent: (k, x) => { const y = k === 'text' ? stripNeeds(stripQuestionBlock(x)) : x; if (y) r.ev(k, y); },
         approve: (s, d) => r.approve(o.vendor, s, d),
         onQuota: (snaps) => { api('POST', '/api/quota/snapshots', { snaps }).catch(() => {}); },
         onControl: (c) => { if (r.turn) r.turn.steer = c.steer; },
@@ -601,8 +644,24 @@ async function converse(r: Run, o: { vendor: string; model: string; billing: str
       if (r.redirect) {
         const d: Say = r.redirect;
         prompt = session ? `${CUT_OFF}\n\n${told(d)}` : `${first}\n\n${told(d)}`;
+        said = d.text;
         files = session ? d.files : [...(o.files ?? []), ...d.files];
         continue;
+      }
+      // The agent ran into private data: the user is asked, and it carries on with that open, or without it.
+      const need = res.ok ? needsAccess(res.text) : null;
+      if (need) {
+        out.text = stripNeeds(res.text);
+        if (!r.access && opens++ < 2) {
+          const no = await r.openAccess(o, need.slice(0, 200), false);
+          if (r.ac.signal.aborted) return out;
+          if (no?.off) return { ...out, text: [out.text, no.no].filter(Boolean).join('\n\n') }; // only the user can change that
+          if (no) opens = 2;
+          prompt = no?.no ?? 'The user agreed: private data on this Mac is open to you now. Carry on from where you were, and redo the step that failed.';
+          if (!session) prompt = `${first}\n\n${prompt}`;
+          files = [];
+          continue;
+        }
       }
       // An agent without a question tool ends its turn with a ```question block. The user answers it like any
       // other question, and the answer is the next message in the same session.
@@ -617,6 +676,7 @@ async function converse(r: Run, o: { vendor: string; model: string; billing: str
           const next = r.queue.splice(0);
           for (const x of next) r.ev('user', withAtts(x.text, x.atts));
           prompt = `(The user replied to your question with a message.)\n\n${next.map(told).join('\n\n')}`;
+          said = next.map((x) => x.text).join('\n');
           files = next.flatMap((x) => x.files);
         } else prompt = got.note;
         // With no session to carry on in, the agent is told again what it was doing.
@@ -628,6 +688,7 @@ async function converse(r: Run, o: { vendor: string; model: string; billing: str
       const next = r.queue.splice(0);
       for (const x of next) r.ev('user', withAtts(x.text, x.atts));
       prompt = next.map(told).join('\n\n');
+      said = next.map((x) => x.text).join('\n');
       files = next.flatMap((x) => x.files);
     }
   } finally { r.accepting = false; r.turn = null; }
@@ -683,7 +744,7 @@ async function runScratch(r: Run, t: Task, plan: Plan) {
     : `no repo: working in ${dir} on ${HOST} with ${plan.vendor}/${plan.model}${r.mode !== 'ask' ? ` (${r.mode} mode)` : ''}`);
   logFollowups(r, plan);
   const res = await converse(r, {
-    vendor: plan.vendor, model: plan.model, billing: plan.billing, cwd: dir, prompt: open.prompt, files: await firstFiles(r, t, plan, open.session),
+    vendor: plan.vendor, model: plan.model, billing: plan.billing, cwd: dir, prompt: open.prompt, said: [t.prompt, ...(plan.followup ?? [])].join('\n'), composed: plan.composed || t.parent != null, files: await firstFiles(r, t, plan, open.session),
     rules: folder ? folderRules(folder, inside) : SCRATCH_RULES, session: open.session, addDirs: folder ? [folder] : undefined,
     budgetUsd: plan.budgetUsd, timeoutMs: (reposCfg().task?.timeout_min ?? 90) * 60000,
   });
@@ -778,6 +839,7 @@ async function runTask(t: Task, plan: Plan) {
       const d = await G.diffText(wt, startRef, 20000);
       prompt = `${open.prompt.includes(t.prompt) ? open.prompt : `${t.prompt}\n\n${open.prompt}`}\n\nAnother agent (${vendor}) started this task and stopped at its usage limit. Its work so far is already in this worktree:\n\n${d.text || '(no changes yet)'}\n\nContinue from here.`;
       vendor = next.pick.vendor; model = next.pick.model; billing = next.pick.billing; session = null;
+      r.access = ''; // the user opened private data to the agent before this one
       if (next.pick.account) r.accounts[vendor] = next.pick.account; else delete r.accounts[vendor];
       files = [...await r.fetch([...(t.attachments ?? []), ...(plan.followupFiles ?? [])]), ...await r.links([t.prompt, ...(plan.followup ?? [])].join('\n\n'))]; // the next agent starts fresh, so it gets them all
       await r.set({ vendor, account: r.accounts[vendor] ?? null, model, billing });
@@ -1174,6 +1236,7 @@ function gitHead(): string {
 }
 
 async function main() {
+  sweepAccess();
   await refreshCaps();
   const head = gitHead();
   console.log(`switchboard worker ${HOST} ${head.slice(0, 7)} → ${URL_}; vendors: ${caps.vendors.map((v) => ((caps.accounts[v] ?? []).length > 1 ? `${v} (${caps.accounts[v].join(', ')})` : v)).join(', ') || 'none'}; ${caps.repos.length} repos`);

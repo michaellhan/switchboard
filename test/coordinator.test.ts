@@ -156,3 +156,39 @@ test('costs: learned from readings around solo tasks; router skips a vendor the 
   assert.ok(d.reasons.some((r) => /usually uses 21% of codex.primary and only 15% is left/.test(r)));
   assert.equal(route({ cls: 'long_build' }, v, cfg).pick?.vendor, 'codex'); // without learned costs
 });
+
+test('a task runs on the Mac its words ask for, and a follow-up can move it there', async () => {
+  for (const x of (await call('GET', '/api/tasks')).body.tasks) if (x.status === 'queued') await call('POST', `/api/tasks/${x.id}/cancel`);
+  const mini = (over: any = {}) => worker({ host: 'mini', ...over });
+  await call('POST', '/api/worker/heartbeat', worker({ room: false }));
+  await call('POST', '/api/worker/heartbeat', mini({ room: false }));
+
+  // The user's own data: only the Mac they use (config/repos.json home_mac) takes it, and it says so while it waits.
+  const { body: t } = await call('POST', '/api/tasks', { repo: 'none', prompt: 'count my iMessages from last year', vendor: 'codex' });
+  assert.equal(t.hostPin, 'macbook');
+  assert.equal((await call('POST', '/api/worker/heartbeat', mini())).body.task, undefined);
+  assert.equal((await call('POST', '/api/worker/heartbeat', worker())).body.task.id, t.id);
+  await call('POST', `/api/tasks/${t.id}/update`, { status: 'answered', result: 'ok', sessionId: 's1' });
+
+  // Nothing said: any Mac. Then "do it on this mac" while it runs: the message waits for the run there.
+  const { body: u } = await call('POST', '/api/tasks', { repo: 'none', prompt: 'make a chart of the planets', vendor: 'codex' });
+  assert.equal(u.hostPin, null);
+  assert.equal((await call('POST', '/api/worker/heartbeat', mini())).body.task.id, u.id);
+  await call('POST', `/api/tasks/${u.id}/message`, { text: 'do it on my macbook', how: 'now' });
+  assert.deepEqual((await call('POST', `/api/tasks/${u.id}/events`, { events: [], accepting: true })).body.messages, []);
+  await call('POST', `/api/tasks/${u.id}/update`, { status: 'answered', result: 'done on the mini', sessionId: 's2', attempts: 1 });
+  assert.equal((await call('GET', `/api/tasks/${u.id}`)).body.task.status, 'queued');
+  assert.equal((await call('POST', '/api/worker/heartbeat', mini())).body.task, undefined);
+  const hb = (await call('POST', '/api/worker/heartbeat', worker())).body;
+  assert.equal(hb.task.id, u.id);
+  assert.deepEqual(hb.plan.followup, ['do it on my macbook']);
+  assert.equal(hb.plan.sameSession, false); // its session is on the mini: the agent here gets a recap
+  await call('POST', `/api/tasks/${u.id}/update`, { status: 'answered', result: 'ok' });
+
+  // A Mac that doesn't have the project can't be asked for: it runs where the project is, and says so.
+  await call('POST', '/api/worker/heartbeat', mini({ repos: [], room: false }));
+  const { body: v } = await call('POST', '/api/tasks', { repo: 'sites/website', prompt: 'fix the footer, run it on the mini', vendor: 'codex' });
+  assert.equal(v.hostPin, null);
+  assert.ok((await call('GET', `/api/tasks/${v.id}`)).body.events.some((e: any) => e.text === "can't run on mini: it doesn't have sites/website"));
+  await call('POST', `/api/tasks/${v.id}/cancel`);
+});

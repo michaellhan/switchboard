@@ -19,6 +19,15 @@ enum Route: Hashable {
 }
 
 @main
+enum Main {
+    static func main() {
+        #if os(macOS)
+        AgentJob.runIfAsked() // doesn't return when launchd started the app to run an agent
+        #endif
+        SwitchboardApp.main()
+    }
+}
+
 struct SwitchboardApp: App {
     @StateObject private var store = Store.shared
     // Receives this device's Apple push token (Push.swift).

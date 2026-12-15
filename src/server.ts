@@ -2,7 +2,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { readFileSync, existsSync, writeFileSync, mkdirSync, rmSync, copyFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
-import { homedir } from 'node:os';
+import { homedir, networkInterfaces } from 'node:os';
 import { execFile, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { Store } from './store.ts';
@@ -14,6 +14,7 @@ import { CodexClient } from './readers/codex.ts';
 import { readAgyUsage } from './readers/agy.ts';
 import { Tasks, ACTIVE, FINAL, diffFiles, attOf, type Task, type RepoMode } from './tasks.ts';
 import { classify } from './router.ts';
+import { placeOf } from './place.ts';
 import { repoRule, matchFiles } from './repos.ts';
 import { modelWarnings } from './models.ts';
 import { Costs } from './costs.ts';
@@ -271,6 +272,46 @@ export function busyReason(q: Task, live: any[]): string | null {
   return `${able.map((w) => `${w.host} is busy${BUSY[w.busy] ? ` (${BUSY[w.busy]})` : ''}`).join('; ')}: it starts when ${able.length > 1 ? 'one has' : 'it has'} room`;
 }
 
+// --- which Mac ---------------------------------------------------------------
+// The address each worker checks in from, so a request from the same address is known to come from that Mac.
+const hostAt = new Map<string, string>();
+function addressOf(req: IncomingMessage): string {
+  const plain = (a: unknown) => String(a ?? '').trim().replace(/^::ffff:/, '');
+  const direct = plain(req.socket?.remoteAddress);
+  const local = (a: string) => a === '::1' || a.startsWith('127.') || Object.values(networkInterfaces()).some((l) => l?.some((x) => x.address === a));
+  // tailscale serve (the https address) connects from this Mac and names the real caller.
+  const a = local(direct) ? plain(String(req.headers['x-forwarded-for'] ?? '').split(',')[0]) || direct : direct;
+  return local(a) ? 'local' : a;
+}
+const macsKnown = () => tasks.workers().filter((w) => now() - w.seenAt < 7 * 86400);
+
+/** The Mac this task has to run on, as the user asked (src/place.ts); null when any will do, or when that Mac
+ *  doesn't have what the task needs (its project, the agent it is pinned to). */
+export function pinnedTo(q: Task, macs: any[] = macsKnown()): string | null {
+  const w = q.hostPin ? macs.find((x) => x.host === q.hostPin) : null;
+  return w && canTake(q, w) ? w.host : null;
+}
+
+/** Send a task to the Mac its words ask for. from: the Mac the words came from. */
+function place(task: Task, text: string, from: string | null, t: number) {
+  const macs = macsKnown();
+  const p = placeOf(text, macs.map((w) => w.host), from, loadRepos().home_mac ?? null);
+  if (!p || p.host === task.hostPin) return;
+  // The words "this Mac" in a follow-up move the task; private data named along the way only places a new one.
+  if (task.host && p.why === 'data' && !task.hostPin) return;
+  const why = p.why === 'data' ? 'your own data is there' : 'you asked for it';
+  if (task.host && task.host !== p.host && task.branch && !['merged', 'deployed', 'answered', 'no_changes'].includes(task.status)) {
+    tasks.addEvent(task.id, 'info', `stays on ${task.host}: its unfinished work is there, not on ${p.host}`, t);
+    return;
+  }
+  if (!canTake({ ...task, repoMode: task.repoMode === 'ask' ? 'none' : task.repoMode }, macs.find((w) => w.host === p.host))) {
+    if (p.why !== 'data') tasks.addEvent(task.id, 'info', `can't run on ${p.host}: it doesn't have ${task.vendorPin && !(macs.find((w) => w.host === p.host)?.vendors ?? []).includes(task.vendorPin) ? VENDOR_NAME[task.vendorPin] ?? task.vendorPin : task.repo || 'what this needs'}`, t);
+    return;
+  }
+  tasks.update(task.id, { hostPin: p.host }, t);
+  if (task.host !== p.host) tasks.addEvent(task.id, 'info', `${ACTIVE.includes(task.status) ? `moves to ${p.host} when this turn ends` : `runs on ${p.host}`}: ${why}`, t);
+}
+
 function workerFresh(host: string) {
   const w = tasks.workers().find((x) => x.host === host);
   return w && now() - w.seenAt < 120 ? w : null;
@@ -334,9 +375,10 @@ function heartbeat(b: any) {
   const live = tasks.workers().filter((w) => t - w.seenAt < 180);
   for (const q of tasks.queued()) {
     if (q.repoMode === 'ask' || (q.result && !q.result.startsWith('waiting: '))) continue;
-    const why = busyReason(q, live);
+    const pin = pinnedTo(q);
+    const why = pin && !live.some((w) => w.host === pin) ? `${pin} is off or asleep: it starts when ${pin} is back (or say which other Mac to use)` : busyReason(q, pin ? live.filter((w) => w.host === pin) : live);
     if (why && q.result !== `waiting: ${why}`) tasks.update(q.id, { result: `waiting: ${why}` }, t);
-    else if (!why && q.result?.startsWith('waiting: ') && q.result.includes(' is busy')) tasks.update(q.id, { result: null }, t);
+    else if (!why && q.result?.startsWith('waiting: ') && / is (busy|off or asleep)/.test(q.result)) tasks.update(q.id, { result: null }, t);
   }
   if (!b.room) return extra;
   const repos = new Set<string>(b.repos ?? []);
@@ -345,7 +387,8 @@ function heartbeat(b: any) {
     if (q.repoMode === 'folder' ? ![...repos].some((r) => r.startsWith(q.repo + '/')) : q.repoMode !== 'none' && q.repoMode !== 'new' && !repos.has(q.repo)) continue;
     if (q.tools.length && !q.tools.every((c) => (b.connectors ?? []).includes(c))) continue;
     if (q.taskClass === 'ios' && !b.xcode) continue;
-    if (q.host && q.host !== host && workerFresh(q.host)) continue; // a retry prefers the host that has its worktree
+    const pin = pinnedTo(q);
+    if (pin ? pin !== host : q.host && q.host !== host && workerFresh(q.host)) continue; // the Mac the user said; else a retry prefers the one with its worktree
     // A session stays with the vendor that holds it when that vendor can run at all.
     let d = q.sessionId && q.vendor && !q.vendorPin && !q.tools.length ? planFor({ ...q, vendorPin: q.vendor }, b) : planFor(q, b);
     if (!d.pick && q.sessionId && !q.vendorPin) d = planFor(q, b);
@@ -546,7 +589,7 @@ function exportMarkdown(task: Task, origin = ''): string {
 const WORKER_PATCH = ['status', 'vendor', 'model', 'billing', 'branch', 'sessionId', 'attempts', 'result', 'review', 'url'];
 /** Queue a task from a request body: picks the repo, the kind, the vendor pin and the tools. Throws (code 400) on a bad one. */
 const bad = (msg: string) => Object.assign(new Error(msg), { code: 400 });
-async function submitTask(b: any, t: number): Promise<Task> {
+async function submitTask(b: any, t: number, from: string | null = null): Promise<Task> {
   let repo = String(b.repo ?? '').trim();
   const prompt = String(b.prompt ?? '').trim();
   if (!prompt) throw bad('empty prompt');
@@ -603,6 +646,7 @@ async function submitTask(b: any, t: number): Promise<Task> {
   if (uncNote) tasks.addEvent(task.id, 'info', uncNote, t);
   if (repoWhy) tasks.addEvent(task.id, 'info', `${repoMode === 'new' ? 'no existing project fits' : repoMode === 'none' ? 'no repo needed' : repoMode === 'folder' ? `all of ${repo}` : repoMode === 'ask' ? `best guess ${repo || 'no repo'}` : `picked ${repo}`}: ${repoWhy}`, t);
   tasks.addEvent(task.id, 'info', `submitted: ${where}, class ${cls}${pin ? `, pinned to ${pin}${modelPin ? ` · ${modelPin}` : ''}` : ''}${effort ? `, ${effort} effort` : ''}${mode !== 'ask' ? `, ${mode} mode` : ''}${tools.length ? `, with ${tools.join(', ')}` : ''}${attachments.length ? `, ${attachments.length} file${attachments.length > 1 ? 's' : ''} attached` : ''}`, t);
+  place(task, task.prompt, from, t);
   each((f) => f.onStatus?.(ctx, task, ''));
   each((f) => f.onSubmit?.(ctx, task, b));
   return tasks.get(task.id) ?? task;
@@ -614,7 +658,7 @@ async function handleTasks(req: IncomingMessage, res: ServerResponse, p: string,
   const json = async () => JSON.parse((await readBody(req)) || '{}');
   const t = now();
   const m = p.match(/^\/api\/tasks\/(\d+)(?:\/(\w+))?$/);
-  if (req.method === 'POST' && p === '/api/worker/heartbeat') { const hb = await json(), reply: any = heartbeat(hb); each((f) => f.onCheckin?.(ctx, hb, reply)); send(res, 200, reply); return true; }
+  if (req.method === 'POST' && p === '/api/worker/heartbeat') { const hb = await json(), reply: any = heartbeat(hb); hostAt.set(addressOf(req), String(hb.host)); each((f) => f.onCheckin?.(ctx, hb, reply)); send(res, 200, reply); return true; }
   if (req.method === 'GET' && p === '/api/tasks') {
     const found = tasks.search({ q: url.searchParams.get('q') ?? '', archived: url.searchParams.get('archived') === '1',
       before: Number(url.searchParams.get('before')) || undefined, limit: Number(url.searchParams.get('limit')) || 60 });
@@ -661,7 +705,7 @@ async function handleTasks(req: IncomingMessage, res: ServerResponse, p: string,
     return true;
   }
   if (req.method === 'POST' && p === '/api/tasks') {
-    try { send(res, 200, await submitTask(await json(), t)); } catch (e: any) { if (e?.code !== 400) throw e; send(res, 400, { error: e.message }); }
+    try { send(res, 200, await submitTask(await json(), t, hostAt.get(addressOf(req)) ?? null)); } catch (e: any) { if (e?.code !== 400) throw e; send(res, 400, { error: e.message }); }
     return true;
   }
   if (m) {
@@ -711,6 +755,7 @@ async function handleTasks(req: IncomingMessage, res: ServerResponse, p: string,
       const copy = tasks.create({ repo: task.repo, repoMode: task.repoMode === 'ask' ? (task.repo ? 'guess' : 'none') : task.repoMode, prompt, taskClass: task.taskClass, vendorPin: task.vendorPin, modelPin: task.modelPin, effort: task.effort,
         mode: task.mode, tools: task.tools, attachments: copyUploads(task.attachments, t) }, t);
       tasks.addEvent(copy.id, 'info', `submitted: a new run of #${id}`, t);
+      place(copy, prompt, hostAt.get(addressOf(req)) ?? null, t);
       each((f) => f.onSubmit?.(ctx, copy, { fork: id }));
       send(res, 200, tasks.get(copy.id) ?? copy);
       return true;
@@ -738,6 +783,7 @@ async function handleTasks(req: IncomingMessage, res: ServerResponse, p: string,
       const mode = b.mode && MODES.includes(b.mode) ? asMode(b.mode) : null;
       if (kind === 'side') { send(res, 200, { message: tasks.addMessage(id, 'side', text, t), task }); return true; }
       if (mode && mode !== task.mode) { tasks.update(id, { mode }, t); tasks.addEvent(id, 'info', `mode: ${task.mode} → ${mode}`, t); }
+      place(tasks.get(id)!, text, hostAt.get(addressOf(req)) ?? null, t);
       const message = tasks.addMessage(id, kind, text, t, attachments);
       if (!ACTIVE.includes(task.status) && task.status !== 'queued') {
         tasks.update(id, { status: 'queued', result: null }, t);
@@ -778,7 +824,9 @@ async function handleTasks(req: IncomingMessage, res: ServerResponse, p: string,
       for (const e of (b.events ?? []).slice(0, 500)) tasks.addEvent(id, String(e.kind ?? 'info').slice(0, 16), String(e.text ?? ''), Number(e.at) || t);
       if (b.heartbeat && ACTIVE.includes(task.status)) tasks.update(id, { heartbeat: t }, t);
       // While the agent is in a turn its worker takes the user's messages here; otherwise they wait for the next run.
-      const messages = b.accepting && ACTIVE.includes(task.status) ? tasks.takeMessages(id).map((x) => ({ id: x.id, kind: x.kind, text: x.text, files: x.attachments })) : [];
+      // Once the user moved the task to another Mac they wait for the run there.
+      const moving = !!task.host && (pinnedTo(task) ?? task.host) !== task.host;
+      const messages = b.accepting && !moving && ACTIVE.includes(task.status) ? tasks.takeMessages(id).map((x) => ({ id: x.id, kind: x.kind, text: x.text, files: x.attachments })) : [];
       // The model and effort the user set for the next turn (a model pin only counts on its own vendor).
       send(res, 200, { cancelled: task.status === 'cancelled', mode: task.mode, pin: task.vendorPin && task.modelPin ? { vendor: task.vendorPin, model: task.modelPin } : null, effort: task.effort, messages });
       return true;

@@ -25,6 +25,7 @@ export interface RunOpts {
   /** The message being written, whole so far, or the reasoning in progress ('' once that reasoning ended). Drivers that can't stream never call it. */
   onPartial?: (kind: 'text' | 'thinking', text: string) => void;
   writeDirs?: string[];        // folders outside cwd the agent may also write to (the task's outbox)
+  access?: boolean;            // the user opened private data on this Mac to this run (src/access.ts)
   approve: (summary: string, detail: string) => Promise<boolean>;
   /** The agent asks the user something. Resolves with the answers, or with a note for the agent when nobody
    *  answered. Left out for runs that have no user to ask (reviews, side chats). */

@@ -50,6 +50,8 @@
 	<string>Switchboard turns what you dictate into text on this device.</string>
 	<key>NSSupportsLiveActivities</key>
 	<true/>
+	<key>SwitchboardAgentJobs</key>
+	<true/>
 	<key>UILaunchScreen</key>
 	<dict/>
 	<key>UISupportedInterfaceOrientations</key>
