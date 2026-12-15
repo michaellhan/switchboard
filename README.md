@@ -47,16 +47,20 @@ allow API overflow here). Log: `~/Library/Logs/switchboard-worker.log`. It only 
 
 ## More than one account (Claude, Codex)
 
-Each vendor's ordinary login is the account `main`. To add another subscription of your own, sign it in on each Mac
-that should use it, under the same name on both:
+Each vendor's ordinary login is the account `main`. To add another subscription of your own, press **Add account** on
+its card in Quota (dashboard, Mac app or iPhone), pick the Mac and sign in on the page it opens; the code it shows goes
+back into that window (Claude) or into the page (Codex). Do it once per Mac that should use the account, under the same
+name on each. The same from a terminal on that Mac:
 
 ```bash
 ~/projects/ai/switchboard/bin/sb-account add claude second
 ```
 
-That makes `~/.switchboard/accounts/claude/second` and runs the CLI's own sign-in there (`claude auth login` with
-`CLAUDE_CONFIG_DIR`, `codex login` with `CODEX_HOME`): pick the other account in the browser. Switchboard never sees
-the login; it only tells the unmodified CLI which folder to use. The worker notices within 10 minutes.
+Either way the worker or the script makes `~/.switchboard/accounts/claude/second` and runs the CLI's own sign-in there
+(`claude auth login` with `CLAUDE_CONFIG_DIR`, `codex login --device-auth` with `CODEX_HOME`; `src/signin.ts`).
+Switchboard never reads the login; it only tells the unmodified CLI which folder to use. A one-time code pasted into
+the dashboard passes through the daemon's memory to that Mac and is not stored or logged. A sign-in that turns out to be
+an account already added here is undone, so one subscription never counts twice.
 
 - A task goes to the account with the lowest usage (its most-used live window; an account with a weekly balance about
   to expire goes first, one at its limit last). The Quota pane shows every account and which gets the next task.

@@ -17,6 +17,7 @@
 <link rel="stylesheet" href="/web/automation.css">
 <title>Switchboard</title>
 <link rel="stylesheet" href="/web/control.css">
+<link rel="stylesheet" href="/web/accounts.css">
 <style>
   /* Same look as the Mac and iPhone apps (app/Switchboard/Theme.swift): warm neutral surfaces, ink buttons,
      and colour only for the vendors' lines and for status lamps. */
@@ -877,7 +878,8 @@ function drawQuota() {
     const latest = snaps.filter((x) => x.vendor === v.vendor).sort((a, b) => b.observedAt - a.observedAt)[0];
     return `<div class="card"><h3>${lamp(vcolor(v.vendor))}${name(v.vendor)}<em style="color:${scolor(v.state)}">${SWORD[v.state] || 'No reading'}</em></h3>${body}
       ${latest ? `<div class="reader">Read ${ago(latest.observedAt, s.now)} via ${esc(latest.source)}</div>` : ''}
-      ${r ? `<div class="reader${r.ok ? '' : ' bad'}">${esc(r.msg)}</div>` : ''}</div>`;
+      ${r ? `<div class="reader${r.ok ? '' : ' bad'}">${esc(r.msg)}</div>` : ''}
+      ${['claude', 'codex'].includes(v.vendor) ? `<button type="button" class="quiet addacc" onclick="addAccount('${v.vendor}')">Add account</button>` : ''}</div>`;
   }).join('');
   const routes = Object.entries(s.routes).map(([c, d]) => `<div><div>${pretty(c)}</div><div class="patch">${patch(d.pick, d.reviewer, true)}</div></div>`).join('');
   const extras = Object.entries(s.extra || {}).map(([id, e]) => `<div><span class="jack">${lamp(vcolor(id))}<b>${esc(e.name)}</b></span><small>${
@@ -894,7 +896,7 @@ function drawQuota() {
   const costs = s.costs || [];
   setHTML($('p-quota'), `<div class="head"><h1>Quota and routing</h1><button class="quiet" onclick="readNow(this)">Read now</button></div>
     <div class="vendors">${cards}</div>
-    <p class="dim">More than one Claude or Codex account: run <code>bin/sb-account add claude &lt;name&gt;</code> on each Mac and sign in. Each task then goes to the account that has used the least, and moves to another when one hits its limit.</p>
+    <p class="dim">With more than one Claude or Codex account, each task goes to the one with the most room and moves to another when one hits its limit. Antigravity can only keep one.</p>
     ${(s.modelWarnings || []).map((w) => `<p class="warn">⚠ ${esc(w)}</p>`).join('')}
     <div class="label">Who gets each kind of task now</div><div class="rows">${routes}</div>
     <p class="dim">API overflow ${s.overflow.enabled ? 'on' : 'off'}: $${s.overflow.spent.toFixed(2)} spent this month, $${s.overflow.left.toFixed(2)} left.</p>
@@ -1690,5 +1692,6 @@ setInterval(() => { if (!document.hidden && open && openLive) loadDetail(); }, 1
 <script src="/web/insight.js"></script>
 <script src="/web/multi.js"></script>
 <script src="/web/more.js"></script>
+<script src="/web/accounts.js"></script>
 </body>
 </html>

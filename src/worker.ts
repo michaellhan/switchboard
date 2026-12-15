@@ -6,7 +6,8 @@ import { homedir, hostname, loadavg, cpus } from 'node:os';
 import { execFile, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { claudeDriver } from './drivers/claude.ts';
-import { MULTI, accountEnv, accountFolders, syncAccount } from './accounts.ts';
+import { MULTI, accountEnv, accountFolders, isMulti, syncAccount, ACCOUNT_NAME } from './accounts.ts';
+import { signIn, type SignInJob } from './signin.ts';
 import { MAIN } from './pace.ts';
 import { codexDriver } from './drivers/codex.ts';
 import { agyDriver } from './drivers/agy.ts';
@@ -1109,6 +1110,20 @@ async function sideChat(q: { id: number; text: string; task: Task; earlier?: num
   }
 }
 
+// --- adding an account -------------------------------------------------------
+// "Add account" on the Quota screen: one sign-in at a time, next to whatever tasks run.
+let signLine: Promise<void> = Promise.resolve();
+let signing = 0;
+async function addAccount(j: SignInJob) {
+  if (!isMulti(j.vendor) || !ACCOUNT_NAME.test(j.name) || j.name === MAIN || !/^[\w-]{36}$/.test(j.id)) return;
+  const ok = await signIn(j, j.vendor === 'claude' ? 'claude' : CODEX_BIN, (r) => api('POST', `/api/accounts/signin/${j.id}/report`, r));
+  if (!ok) return;
+  // Known at once, not at the next ten-minute look; its first quota reading follows on the next tick.
+  const mine = caps.accounts[j.vendor] ??= [MAIN];
+  if (!mine.includes(j.name)) mine.push(j.name);
+  lastQuota = 0;
+}
+
 // --- main loop -------------------------------------------------------------
 function limits() {
   const l = reposCfg().limits ?? {};
@@ -1141,6 +1156,7 @@ async function tick() {
   if (res?.wantCards) cardsSent = -1; // a daemon that started since they were sent asks for them again
   for (const d of res?.discard ?? []) if (!running.has(Number(d.id))) await discardTask(d);
   for (const q of res?.side ?? []) { sideBusy++; sideLine = sideLine.then(() => sideChat(q)).catch((e) => console.error(`side chat: ${e.message}`)).finally(() => { sideBusy--; }); }
+  if (res?.signIn) { signing++; signLine = signLine.then(() => addAccount(res.signIn)).catch((e) => console.error(`sign-in: ${e.message}`)).finally(() => { signing--; }); }
   if (res?.task && res?.plan) {
     const t: Task = res.task;
     const p = runTask(t, res.plan).finally(() => {
@@ -1164,7 +1180,7 @@ async function main() {
   for (;;) {
     try { await tick(); } catch (e: any) { console.error(`tick: ${e.message}`); }
     // Pick up deploys (repo-sync / git pull) only when idle, so running tasks are never cut off.
-    if (running.size === 0 && sideBusy === 0 && head && gitHead() && gitHead() !== head) { console.log('new code; restarting'); for (const c of codexClients.values()) c.stop(); process.exit(0); }
+    if (running.size === 0 && sideBusy === 0 && signing === 0 && head && gitHead() && gitHead() !== head) { console.log('new code; restarting'); for (const c of codexClients.values()) c.stop(); process.exit(0); }
     await new Promise((r) => setTimeout(r, 10000));
   }
 }

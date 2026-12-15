@@ -4,6 +4,7 @@ import SwiftUI
 struct QuotaView: View {
     @EnvironmentObject var store: Store
     @State private var refreshing = false
+    @State private var adding: AddingTo?
     private let columns = [GridItem(.adaptive(minimum: 210), spacing: 12, alignment: .top)]
 
     var body: some View {
@@ -24,7 +25,7 @@ struct QuotaView: View {
                 if let s = store.state {
                     LazyVGrid(columns: columns, alignment: .leading, spacing: 12) {
                         ForEach(["claude", "codex", "agy"], id: \.self) { id in
-                            if let v = s.vendors[id] { VendorCard(verdict: v, now: s.now) }
+                            if let v = s.vendors[id] { VendorCard(verdict: v, now: s.now, add: s.accountHosts != nil && id != "agy" ? { adding = AddingTo(id: id) } : nil) }
                         }
                     }
                     if let warn = s.modelWarnings, !warn.isEmpty {
@@ -78,6 +79,7 @@ struct QuotaView: View {
         }
         .background(Theme.bg)
         .refreshable { await store.refreshQuota(); await store.refresh() }
+        .sheet(item: $adding) { AddAccountSheet(vendor: $0.id) }
         .navigationTitle("Quota")
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
@@ -119,9 +121,14 @@ struct QuotaView: View {
     }
 }
 
+/// The vendor whose "Add account" was pressed.
+private struct AddingTo: Identifiable { let id: String }
+
 struct VendorCard: View {
     let verdict: VendorVerdict
     let now: Double
+    /// Sign another account in; nil for a vendor that can only keep one.
+    var add: (() -> Void)? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -150,6 +157,7 @@ struct VendorCard: View {
             } else {
                 meters(verdict.windows)
             }
+            if let add { Button("Add account", action: add).buttonStyle(QuietButton()) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .card()

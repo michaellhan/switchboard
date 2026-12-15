@@ -13,7 +13,7 @@ struct QuotaWindow: Codable, Identifiable {
     var label: String { (key.split(separator: ".").last.map(String.init) ?? key).replacingOccurrences(of: "_", with: " ") }
 }
 
-/// One login of a vendor (the CLI's own is "main"; more are added with bin/sb-account).
+/// One login of a vendor (the CLI's own is "main"; more are added with "Add account" or bin/sb-account).
 struct AccountVerdict: Codable, Identifiable {
     let account: String
     let state: String
@@ -115,6 +115,8 @@ struct StateResp: Codable {
     let modelWarnings: [String]?
     let extra: [String: ExtraSource]?
     let uncensored: UncensoredModels?
+    /// vendor → account → the Macs signed in to it (absent from an older daemon).
+    var accountHosts: [String: [String: [String]]]? = nil
 }
 
 /// Stands in for JSON the app only counts.
