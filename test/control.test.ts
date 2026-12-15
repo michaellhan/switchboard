@@ -9,7 +9,7 @@ import { Store } from '../src/store.ts';
 import { Tasks } from '../src/tasks.ts';
 import { Questions } from '../src/features/control.ts';
 import {
-  asEffort, nearestEffort, agyModel, catalog, pinModel, cleanQuestions, parseQuestionBlock, stripQuestionBlock, cleanAnswers,
+  asEffort, nearestEffort, agyModel, catalog, pinModel, cleanQuestions, parseQuestionBlock, parseProseQuestion, stripQuestionBlock, cleanAnswers,
   answerLine, qaText, answerMessage, noAnswer, fromClaude, claudeAnswers, fromCodex, codexAnswers, questionRules,
 } from '../src/control.ts';
 import { claudeArgs } from '../src/drivers/claude.ts';
@@ -96,6 +96,35 @@ test('questions: cleaned, parsed from a ```question block, and answered', () => 
   assert.match(noAnswer('auto'), /easiest to undo/);
   assert.match(noAnswer('plan'), /Finish the plan/);
   assert.match(noAnswer('bypass'), /Do not guess/);
+});
+
+test('questions: one written as plain text with a list of choices can be tapped too', () => {
+  const q = (t: string) => parseProseQuestion(t)?.questions[0] ?? null;
+  const labels = (t: string) => q(t)?.options.map((o) => o.label) ?? null;
+  // What Codex wrote when asked for "a question with three options".
+  const codex = q('What would you like my answer to be about?\n- A practical tip you can try today\n- A surprising fact with a short explanation\n- A quick riddle with its solution')!;
+  assert.equal(codex.question, 'What would you like my answer to be about?');
+  assert.deepEqual(codex.options.map((o) => o.label), ['A practical tip you can try today', 'A surprising fact with a short explanation', 'A quick riddle with its solution']);
+  const bold = parseProseQuestion('I looked at both.\n\n**Which approach should I take?**\n\n1. **SQLite** — one file, no server\n2. **Postgres**: scales further\n   needs a server\n\nReply with a number.')!;
+  assert.equal(bold.questions[0].question, 'Which approach should I take?');
+  assert.deepEqual(bold.questions[0].options, [{ label: 'SQLite', description: 'one file, no server' }, { label: 'Postgres', description: 'scales further needs a server' }]);
+  assert.equal(bold.rest, 'I looked at both.');
+  assert.deepEqual(labels('Two ways to do it:\n\n- Rebase\n- Merge\n\nWhich one do you prefer?'), ['Rebase', 'Merge']);
+  assert.deepEqual(labels('Which planet is the largest?\n\nA) Mars\n\nB) Jupiter\n\nC) Venus'), ['Mars', 'Jupiter', 'Venus']);
+  assert.deepEqual(labels('Pick one:\n- Teal\n- Amber'), ['Teal', 'Amber']);
+  assert.equal(q('Which of these should I fix? Select all that apply.\n- a\n- b')!.multi, true);
+  assert.equal(q('Which of these should I fix (select all that apply)?\n- a\n- b')!.multi, true);
+  assert.deepEqual(labels('Should I keep the old name?\n- Yes\n- No, rename it'), ['Yes', 'No, rename it']);
+  // Reports, offers and several questions at once stay text.
+  for (const t of [
+    'Done. All tests pass.', 'Fixed the crash:\n- moved the call\n- added a test', 'What changed?\n- the parser\n- the tests',
+    'Which files changed?\n- a.ts\n- b.ts', 'Why did it fail?\n\n1. The key was missing\n2. The retry hid it',
+    'Deployed.\n\nWould you like me to also:\n- add tests\n- update the docs', 'Deployed.\n- one\n- two\n\nWant me to add tests next?',
+    'The run is done.\n- cost: $3\n- time: 2 h\n\nShould I deploy it, or wait?', 'To pick the plan I need:\n- your iPhone model\n- an API key',
+    'A few questions for you:\n1. Which colour do you want?\n2. Which size do you want?',
+    'Which one should I use?\n- a\n- b\n\nI went with a, because it is simpler.\n\nEverything is merged.',
+    'Should I keep it?\n- only one', 'Which would you run?\n```\n- a\n- b\n```', '',
+  ]) assert.equal(q(t), null, t);
 });
 
 test('questions: each vendor\'s own shape in and out', () => {

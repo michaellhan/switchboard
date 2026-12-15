@@ -12,7 +12,7 @@ import { MAIN } from './pace.ts';
 import { codexDriver } from './drivers/codex.ts';
 import { agyDriver } from './drivers/agy.ts';
 import { SHOWN, NO_ONE, type Driver, type RunOpts, type RunResult, type SentFile, type Asked } from './drivers/types.ts';
-import { asEffort, nearestEffort, agyModel, parseQuestionBlock, stripQuestionBlock, answerMessage, noAnswer, questionRules, type Question } from './control.ts';
+import { asEffort, nearestEffort, agyModel, parseQuestionBlock, parseProseQuestion, stripQuestionBlock, answerMessage, noAnswer, questionRules, type Question } from './control.ts';
 import { CodexClient } from './readers/codex.ts';
 import * as G from './git.ts';
 import { REVIEW_SCHEMA, reviewPrompt, cleanReview, fixPrompt, type Review } from './review.ts';
@@ -678,7 +678,8 @@ async function converse(r: Run, o: { vendor: string; model: string; billing: str
       }
       // An agent without a question tool ends its turn with a ```question block. The user answers it like any
       // other question, and the answer is the next message in the same session.
-      const asked = res.ok && asks < 8 ? parseQuestionBlock(res.text) : null;
+      const prose = res.ok && asks < 8 ? parseProseQuestion(res.text) : null; // some write the question as text anyway
+      const asked = res.ok && asks < 8 ? parseQuestionBlock(res.text) ?? (r.mode !== 'plan' || (prose?.rest.length ?? 0) < 400 ? prose : null) : null; // a long text in plan mode is the plan
       if (asked) {
         asks++;
         const got = await r.ask(o.vendor, asked.questions, r.ac.signal, true);

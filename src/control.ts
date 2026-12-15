@@ -133,6 +133,64 @@ export function parseQuestionBlock(text: string): { questions: Question[]; rest:
 }
 export const stripQuestionBlock = (text: string) => String(text ?? '').replace(FENCE, '').replace(/\n{3,}/g, '\n\n').trim();
 
+// A list item: "- x", "* x", "1. x", "2) x", "A) x", "(b) x".
+const ITEM = /^( {0,3})(?:[-*•]|\(?(\d{1,2}|[A-Za-z])[.)])[ \t]+(\S.*)$/;
+// Words that put a choice to the user, which a heading in a report ("What changed?") doesn't have.
+const CHOICE = /\b(should (i|we|it|this|that|the)|shall (i|we)|(would|do|did|are|will|can|could) you|you(['’]d| would) (like|prefer|rather)|your (choice|pick|call|preference|favou?rite|answer)|which (one|option|approach|way|of (these|those|them)|would|do|should)|(pick|choose|select) (one|an?|from|between|any|all))\b/i;
+// An offer of more work at the end of a finished task. It must not hold the task open.
+const OFFER = /\b(want|like) me to\b|\banything else\b|\blet me know\b/i;
+// A line that ends by asking, with at most a word on how to answer after it.
+const ASKS = /\?(\W*|\W+(select|pick|choose|reply|answer|tap)\b[^?]*)$/i;
+const plain = (s: string) => s.replace(/\*\*|__|`/g, '').replace(/^#+\s*/, '').trim();
+
+/** A question with options that an agent wrote as ordinary text, so that it can be answered by tapping all the same:
+ *  the message ends with a question to the user and a list of 2 to 6 choices. null for anything else, such as a
+ *  report that has a list in it. */
+export function parseProseQuestion(text: string): { questions: Question[]; rest: string } | null {
+  const lines = String(text ?? '').replace(/\r/g, '').trim().split('\n');
+  if (lines.some((l) => /^\s*(```|~~~)/.test(l))) return null;
+  // The last list in the message, and what comes after it.
+  let end = lines.length - 1;
+  while (end >= 0 && !ITEM.test(lines[end]) && !/^\s+\S/.test(lines[end])) end--;
+  const after = lines.slice(end + 1).map((l) => l.trim()).filter(Boolean);
+  if (end < 1 || after.length > 1 || (after[0] ?? '').length > 240) return null;
+  let start = end;
+  while (start > 0 && (ITEM.test(lines[start - 1]) || /^\s+\S/.test(lines[start - 1]) || (!lines[start - 1].trim() && start > 1 && ITEM.test(lines[start]) && (ITEM.test(lines[start - 2]) || /^\s+\S/.test(lines[start - 2]))))) start--;
+  if (!ITEM.test(lines[start])) return null;
+  const items: { text: string; more: string[] }[] = [];
+  const depth = ITEM.exec(lines[start])![1].length;
+  let lettered = true;
+  for (const l of lines.slice(start, end + 1)) {
+    const m = ITEM.exec(l);
+    if (m && m[1].length === depth) { items.push({ text: m[3], more: [] }); lettered &&= /^[A-Za-z]$/.test(m[2] ?? ''); }
+    else if (l.trim()) items.at(-1)!.more.push(plain(l.trim().replace(/^[-*•]\s+/, '')));
+  }
+  if (items.length < 2 || items.length > 6 || items.some((i) => /\?\W*$/.test(i.text))) return null; // several questions, not choices
+
+  // The question stands right before the list, or right after it.
+  const head = lines.slice(0, start).map((l) => l.trim());
+  while (head.length && !head.at(-1)) head.pop();
+  const before = plain(head.at(-1) ?? ''), last = plain(after[0] ?? '');
+  const yesNo = items.some((i) => /^\W*(yes|no)\b/i.test(i.text));
+  const asks = (s: string) => ASKS.test(s)
+    ? !OFFER.test(s.replace(/\b(which|what)\b.*/i, '')) && (lettered || (CHOICE.test(s) && (yesNo || /\b(which|what|how|where|when|who|or)\b/i.test(s))))
+    : /^(please )?(pick|choose|select)\b.*:$/i.test(s);
+  const lead = asks(before);
+  // After a list the question is mostly about the report above it ("Should I deploy?"), so there it has to ask which
+  // one, of a list that was brought up as choices.
+  if (!lead && !(ASKS.test(last) && asks(last) && /\b(which|prefer|pick|choose)\b/i.test(last) && /\b(options?|choices?|ways?|approach(es)?|alternatives?|ideas?|candidates?)\b.*:$/i.test(before))) return null;
+  const options = items.map((i) => {
+    const t = i.text.trim();
+    const m = /^\*\*(.+?)\*\*[\s:.–—-]*(.*)$/.exec(t) ?? /^(.{1,80}?)(?::\s+|\s+[–—-]\s+)(.+)$/.exec(t);
+    let label = plain(m ? m[1] : t).replace(/[:;,]$/, ''), description = [plain(m ? m[2] : ''), ...i.more].filter(Boolean).join(' ');
+    if (label.length > 110) { description = [label, description].filter(Boolean).join(' '); label = `${label.slice(0, 90).replace(/\s+\S*$/, '')}…`; }
+    return { label, description };
+  });
+  const questions = cleanQuestions({ question: lead ? before : last, options, multiSelect: /\b(all that apply|any that apply|one or more|pick any|choose any|select any|select all)\b/i.test(`${before} ${last}`) });
+  if (questions?.[0].options.length !== items.length) return null;
+  return { questions, rest: (lead ? head.slice(0, -1) : head).join('\n').trim() };
+}
+
 /** Answers from a client checked against the questions: one per question, picks limited to its options (one
  *  unless it is multi-select). null when a question is left without an answer. */
 export function cleanAnswers(qs: Question[], raw: any): Answer[] | null {
@@ -185,8 +243,8 @@ export function questionRules(tool: string | null = null): string {
     '```question',
     '{"question": "Which …?", "options": [{"label": "…", "description": "…"}, {"label": "…", "description": "…"}], "multiSelect": false}',
     '```',
-    'Do not ask any other way: no question written as plain text, no tool that leaves you waiting or sleeping for a reply inside your turn.',
-    'Ask only when it matters. For anything small, decide and say what you assumed.',
+    'The user answers by tapping an option, so every question to them goes this way, also when the task itself is to ask them something or to quiz them. Do not ask any other way: no question or list of choices written as plain text, no tool that leaves you waiting or sleeping for a reply inside your turn.',
+    'Unless the user wants to be asked, ask only when it matters. For anything small, decide and say what you assumed.',
   ].join('\n');
 }
 
