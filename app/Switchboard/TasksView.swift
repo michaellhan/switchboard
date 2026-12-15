@@ -383,6 +383,8 @@ struct TaskDetailView: View {
     @State private var opened: Set<String> = []
     /// The panel open beside the task: the side chat or its changes.
     @State private var panel: Panel?
+    /// A question typed after /btw, on its way into the side chat.
+    @State private var question: String?
     /// Said for a moment after something was copied.
     @State private var flash: String?
     /// False until the first load is drawn: nothing animates in on the way.
@@ -452,7 +454,7 @@ struct TaskDetailView: View {
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pane = $0 }
         .background(Theme.bg)
         .sheet(isPresented: Binding(get: { panel == .side && compact }, set: { if !$0, panel == .side { panel = nil } })) {
-            SideChat(task: id, messages: side, close: { panel = nil }, reload: { await load() })
+            SideChat(task: id, messages: side, question: $question, close: { panel = nil }, reload: { await load() })
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
         }
@@ -523,13 +525,37 @@ struct TaskDetailView: View {
         }
     }
 
+    /// What can be typed after a "/" in the reply box to do something on this screen (Commands.swift).
+    private func commands(_ t: TaskItem) -> [Command] {
+        var list = [Command(name: "btw", also: ["side", "sidechat"], says: "Ask in the side chat while the task carries on", icon: "bubble.left", takes: "question") { q in
+            question = q
+            if panel != .side { toggle(.side) }
+        }]
+        if t.diffStat != nil {
+            list.append(Command(name: "changes", also: ["diff"], says: "Show what it changed", icon: "plusminus") { _ in if panel != .changes { toggle(.changes) } })
+        }
+        if t.canRetry {
+            list.append(Command(name: "retry", says: "Run it again from here", icon: "arrow.clockwise") { _ in retry(t) })
+        }
+        list.append(Command(name: "new", also: ["clear"], says: "Start a new task", icon: "square.and.pencil", takes: "request") { text in
+            if !text.isEmpty { Drafts.set([Drafts.get(Drafts.new), text].filter { !$0.isEmpty }.joined(separator: "\n\n"), for: Drafts.new) }
+            go(.compose)
+        })
+        list.append(Command(name: "rename", says: "Name this task", icon: "pencil", takes: "name", must: true) { title in Task { await say { try await store.rename(id, to: title) } } })
+        list.append(Command(name: "copy", says: "Copy the conversation", icon: "doc.on.doc") { _ in copyTranscript() })
+        list.append(Command(name: "archive", says: "Put it away, or back in the list", icon: "archivebox") { _ in
+            Task { if await say({ try await store.archive(id, !t.archived) }) { note(t.archived ? "Back in the list" : "Archived") } }
+        })
+        return list + Command.panes(go)
+    }
+
     private func toggle(_ which: Panel) {
         withAnimation(still ? nil : .easeOut(duration: 0.2)) { panel = panel == which ? nil : which }
     }
 
     @ViewBuilder private func panelView(_ which: Panel) -> some View {
         switch which {
-        case .side: SideChat(task: id, messages: side, close: { toggle(.side) }, reload: { await load() })
+        case .side: SideChat(task: id, messages: side, question: $question, close: { toggle(.side) }, reload: { await load() })
         case .changes: ChangesPanel(task: id, stat: task?.diffStat, close: { toggle(.changes) })
         }
     }
@@ -617,7 +643,7 @@ struct TaskDetailView: View {
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 if let t = task {
-                    ReplyBox(task: t, returned: $returned, todos: todos, problem: sayProblem, run: { await say($0) }, sent: { chase += 1 })
+                    ReplyBox(task: t, returned: $returned, todos: todos, screen: commands(t), beside: panel != nil, note: { note($0) }, problem: sayProblem, run: { await say($0) }, sent: { chase += 1 })
                         .overlay(alignment: .top) { jump }
                         .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY.rounded() } action: { replyTop = $0 }
                 }

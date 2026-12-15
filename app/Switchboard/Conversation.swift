@@ -481,6 +481,12 @@ struct ReplyBox: View {
     @Binding var returned: SessionMessage?
     /// The agent's checklist, shown above the box while it works.
     var todos: [Todo] = []
+    /// The commands the task's screen carries out; the box adds the ones about its own message (Commands.swift).
+    var screen: [Command] = []
+    /// The side chat or the changes are open beside the task: the keyboard comes back here when they close.
+    var beside = false
+    /// Says something at the top of the pane for a moment.
+    var note: (String) -> Void = { _ in }
     let problem: String?
     /// Run a session call, show its error under the box and reload the task.
     let run: (() async throws -> Void) async -> Bool
@@ -496,8 +502,11 @@ struct ReplyBox: View {
     /// The files picked for this message.
     @StateObject private var uploads = Uploads()
     @StateObject private var suggest = Suggester()
+    @ObservedObject private var catalog = Catalog.shared
     /// A drag with files is over the box.
     @State private var dropping = false
+    /// The microphone is on.
+    @State private var hearing = false
     @FocusState private var typing: Bool
 
     private var live: Bool { task.isLive }
@@ -516,8 +525,8 @@ struct ReplyBox: View {
             }
             VStack(alignment: .leading, spacing: 8) {
                 AttachmentTray(uploads: uploads)
-                SuggestionList(suggest: suggest) { suggest.take($0, into: &draft) }
-                TextField(live ? "Message it while it works…" : task.planned ? "Ask for changes to the plan…" : "Follow up…",
+                SuggestionList(suggest: suggest) { take($0) }
+                TextField(hearing ? "Listening…" : live ? "Message it while it works…" : task.planned ? "Ask for changes to the plan…" : "Follow up…",
                           text: $draft, axis: .vertical)
                     .lineLimit(1...6)
                     .textFieldStyle(.plain)
@@ -531,16 +540,16 @@ struct ReplyBox: View {
                     .onSubmit {
                         typing = true
                         // Return takes the highlighted suggestion before it sends anything.
-                        if let item = suggest.picked { suggest.take(item, into: &draft) } else { Task { await send(now: false) } }
+                        if let item = suggest.picked { take(item) } else { Task { await send(now: false) } }
                     }
                     #endif
                 HStack(alignment: .bottom, spacing: 8) {
                     // The chips wrap onto a second row on a narrow screen rather than run out of the box.
                     Flow(spacing: 2, lineSpacing: 4) {
                         AttachButton(uploads: uploads)
-                        MicButton(text: $draft)
+                        MicButton(text: $draft, hearing: $hearing)
                         OptionsToggle(on: $more)
-                        if more { PromptsChip(text: $draft) }
+                        if more { PromptsChip(text: $draft, commands: commands) }
                         if more || (modePick ?? task.mode) != "ask" { modeChip }
                         if more || !(task.modelPin ?? "").isEmpty || !(task.effort ?? "").isEmpty { NextTurnChips(task: task, run: run) }
                     }
@@ -554,8 +563,12 @@ struct ReplyBox: View {
                 }
             }
             .padding(12)
-            .composerBox(focused: typing || dropping)
+            .composerBox(focused: typing || dropping, hearing: hearing)
             .takesAttachments(uploads, store: store, focused: typing, targeted: $dropping)
+            .keyboardHome($typing, away: beside)
+            #if os(macOS)
+            .onChange(of: beside) { if !beside { typing = true } }
+            #endif
             if let (text, tint) = footnote {
                 Text(text)
                     .font(.system(size: 12))
@@ -578,7 +591,7 @@ struct ReplyBox: View {
             putBack(m)
         }
         .task(id: task.id) { await Catalog.shared.load(store) }
-        .onChange(of: draft) { suggest.update(draft, repo: task.repo.isEmpty || ["folder", "ask", "none"].contains(task.repoMode ?? "") ? nil : task.repo, store: store) }
+        .onChange(of: draft) { suggest.update(draft, repo: task.repo.isEmpty || ["folder", "ask", "none"].contains(task.repoMode ?? "") ? nil : task.repo, commands: commands, store: store) }
         // The transcript fades out behind the top of the box instead of ending at a hard edge.
         .background {
             VStack(spacing: 0) {
@@ -638,14 +651,68 @@ struct ReplyBox: View {
     }
 
     private func send(now: Bool) async {
-        let text = trimmed, files = uploads.ids
         guard canSend, !sending else { return }
+        switch Slash.run($draft, Slash.open(commands, store.prompts)) {
+        case .ran: return
+        case .stuck(let why): note(why)
+        case .no: await post(trimmed, now: now)
+        }
+    }
+
+    /// Send a message, with the files picked for it and, from a command, another permission mode.
+    private func post(_ text: String, now: Bool = false, mode: String? = nil) async {
+        let files = uploads.ids
+        guard !text.isEmpty || !files.isEmpty, uploads.settled, !sending else { return }
         sending = true
         defer { sending = false }
-        guard await run({ try await store.message(task: task.id, text: text, how: now && live ? "now" : "queue", attachments: files) }) else { return }
+        guard await run({ try await store.message(task: task.id, text: text, how: now && live ? "now" : "queue", mode: mode, attachments: files) }) else {
+            // A command had already emptied the box.
+            if trimmed.isEmpty { draft = text }
+            return
+        }
         if trimmed == text { draft = "" }
         uploads.clear()
         sent()
+    }
+
+    // MARK: Commands (Commands.swift; the dashboard's are in web/commands.js)
+
+    private var commands: [Command] {
+        let first = ["btw", "changes"], vendor = task.vendor ?? task.vendorPin ?? ""
+        var list = screen.filter { $0.name == "btw" }
+        if live {
+            list.append(Command(name: "now", says: "Send it now, not after the current step", icon: "bolt.horizontal", takes: "message", must: true) { text in Task { await post(text, now: true) } })
+            list.append(Command(name: "stop", says: "Stop the task", icon: "stop.circle") { _ in Task { await stop() } })
+        }
+        list += screen.filter { $0.name == "changes" }
+        list += Command.modes(takes: "message") { mode, text in
+            if !text.isEmpty { Task { await post(text, mode: mode) }; return }
+            setMode(mode, from: modePick ?? task.mode)
+            let name = Modes.name[mode] ?? mode
+            note("\(name.prefix(1).uppercased())\(name.dropFirst()) from the next turn")
+        }
+        if let v = catalog.vendor(vendor), !v.models.isEmpty {
+            list.append(Command(name: "model", says: "The model for the next turn", icon: "cpu", takes: "name", must: true, choices: {
+                (v.extra ? [] : [Command.Choice(value: "", label: "Auto model")]) + v.models.map { Command.Choice(value: $0.id, label: $0.id) }
+            }) { model in next(model.isEmpty ? "Auto model" : model) { try await store.setNext(task: task.id, model: model) } })
+        }
+        let efforts = catalog.efforts(for: vendor)
+        if !efforts.isEmpty {
+            list.append(Command(name: "effort", says: "How hard it thinks from the next turn on", icon: "dial.medium", takes: "level", must: true, choices: {
+                ([""] + efforts).map { Command.Choice(value: $0, label: Efforts.name($0)) }
+            }) { effort in next(Efforts.name(effort)) { try await store.setNext(task: task.id, effort: effort) } })
+        }
+        return list + screen.filter { !first.contains($0.name) }
+    }
+
+    private func next(_ what: String, _ call: @escaping () async throws -> Void) {
+        Task { if await run(call) { note("\(what) from the next turn") } }
+    }
+
+    private func take(_ item: Suggester.Item) {
+        // Before the command runs: /btw hands the keyboard to the side chat.
+        typing = true
+        suggest.take(item, in: $draft)
     }
 
     private func stop() async {
@@ -670,6 +737,8 @@ struct SideChat: View {
     @EnvironmentObject var store: Store
     let task: Int
     let messages: [SessionMessage]
+    /// What came with /btw: asked as soon as the chat is there. Empty, the question is still to be typed.
+    @Binding var question: String?
     let close: () -> Void
     let reload: () async -> Void
     @State private var draft = ""
@@ -707,9 +776,17 @@ struct SideChat: View {
         }
         .background(Theme.bg)
         .draft($draft, key: Drafts.side(task))
+        .onChange(of: question, initial: true) {
+            guard let q = question else { return }
+            // Cleared a moment later: the panel that holds it is still being put up.
+            Task {
+                question = nil
+                if q.isEmpty { typing = true } else { await ask(q) }
+            }
+        }
+        .keyboardHome($typing)
         #if os(macOS)
         .onExitCommand(perform: close)
-        .onAppear { typing = true }
         #endif
     }
 
@@ -788,9 +865,11 @@ struct SideChat: View {
         .padding(.bottom, 12)
     }
 
-    private func ask() async {
-        let text = trimmed
-        guard !text.isEmpty, !sending else { return }
+    private func ask(_ asked: String? = nil) async {
+        let text = asked ?? trimmed
+        guard !text.isEmpty else { return }
+        // One is still on its way: this one waits in the box.
+        guard !sending else { if asked != nil, trimmed.isEmpty { draft = text }; return }
         sending = true
         defer { sending = false }
         do {
@@ -798,6 +877,7 @@ struct SideChat: View {
             if trimmed == text { draft = "" }
             problem = nil
         } catch {
+            if trimmed.isEmpty { draft = text }
             problem = error.localizedDescription
         }
         await reload()

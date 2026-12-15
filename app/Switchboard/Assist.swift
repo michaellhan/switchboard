@@ -1,7 +1,7 @@
 import SwiftUI
 
-// Help with writing in the two composers: drafts that survive a restart, saved prompts behind a "/" chip,
-// files offered as "@" is typed, and the agent's checklist above the reply box.
+// Help with writing in the two composers: drafts that survive a restart, commands (Commands.swift) and saved prompts
+// behind a "/", files offered as "@" is typed, and the agent's checklist above the reply box.
 
 // MARK: Drafts
 
@@ -32,17 +32,30 @@ extension View {
 
 // MARK: Suggestions as you type
 
-/// What a composer offers above its text while a "@file" or a "/prompt" is being typed.
+/// What a composer offers above its text while a "@file", a "/command" or a "/prompt" is being typed.
 @MainActor
 final class Suggester: ObservableObject {
     struct Item: Identifiable, Equatable {
+        enum Kind: Equatable {
+            case file
+            /// The saved prompt's whole text.
+            case prompt(String)
+            case command
+            /// One of the things a command picks from: the command's name, and the value.
+            case choice(String, String)
+            /// A command with its text being typed: a line that says what Return will do, not something to take.
+            case hint
+        }
+
         let id: String
-        /// A file's path, or a saved prompt's name.
+        let kind: Kind
+        /// A file's path; a command's, a saved prompt's or a choice's name.
         let title: String
-        /// The start of a saved prompt's text; empty for a file.
-        let detail: String
-        /// The saved prompt's whole text; nil for a file.
-        let prompt: String?
+        /// What a command takes, in a word.
+        var takes = ""
+        /// The start of a saved prompt's text, or what a command does; empty for a file.
+        var detail = ""
+        var icon = "doc"
     }
 
     static let most = 8
@@ -50,11 +63,16 @@ final class Suggester: ObservableObject {
     @Published private(set) var items: [Item] = []
     @Published private(set) var index = 0
     private var job: Task<Void, Never>?
+    /// The box's commands, as of the last look.
+    private var commands: [Command] = []
     /// The text Escape closed the list on: it stays closed until the text changes.
     private var closedOn: String?
 
     var open: Bool { !items.isEmpty }
-    var picked: Item? { items.indices.contains(index) ? items[index] : nil }
+    /// The choice Return takes.
+    var picked: Item? { items.indices.contains(index) && !hinting ? items[index] : nil }
+    /// The list is only a line about the command being typed.
+    var hinting: Bool { items.first?.kind == .hint }
 
     /// The "@partial" a text ends with: what was typed after the "@", and where the "@" starts.
     static func mention(in text: String) -> (query: String, at: String.Index)? {
@@ -72,14 +90,25 @@ final class Suggester: ObservableObject {
     }
 
     /// Look again after the text changed. `repo` is the project whose files "@" offers; nil offers none.
-    func update(_ text: String, repo: String?, store: Store) {
+    func update(_ text: String, repo: String?, commands all: [Command], store: Store) {
         job?.cancel()
         job = nil
+        commands = Slash.open(all, store.prompts)
         if text == closedOn { return }
         closedOn = nil
         if let q = Self.slash(in: text) {
-            let found = store.prompts.filter { q.isEmpty || $0.name.lowercased().contains(q) }.prefix(Self.most)
-            show(found.map { Item(id: "p\($0.id)", title: $0.name, detail: String($0.text.prefix(120)), prompt: $0.text) })
+            let found = store.prompts.filter { q.isEmpty || $0.name.lowercased().contains(q) }
+            show(Slash.find(q, commands).map(Self.row)
+                + found.map { Item(id: "p\($0.id)", kind: .prompt($0.text), title: $0.name, detail: String($0.text.prefix(120)), icon: "text.quote") })
+        } else if let (name, rest) = Slash.split(text), let rest, let c = commands.first(where: { $0.takes != nil && $0.named(name) }) {
+            // The name is there and something follows it: its choices, or a line that says what Return will do.
+            if let choices = c.choices {
+                show(Slash.match(rest, choices()).map { Item(id: "c\($0.value)", kind: .choice(c.name, $0.value), title: $0.label, detail: $0.note, icon: c.icon) })
+            } else {
+                var row = Self.row(c)
+                row = Item(id: "h" + row.id, kind: .hint, title: row.title, takes: row.takes, detail: row.detail, icon: row.icon)
+                show([row])
+            }
         } else if let repo, !repo.isEmpty, let m = Self.mention(in: text) {
             job = Task { [weak self] in
                 // A moment after typing stops, so a fast typist asks once.
@@ -87,16 +116,22 @@ final class Suggester: ObservableObject {
                 guard !Task.isCancelled else { return }
                 let files = (try? await store.files(repo: repo, matching: m.query)) ?? []
                 guard !Task.isCancelled else { return }
-                self?.show(files.prefix(Self.most).map { Item(id: "f" + $0, title: $0, detail: "", prompt: nil) })
+                self?.show(files.prefix(Self.most).map { Item(id: "f" + $0, kind: .file, title: $0) })
             }
         } else {
             show([])
         }
     }
 
+    private static func row(_ c: Command) -> Item {
+        Item(id: "/" + c.name, kind: .command, title: "/" + c.name, takes: c.takes ?? "", detail: c.says, icon: c.icon)
+    }
+
     private func show(_ next: [Item]) {
-        if next != items { items = next }
-        if index >= next.count { index = 0 }
+        guard next != items else { return }
+        // The best match is first: a list that changed starts there.
+        items = next
+        index = 0
     }
 
     func move(_ by: Int) {
@@ -104,20 +139,38 @@ final class Suggester: ObservableObject {
         index = (index + by + items.count) % items.count
     }
 
-    /// Put a choice into the text: a file replaces the "@partial" with "@path ", a prompt replaces it all.
-    func take(_ item: Item, into text: inout String) {
-        if let prompt = item.prompt {
-            text = prompt
-        } else if let m = Self.mention(in: text) {
-            text = String(text[..<m.at]) + "@" + item.title + " "
+    /// Take a choice: a file replaces the "@partial" with "@path ", a prompt replaces all of the text, and a command is
+    /// done. A command that still needs something is put in the box to be finished; with Tab, so is one that could take more.
+    func take(_ item: Item, in text: Binding<String>, tab: Bool = false) {
+        let command = { (name: String) in self.commands.first { $0.name == name } }
+        var then: () -> Void = {}
+        switch item.kind {
+        case .hint: return
+        case .file:
+            let typed = text.wrappedValue
+            if let m = Self.mention(in: typed) { text.wrappedValue = String(typed[..<m.at]) + "@" + item.title + " " }
+        case .prompt(let prompt):
+            text.wrappedValue = prompt
+        case .command:
+            guard let c = command(String(item.title.dropFirst())) else { return }
+            if c.must || (tab && c.takes != nil) {
+                // Not closed on this text: what it can take is listed next.
+                close(on: nil)
+                text.wrappedValue = "/\(c.name) "
+                return
+            }
+            text.wrappedValue = ""
+            then = { c.run("") }
+        case .choice(let name, let value):
+            guard let c = command(name) else { return }
+            text.wrappedValue = ""
+            then = { c.run(value) }
         }
-        job?.cancel()
-        items = []
-        index = 0
-        closedOn = text
+        close(on: text.wrappedValue)
+        then()
     }
 
-    func close(on text: String) {
+    func close(on text: String?) {
         job?.cancel()
         items = []
         index = 0
@@ -133,35 +186,65 @@ struct SuggestionList: View {
     var body: some View {
         if suggest.open {
             VStack(alignment: .leading, spacing: 1) {
-                ForEach(Array(suggest.items.enumerated()), id: \.element.id) { i, item in
-                    Button { pick(item) } label: {
-                        HStack(spacing: 8) {
-                            Image(systemName: item.prompt == nil ? "doc" : "text.quote")
-                                .font(.system(size: 11))
-                                .foregroundStyle(Theme.muted)
-                                .frame(width: 14)
-                            if item.prompt == nil {
-                                Text(item.title).font(.system(size: 12.5, design: .monospaced)).lineLimit(1).truncationMode(.head)
-                            } else {
-                                Text("/" + item.title).font(.system(size: 13, weight: .medium)).lineLimit(1).layoutPriority(1)
-                                Text(item.detail).font(.system(size: 12.5)).foregroundStyle(Theme.muted).lineLimit(1)
-                            }
-                            Spacer(minLength: 0)
-                        }
-                        .foregroundStyle(Theme.text)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, Theme.tap - 1)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Theme.text.opacity(i == suggest.index ? 0.07 : 0), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        .contentShape(Rectangle())
+                // A long list scrolls, with the half row at its foot to say so.
+                if suggest.items.count > Suggester.most {
+                    ScrollViewReader { proxy in
+                        ScrollView { rows }
+                            .frame(height: Self.row * (CGFloat(Suggester.most) - 0.5))
+                            .onChange(of: suggest.picked?.id) { if let id = suggest.picked?.id { proxy.scrollTo(id) } }
                     }
-                    .buttonStyle(.plain)
+                } else {
+                    rows
                 }
             }
             .padding(.bottom, 6)
             .overlay(alignment: .bottom) { Rectangle().fill(Theme.rule).frame(height: 1) }
+            .accessibilityElement(children: .contain)
             .accessibilityLabel("Suggestions")
         }
+    }
+
+    #if os(macOS)
+    private static let row: CGFloat = 28
+    #else
+    private static let row: CGFloat = 42
+    #endif
+
+    private var rows: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(suggest.items.enumerated()), id: \.element.id) { i, item in
+                Button { pick(item) } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: item.icon)
+                            .font(.system(size: 11))
+                            .foregroundStyle(Theme.muted)
+                            .frame(width: 14)
+                        if item.kind == .file {
+                            Text(item.title).font(.system(size: 12.5, design: .monospaced)).lineLimit(1).truncationMode(.head)
+                        } else {
+                            name(item).lineLimit(1).layoutPriority(1)
+                            Text(item.detail).font(.system(size: 12.5)).foregroundStyle(Theme.muted).lineLimit(1)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .foregroundStyle(Theme.text)
+                    .padding(.horizontal, 8)
+                    .frame(maxWidth: .infinity, minHeight: Self.row, alignment: .leading)
+                    .background(Theme.text.opacity(i == suggest.index && item.kind != .hint ? 0.07 : 0), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .allowsHitTesting(item.kind != .hint)
+                .id(item.id)
+            }
+        }
+    }
+
+    private func name(_ item: Suggester.Item) -> Text {
+        var slash = ""
+        if case .prompt = item.kind { slash = "/" }
+        let title = Text(slash + item.title).font(.system(size: 13, weight: .medium))
+        return item.takes.isEmpty ? title : title + Text(" " + item.takes).font(.system(size: 13)).foregroundStyle(Theme.faint)
     }
 }
 
@@ -170,18 +253,18 @@ extension View {
     /// the composer's own: it takes the highlighted one before it sends.)
     func suggestionKeys(_ suggest: Suggester, text: Binding<String>) -> some View {
         self.onKeyPress(.downArrow) {
-            guard suggest.open else { return .ignored }
+            guard suggest.open, !suggest.hinting else { return .ignored }
             suggest.move(1)
             return .handled
         }
         .onKeyPress(.upArrow) {
-            guard suggest.open else { return .ignored }
+            guard suggest.open, !suggest.hinting else { return .ignored }
             suggest.move(-1)
             return .handled
         }
         .onKeyPress(.tab) {
-            guard let item = suggest.picked else { return .ignored }
-            suggest.take(item, into: &text.wrappedValue)
+            guard let item = suggest.picked else { return suggest.hinting ? .handled : .ignored }
+            suggest.take(item, in: text, tab: true)
             return .handled
         }
         .onKeyPress(.escape) {
@@ -194,10 +277,12 @@ extension View {
 
 // MARK: Saved prompts
 
-/// The "/" chip in a composer: prompts kept to use again. Picking one puts its text in the composer.
+/// The "/" chip in a composer: its commands, and prompts kept to use again. Picking a prompt puts its text in the
+/// composer; picking a command does it, or puts it in front of what is typed when it takes that.
 struct PromptsChip: View {
     @EnvironmentObject var store: Store
     @Binding var text: String
+    let commands: [Command]
     @State private var saving = false
     @State private var name = ""
     @State private var problem: String?
@@ -207,11 +292,24 @@ struct PromptsChip: View {
 
     var body: some View {
         Menu {
-            if store.prompts.isEmpty {
-                Text("No saved prompts yet")
-            } else {
-                ForEach(store.prompts) { p in
-                    Button(p.name) { insert(p) }
+            Section("Commands") {
+                ForEach(Slash.open(commands, store.prompts), id: \.name) { c in
+                    if let choices = c.choices {
+                        Menu {
+                            ForEach(choices(), id: \.value) { o in Button(o.label) { c.run(o.value) } }
+                        } label: { Label("/\(c.name)", systemImage: c.icon) }
+                    } else {
+                        Button { pick(c) } label: { Label("/\(c.name)", systemImage: c.icon) }.help(c.says)
+                    }
+                }
+            }
+            Section("Saved prompts") {
+                if store.prompts.isEmpty {
+                    Text("No saved prompts yet")
+                } else {
+                    ForEach(store.prompts) { p in
+                        Button(p.name) { insert(p) }
+                    }
                 }
             }
             Divider()
@@ -241,8 +339,8 @@ struct PromptsChip: View {
         .fixedSize()
         .background(Theme.text.opacity(over ? 0.07 : 0), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
         .onPointer { over = $0 }
-        .help("Saved prompts")
-        .accessibilityLabel("Saved prompts")
+        .help("Commands and saved prompts (or type /)")
+        .accessibilityLabel("Commands and saved prompts")
         .task { await store.loadPrompts() }
         .alert("Save this prompt", isPresented: $saving) {
             TextField("Name, like review", text: $name)
@@ -259,6 +357,16 @@ struct PromptsChip: View {
             Button("OK", role: .cancel) {}
         } message: {
             Text(problem ?? "")
+        }
+    }
+
+    private func pick(_ c: Command) {
+        let typed = Slash.split(text) == nil && text != "/" ? trimmed : ""
+        if c.must || (c.takes != nil && !typed.isEmpty) {
+            text = "/\(c.name) \(typed)"
+        } else {
+            if typed.isEmpty { text = "" }
+            c.run("")
         }
     }
 

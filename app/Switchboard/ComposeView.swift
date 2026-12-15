@@ -13,6 +13,8 @@ struct ComposeView: View {
     @State private var cls = ""
     @State private var vendor = ""
     @State private var model = ""
+    /// The model /model picked along with another vendor, for when the vendor's own change has gone through.
+    @State private var modelNext: String?
     /// How hard it thinks: "" = the vendor's own default.
     @State private var effort = ""
     @ObservedObject private var catalog = Catalog.shared
@@ -34,6 +36,8 @@ struct ComposeView: View {
     @StateObject private var suggest = Suggester()
     /// A drag with files is over the box.
     @State private var dropping = false
+    /// The microphone is on.
+    @State private var hearing = false
     /// Race or split ("" for neither), and whether a race waits for a go-ahead after the judge picks.
     @State private var multi = ""
     @State private var raceAsk = false
@@ -90,8 +94,10 @@ struct ComposeView: View {
         guard runVendor.isEmpty || runVendor == "claude" else { return [] }
         return toolsPick ?? (trimmed.isEmpty ? [] : plan?.tools ?? [])
     }
-    private var trimmed: String { prompt.trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var ready: Bool { !trimmed.isEmpty && newOk && (runExtra == nil || !(runModel ?? "").isEmpty) && uploads.settled }
+    private var typed: String { prompt.trimmingCharacters(in: .whitespacesAndNewlines) }
+    /// The request as it will run: without a command in front of it.
+    private var trimmed: String { Slash.bare(prompt, commands) }
+    private var ready: Bool { !typed.isEmpty && newOk && (runExtra == nil || !(runModel ?? "").isEmpty) && uploads.settled }
     private var newClean: String { newName.trimmingCharacters(in: .whitespaces).lowercased() }
     private var newOk: Bool { repo != "new" || newClean.range(of: "^[a-z]+/[a-z0-9][a-z0-9-]{0,39}$", options: .regularExpression) != nil }
     private var repoLabel: String {
@@ -137,12 +143,13 @@ struct ComposeView: View {
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #else
-        .onAppear { typing = true }
+        .keyboardHome($typing)
         #endif
         .draft($prompt, key: Drafts.new)
-        .onChange(of: prompt) { suggest.update(prompt, repo: mentionRepo, store: store) }
+        .onChange(of: prompt) { suggest.update(prompt, repo: mentionRepo, commands: commands, store: store) }
         .onChange(of: vendor) {
-            model = extra?.ordered.first ?? ""
+            model = modelNext ?? extra?.ordered.first ?? ""
+            modelNext = nil
             if !efforts.contains(effort) { effort = "" }
         }
         .task { await catalog.load(store) }
@@ -169,9 +176,9 @@ struct ComposeView: View {
     private var composer: some View {
         VStack(alignment: .leading, spacing: 8) {
             AttachmentTray(uploads: uploads)
-            SuggestionList(suggest: suggest) { suggest.take($0, into: &prompt) }
+            SuggestionList(suggest: suggest) { take($0) }
             // Return runs it on a Mac (Option-Return for a new line); on an iPhone Return is a new line and the button runs it.
-            TextField("Fix the nav overlap on the website's mobile menu…", text: $prompt, axis: .vertical)
+            TextField(hearing ? "Listening…" : "Fix the nav overlap on the website's mobile menu…", text: $prompt, axis: .vertical)
                 .lineLimit(Self.lines)
                 .textFieldStyle(.plain)
                 .font(Theme.prose)
@@ -184,16 +191,16 @@ struct ComposeView: View {
                 .onSubmit {
                     typing = true
                     // Return takes the highlighted suggestion before it runs anything.
-                    if let item = suggest.picked { suggest.take(item, into: &prompt) } else if ready, !busy { Task { await run() } }
+                    if let item = suggest.picked { take(item) } else { submit() }
                 }
                 #endif
             HStack(alignment: .bottom, spacing: 8) {
                 // The chips wrap onto a second row rather than run out of the box.
                 Flow(spacing: 2, lineSpacing: 4) {
                         AttachButton(uploads: uploads)
-                        MicButton(text: $prompt)
+                        MicButton(text: $prompt, hearing: $hearing)
                         OptionsToggle(on: $more)
-                        if more { PromptsChip(text: $prompt) }
+                        if more { PromptsChip(text: $prompt, commands: commands) }
                         if more || !repo.isEmpty {
                         menu(repoIcon, repoLabel, selection: $repo) {
                             Text("Auto project").tag("")
@@ -268,7 +275,7 @@ struct ComposeView: View {
                         if multiOk, more || !multi.isEmpty { MultiChips(pick: $multi, ask: $raceAsk) }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                Button { Task { await run() } } label: { SendFace(ready: ready, busy: busy) }
+                Button { submit() } label: { SendFace(ready: ready, busy: busy) }
                 .buttonStyle(.plain)
                 .disabled(!ready || busy)
                 .keyboardShortcut(.return, modifiers: .command)
@@ -276,7 +283,7 @@ struct ComposeView: View {
             }
         }
         .padding(12)
-        .composerBox(focused: typing || dropping)
+        .composerBox(focused: typing || dropping, hearing: hearing)
         .takesAttachments(uploads, store: store, focused: typing, targeted: $dropping)
     }
 
@@ -378,13 +385,76 @@ struct ComposeView: View {
 
     private func pretty(_ cls: String) -> String { cls.replacingOccurrences(of: "_", with: " ") }
 
+    // MARK: Commands (Commands.swift; the dashboard's are in web/commands.js)
+
+    private var commands: [Command] {
+        var list = [Command(name: "btw", also: ["side", "sidechat"], says: "A quick question: it answers here and touches no project", icon: "bubble.left", takes: "question", must: true) {
+            repo = "none"
+            then($0)
+        }]
+        list += Command.modes(takes: "request") { savedMode = $0; then($1) }
+        list.append(Command(name: "project", also: ["repo"], says: "Pick the project", icon: "folder", takes: "name", must: true, choices: {
+            [Command.Choice(value: "", label: "Auto project"), Command.Choice(value: "none", label: "No repo"), Command.Choice(value: "new", label: "New project…")]
+                + (store.tasks?.repos ?? []).map { Command.Choice(value: $0, label: $0) } + folders.map { Command.Choice(value: "folder:\($0)", label: "All of \($0)") }
+        }) { repo = $0 })
+        list.append(Command(name: "model", says: "Pick who runs it and on which model", icon: "cpu", takes: "name", must: true, choices: { models }) { pick(model: $0) })
+        if !efforts.isEmpty {
+            list.append(Command(name: "effort", says: "How hard it thinks", icon: "dial.medium", takes: "level", must: true, choices: {
+                ([""] + efforts).map { Command.Choice(value: $0, label: Efforts.name($0)) }
+            }) { effort = $0 })
+        }
+        if multiOk {
+            list.append(Command(name: "race", says: "Two agents each try it and a third picks the better one", icon: "flag.checkered", takes: "request") { multi = "race"; then($0) })
+            list.append(Command(name: "split", says: "Break a big task into parts built side by side", icon: "square.split.2x1", takes: "request") { multi = "split"; then($0) })
+        }
+        return list + Command.panes(go)
+    }
+
+    /// Every vendor's models, as "vendor/model".
+    private var models: [Command.Choice] {
+        [Command.Choice(value: "", label: "Auto by quota")]
+            + catalog.vendors.filter { !$0.extra }.flatMap { v in v.models.map { Command.Choice(value: "\(v.id)/\($0.id)", label: $0.id, note: Names.vendor(v.id, store.state)) } }
+            + extras.flatMap { e in e.source.ordered.map { Command.Choice(value: "\(e.id)/\($0)", label: $0, note: e.source.name) } }
+    }
+
+    private func pick(model choice: String) {
+        let parts = choice.split(separator: "/", maxSplits: 1).map(String.init)
+        let who = parts.first ?? "", which = parts.count > 1 ? parts[1] : ""
+        unc = false
+        if who == vendor { model = which } else {
+            modelNext = which
+            vendor = who
+        }
+    }
+
+    /// A choice for the task, then off it goes when the request came with it.
+    private func then(_ text: String) {
+        guard !text.isEmpty else { return }
+        prompt = text
+        submit()
+    }
+
+    private func take(_ item: Suggester.Item) {
+        suggest.take(item, in: $prompt)
+        typing = true
+    }
+
+    private func submit() {
+        guard !busy else { return }
+        switch Slash.run($prompt, Slash.open(commands, store.prompts)) {
+        case .ran: problem = nil
+        case .stuck(let why): problem = why
+        case .no: if ready { Task { await run() } }
+        }
+    }
+
     private func run() async {
         busy = true
         defer { busy = false }
         do {
             let picked: Any
             if let pick = toolsPick { picked = pick.isEmpty ? "none" as Any : pick as Any } else { picked = "auto" }
-            let made = try await store.submit(repo: repo == "new" ? "new:" + newClean : repo, prompt: trimmed, cls: cls, vendor: runVendor, model: runModel,
+            let made = try await store.submit(repo: repo == "new" ? "new:" + newClean : repo, prompt: typed, cls: cls, vendor: runVendor, model: runModel,
                                               effort: efforts.contains(effort) ? effort : nil, uncensored: uncAuto, mode: mode, tools: picked, attachments: uploads.ids, extra: Multi.body(multiPick, ask: raceAsk))
             prompt = ""
             multi = ""

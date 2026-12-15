@@ -45,7 +45,7 @@
   const MIC = '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><rect x="6" y="1.5" width="4" height="8" rx="2"/><path d="M3.5 7.5a4.5 4.5 0 0 0 9 0M8 12v2.5"/></svg>';
   const WHY = { 'not-allowed': 'The browser didn\'t allow the microphone', 'service-not-allowed': 'The browser didn\'t allow dictation on this page', 'audio-capture': 'No microphone was found',
     network: 'The browser\'s dictation service couldn\'t be reached', 'language-not-supported': 'This browser can\'t take dictation in your language' };
-  let live = null; // the dictation in progress: { ta, btn, rec, prefix, suffix, from, cut, count, open, wrote, watch }
+  let live = null; // the dictation in progress: { ta, btn, rec, prefix, suffix, from, cut, count, open, wrote, watch, quiet }
 
   // Where the words go: at the cursor (replacing a selection), as the box stands now. `typed`: the user typed in
   // the middle of a phrase, so the rest of that phrase follows what they typed.
@@ -62,29 +62,51 @@
     s.ta.setSelectionRange(head.length, head.length);
     s.ta.dispatchEvent(new Event('input', { bubbles: true })); // the box grows, the draft is kept, Send wakes up
   }
-  function face(s, on) {
-    s.btn.classList.toggle('on', on);
-    s.btn.setAttribute('aria-pressed', String(on));
-    s.btn.title = on ? 'Listening. Click or press Esc to stop' : 'Dictate (click, or hold while you talk)';
+  // How the button and its box look. '' : a plain microphone, nothing is listening. 'starting': pressed, but no audio
+  // is taken yet (the browser may be asking). 'listening': the microphone is open, so the button is red and says so,
+  // the box is outlined and an empty one reads "Listening…". The bars only move while something is heard.
+  const LOOK = { '': ['Dictate', 'Dictate (click, or hold while you talk)'], starting: ['Starting…', 'Starting the microphone. Click or press Esc to stop'],
+    listening: ['Listening', 'The microphone is on. Click or press Esc to stop'] };
+  function face(s, look) {
+    const box = s.ta.closest('.composer'), [label, title] = LOOK[look];
+    clearTimeout(s.quiet);
+    s.btn.classList.remove('heard');
+    s.btn.classList.toggle('on', !!look);
+    s.btn.classList.toggle('live', look === 'listening');
+    s.btn.querySelector('.says').textContent = look ? label : '';
+    s.btn.setAttribute('aria-label', look ? `${label}. Stop dictation` : label);
+    s.btn.title = title;
+    box.classList.toggle('hearing', look === 'listening');
+    s.ta.placeholder = look === 'listening' ? 'Listening…' : s.ta.dataset.hint;
+  }
+  // Something was heard: the bars move, and settle when nothing more comes.
+  function heard(s) {
+    if (live !== s || s.stopping) return;
+    s.btn.classList.add('heard');
+    clearTimeout(s.quiet);
+    s.quiet = setTimeout(() => s.btn.classList.remove('heard'), 900);
   }
   // Stop listening. What was already heard still arrives and is written; the session ends when the browser says so.
   function stop() {
     const s = live;
     if (!s || s.stopping) return;
     s.stopping = true;
-    face(s, false);
+    face(s, '');
     clearInterval(s.watch);
     try { s.rec.stop(); } catch { live = null; }
   }
   async function start(ta, btn) {
-    if (live) { const old = live; live = null; clearInterval(old.watch); face(old, false); try { old.rec.abort(); } catch {} }
+    if (live) { const old = live; live = null; clearInterval(old.watch); face(old, ''); try { old.rec.abort(); } catch {} }
     const rec = new SR(), s = live = { ta, btn, rec, count: 0, open: -1 };
     rec.continuous = true; rec.interimResults = true; rec.lang = navigator.language || 'en-US';
     if (document.activeElement !== ta) ta.focus();
     anchor(s);
-    face(s, true);
+    face(s, 'starting');
+    rec.onaudiostart = () => { if (live === s && !s.stopping) face(s, 'listening'); };
+    rec.onsoundstart = rec.onspeechstart = () => heard(s);
     rec.onresult = (e) => {
       if (live !== s) return;
+      heard(s);
       // The box changed under us: emptied means the message was sent; anything else, carry on from its end.
       if (ta.value !== s.wrote) { if (!ta.value.trim()) { stop(); return; } ta.setSelectionRange(ta.value.length, ta.value.length); s.count = e.resultIndex; anchor(s); }
       let said = '';
@@ -95,22 +117,22 @@
       write(s, said);
     };
     rec.onerror = (e) => { if (WHY[e.error]) toast(WHY[e.error]); };
-    rec.onend = () => { if (live === s) live = null; clearInterval(s.watch); face(s, false); };
+    rec.onend = () => { if (live === s) live = null; clearInterval(s.watch); if (!live || live.btn !== btn) face(s, ''); };
     // A message sent while it listens empties the box without a keystroke: that ends it too.
     s.watch = setInterval(() => { if (live !== s) clearInterval(s.watch); else if (ta.value !== s.wrote && !ta.value.trim()) stop(); }, 300);
     try {
       if (typeof SR.available === 'function' && (await SR.available({ langs: [rec.lang], processLocally: true })) === 'available') rec.processLocally = true;
     } catch {}
     if (live !== s || s.stopping) { if (live === s) live = null; clearInterval(s.watch); return; }
-    try { rec.start(); } catch { live = null; clearInterval(s.watch); face(s, false); toast('Dictation couldn\'t start'); }
+    try { rec.start(); } catch { live = null; clearInterval(s.watch); face(s, ''); toast('Dictation couldn\'t start'); }
   }
 
   function addMic(w, ta) {
     const btn = document.createElement('button');
     btn.type = 'button'; btn.className = 'ghost sq mic'; btn.id = 'mic-' + w;
-    btn.setAttribute('aria-label', 'Dictate'); btn.setAttribute('aria-pressed', 'false');
-    btn.title = 'Dictate (click, or hold while you talk)';
-    btn.innerHTML = MIC;
+    btn.innerHTML = `${MIC}<span class="bars" aria-hidden="true"><span></span><span></span><span></span><span></span></span><span class="says"></span>`;
+    ta.dataset.hint = ta.placeholder; // what the empty box says when it isn't listening (drawReply changes it)
+    [, btn.title] = LOOK['']; btn.setAttribute('aria-label', LOOK[''][0]);
     $('file-' + w).after(btn);
     const mine = () => live && live.btn === btn && !live.stopping;
     // A press starts it at once, so holding the button works: let go after more than half a second and it stops.

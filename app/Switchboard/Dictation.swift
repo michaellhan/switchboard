@@ -19,8 +19,10 @@ final class Dictation: ObservableObject {
 
     /// The button that is listening, if any.
     @Published private(set) var owner: UUID?
-    /// How loud the microphone is right now, 0 to 1 (for the button's ring).
+    /// How loud the microphone is right now, 0 to 1 (for the button's bars).
     @Published private(set) var level: Double = 0
+    /// Sound is coming in from the microphone: true from the first of it, not from the press.
+    @Published private(set) var capturing = false
     /// Why it didn't start or stopped, for the button that asked. Cleared when read or on the next start.
     @Published var problem: String?
     /// The button `problem` is for.
@@ -81,7 +83,11 @@ final class Dictation: ObservableObject {
             guard format.sampleRate > 0, format.channelCount > 0 else { return fail("No microphone was found.") }
             input.removeTap(onBus: 0)
             Self.tap(input, format: format, feed: feed) { [weak self] loud in
-                Task { @MainActor in if self?.owner != nil { self?.level = loud } }
+                Task { @MainActor in
+                    guard let self, self.owner != nil else { return }
+                    self.level = loud
+                    if !self.capturing { self.capturing = true }
+                }
             }
             engine.prepare()
             try engine.start()
@@ -109,6 +115,7 @@ final class Dictation: ObservableObject {
         task = nil
         target = nil
         level = 0
+        capturing = false
         #if os(iOS)
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         #endif
@@ -294,9 +301,12 @@ private extension UIResponder {
 #endif
 
 /// The microphone in a composer, next to the paperclip. Tap to start, tap again (or Esc) to stop; or hold it
-/// while talking and let go. While it listens it is filled in, with a ring that follows the voice.
+/// while talking and let go. Off, it is an outline like the buttons beside it. Pressed, it widens and says
+/// "Starting…"; once sound comes in it is solid red and says "Listening", with bars that follow the voice.
 struct MicButton: View {
     @Binding var text: String
+    /// The microphone is on for this box, which then outlines itself.
+    @Binding var hearing: Bool
     @ObservedObject private var dictation = Dictation.shared
     @Environment(\.accessibilityReduceMotion) private var still
     @State private var id = UUID()
@@ -306,23 +316,28 @@ struct MicButton: View {
     @State private var showProblem = false
 
     private var on: Bool { dictation.listening(for: id) }
+    private var live: Bool { on && dictation.capturing }
     private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: 9, style: .continuous) }
 
     var body: some View {
         Button { if !holding { toggle() } } label: {
-            Image(systemName: on ? "mic.fill" : "mic")
-                .font(.callout)
-                .foregroundStyle(Theme.text)
-                .padding(.horizontal, 8)
-                .padding(.vertical, Theme.tap)
-                .contentShape(shape)
+            HStack(spacing: 6) {
+                if live {
+                    MicBars(level: still ? 0.4 : dictation.level)
+                } else {
+                    Image(systemName: "mic")
+                }
+                if on { Text(live ? "Listening" : "Starting…").fontWeight(.medium) }
+            }
+            .font(.callout)
+            .foregroundStyle(live ? Theme.recInk : Theme.text)
+            .padding(.horizontal, 8)
+            .padding(.vertical, Theme.tap)
+            .contentShape(shape)
         }
         .buttonStyle(.plain)
         .fixedSize()
-        .background(Theme.text.opacity(on ? 0.1 : over ? 0.07 : 0), in: shape)
-        .overlay {
-            if on { shape.strokeBorder(Theme.text.opacity(still ? 0.35 : 0.15 + 0.45 * dictation.level), lineWidth: 1) }
-        }
+        .background(live ? Theme.rec : Theme.text.opacity(on ? 0.1 : over ? 0.07 : 0), in: shape)
         .onPointer { over = $0 }
         // Held for a moment it listens until let go; a plain tap is the button's own.
         .simultaneousGesture(
@@ -348,10 +363,11 @@ struct MicButton: View {
                     .accessibilityHidden(true)
             }
         }
-        .help(on ? "Listening. Click or press Esc to stop" : "Dictate (click, or hold while you talk)")
-        .accessibilityLabel(on ? "Stop dictation" : "Dictate")
+        .help(live ? "The microphone is on. Click or press Esc to stop" : on ? "Starting the microphone. Click or press Esc to stop" : "Dictate (click, or hold while you talk)")
+        .accessibilityLabel(live ? "Listening. Stop dictation" : on ? "Starting. Stop dictation" : "Dictate")
         .accessibilityAddTraits(on ? .isSelected : [])
         .onChange(of: text) { dictation.changed(text, for: id) }
+        .onChange(of: live) { hearing = live }
         .onChange(of: dictation.problem) { showProblem = dictation.problem != nil && dictation.problemFor == id }
         .onDisappear { if on { dictation.stop() } }
         .popover(isPresented: $showProblem, arrowEdge: .top) {
@@ -367,5 +383,24 @@ struct MicButton: View {
 
     private func toggle() {
         if on { dictation.stop() } else { Task { await dictation.start(for: id, into: $text) } }
+    }
+}
+
+/// Four bars as tall as the voice is loud: short and still in a quiet room.
+private struct MicBars: View {
+    let level: Double
+    private static let shape = [0.65, 1, 0.8, 0.5]
+
+    var body: some View {
+        // A quiet room reads about 0.15, someone talking at the desk 0.4 and up.
+        let loud = min(1, max(0, (level - 0.18) / 0.4))
+        HStack(spacing: 2) {
+            ForEach(Self.shape.indices, id: \.self) { i in
+                Capsule().frame(width: 2.5, height: 3.5 + 10.5 * loud * Self.shape[i])
+            }
+        }
+        .frame(height: 14)
+        .animation(.easeOut(duration: 0.12), value: loud)
+        .accessibilityHidden(true)
     }
 }

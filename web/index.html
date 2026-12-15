@@ -301,6 +301,7 @@
   .pop { position: absolute; left: 8px; right: 8px; bottom: calc(100% + 6px); z-index: 20; max-height: 264px; overflow: auto; padding: 5px; border-radius: 12px; background: var(--surface); box-shadow: 0 0 0 1px var(--rule), 0 8px 30px rgb(0 0 0 / 0.16); }
   #p-new .pop { bottom: auto; top: calc(100% + 6px); }
   .pop button b { font-weight: 500; flex: none; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pop button b em { font-style: normal; font-weight: 400; color: var(--faint); }
   .pop button span { flex: 1; min-width: 0; color: var(--muted); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .pop button code { font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
   .pop button i { font-style: normal; color: var(--muted); padding: 0 4px; border-radius: 5px; }
@@ -483,7 +484,7 @@
         <div class="chips">
           <button type="button" class="ghost sq" id="clip-new" aria-label="Attach images or files" title="Attach images or files (or paste, or drop them here)"><svg class="ic"><use href="#i-clip"/></svg></button>
           <input type="file" id="file-new" multiple hidden>
-          <button type="button" class="ghost sq" id="slash-new" aria-label="Saved prompts" title="Saved prompts (or type /)">/</button>
+          <button type="button" class="ghost sq" id="slash-new" aria-label="Commands and saved prompts" title="Commands and saved prompts (or type /)">/</button>
           <select id="repo" aria-label="Project"><option value="">Auto project</option><option value="none">No repo</option><option value="new">New project…</option><optgroup label="Whole topic folder (reads, changes nothing)" id="folders"></optgroup><optgroup label="Projects" id="repos"></optgroup></select>
           <input id="newname" class="pill" hidden placeholder="topic/name" aria-label="New project folder, as topic/name" autocomplete="off" spellcheck="false">
           <select id="cls" aria-label="Kind of task"><option value="">Auto kind</option></select>
@@ -514,7 +515,7 @@
           <div class="chips">
             <button type="button" class="ghost sq" id="clip-say" aria-label="Attach images or files" title="Attach images or files (or paste, or drop them here)"><svg class="ic"><use href="#i-clip"/></svg></button>
             <input type="file" id="file-say" multiple hidden>
-            <button type="button" class="ghost sq" id="slash-say" aria-label="Saved prompts" title="Saved prompts (or type /)">/</button>
+            <button type="button" class="ghost sq" id="slash-say" aria-label="Commands and saved prompts" title="Commands and saved prompts (or type /)">/</button>
             <select id="tmode" aria-label="Permission mode" title="How much it may do without asking"><option value="ask">Ask first</option><option value="auto">Auto mode</option><option value="bypass">Bypass permissions</option><option value="plan">Plan only</option></select>
             <span class="grow"></span>
             <button type="submit" class="send" id="saysend" aria-label="Send message" disabled>
@@ -695,10 +696,12 @@ $('uncm').addEventListener('change', () => { localStorage.sbUncPick = $('uncm').
 
 // Under the box: who would take it. Asked of the router a moment after typing stops.
 let previewTimer;
+// The request as it will run: without a command in front of it (web/commands.js, which loads after this).
+const asked = () => (window.slash ? slash.bare($('task').value) : $('task').value.trim());
 function preview() {
   clearTimeout(previewTimer);
-  const task = $('task').value.trim(), cls = $('cls').value, [pin, mdl] = chosen();
-  $('send').disabled = !task || !whereOk() || attBusy('new');
+  const task = asked(), cls = $('cls').value, [pin, mdl] = chosen();
+  $('send').disabled = !$('task').value.trim() || !whereOk() || attBusy('new');
   localStorage.sbDraftNew = $('task').value;
   $('mode').classList.toggle('hot', $('mode').value === 'bypass');
   guessWhere();
@@ -708,7 +711,7 @@ function preview() {
     previewTimer = setTimeout(async () => {
       try {
         const d = await (await fetch(`/api/route?task=${encodeURIComponent(task)}`)).json();
-        if ($('task').value.trim() !== task || d.taskClass === lastKind) return;
+        if (asked() !== task || d.taskClass === lastKind) return;
         lastKind = d.taskClass; preview();
       } catch {}
     }, 700);
@@ -724,7 +727,7 @@ function preview() {
   previewTimer = setTimeout(async () => {
     try {
       const d = await (await fetch(`/api/route?task=${encodeURIComponent(task)}&class=${encodeURIComponent(cls)}`)).json();
-      if ($('task').value.trim() !== task || chosen()[0]) return;
+      if (asked() !== task || chosen()[0]) return;
       autoTools = d.tools || [];
       const uses = toolsChosen();
       $('result').innerHTML = (uses.length
@@ -784,7 +787,8 @@ function whereOk() {
 }
 function where(html, c, live) { $('where').hidden = !html; $('where').innerHTML = html ? `${lamp(c || 'var(--faint)', live)}<span>${html}</span>` : ''; }
 function guessWhere() {
-  const v = $('repo').value, task = $('task').value.trim();
+  const v = $('repo').value, task = asked();
+  clearTimeout(guessTimer); // a pick that was still to come for what the box said before
   $('newname').classList.toggle('bad', v === 'new' && !!$('newname').value.trim() && !whereOk());
   if (v === 'none') return where('No repo: it works in a scratch folder and answers here.');
   if (v.startsWith('folder:')) return where(`Reads every project in <b>${esc(v.slice(7))}</b> and changes none of them; the answer comes here.`);
@@ -798,10 +802,10 @@ function guessWhere() {
     where('Picking a project…', 'var(--faint)', true);
     try {
       const g = await api(`/api/tasks/guess?task=${encodeURIComponent(task)}`);
-      if ($('task').value.trim() !== task) return;
+      if (asked() !== task) return;
       lastGuess = g; guessFor = task;
       if (!$('repo').value) showGuess(g);
-    } catch (e) { if ($('task').value.trim() === task) where(e.needToken ? 'Paste your token to see which project it goes to.' : 'Couldn\'t pick yet; it will pick when it runs.'); }
+    } catch (e) { if (asked() === task) where(e.needToken ? 'Paste your token to see which project it goes to.' : 'Couldn\'t pick yet; it will pick when it runs.'); }
   }, 1200);
 }
 function showGuess(g) {
@@ -819,7 +823,7 @@ $('pin').addEventListener('change', () => { fillModels(); preview(); });
 $('ask').onsubmit = async (e) => {
   e.preventDefault();
   const text = $('task').value.trim(), v = $('repo').value;
-  if (!text || !whereOk()) return;
+  if (!text || slash.run('new', text) || !whereOk()) return;
   const repo = v === 'new' ? 'new:' + $('newname').value.trim().toLowerCase() : v;
   $('send').disabled = true;
   try {
@@ -1251,7 +1255,7 @@ function onScroll() { const p = $('pane'); $('jump').classList.toggle('show', !!
 $('pane').addEventListener('scroll', onScroll, { passive: true });
 
 // ---- messaging a session: follow-ups, mid-run messages, the permission mode ----
-let replyFor = null;
+let replyFor = null, boxFor = null; // whose draft is in the box, and the open task that was given the keyboard
 function grow(m) { m.style.height = 'auto'; m.style.height = Math.min(220, m.scrollHeight) + 'px'; }
 // Return sends on a keyboard; on a phone it's a new line and the button sends.
 function onEnter(el, send) {
@@ -1265,9 +1269,12 @@ function onEnter(el, send) {
 function drawReply(t, messages, live) {
   $('reply').hidden = false;
   if (replyFor !== t.id) { replyFor = t.id; $('msg').value = localStorage['sbDraft' + t.id] || ''; clearAtts('say'); grow($('msg')); }
+  if (boxFor !== t.id) { boxFor = t.id; if (!walking) typeHere(); walking = false; }
   if (document.activeElement !== $('tmode')) $('tmode').value = t.mode;
   $('tmode').classList.toggle('hot', $('tmode').value === 'bypass');
-  $('msg').placeholder = live ? 'Message it while it works…' : t.mode === 'plan' && t.status === 'answered' ? 'Ask for changes to the plan…' : 'Follow up…';
+  const hint = live ? 'Message it while it works…' : t.mode === 'plan' && t.status === 'answered' ? 'Ask for changes to the plan…' : 'Follow up…';
+  $('msg').dataset.hint = hint;
+  if (!$('say').classList.contains('hearing')) $('msg').placeholder = hint; // "Listening…" while it takes dictation (web/input.js)
   setHTML($('sayhint'), live ? '<kbd>↩</kbd> sends it after the current step · <kbd>⌘↩</kbd> sends it now' : '');
   sayReady();
 }
@@ -1281,17 +1288,23 @@ function sayReady() {
   grow($('msg'));
 }
 $('msg').addEventListener('input', sayReady);
-async function say(now) {
-  const text = $('msg').value.trim(), files = attIds('say');
+async function stopTask() {
+  try { await api(`/api/tasks/${open}/cancel`, { method: 'POST' }); } catch (e) { oops(e); }
+  loadTasks();
+}
+// `as`: what a command sends in place of what is typed ({ text, mode }, web/commands.js).
+async function say(now, as) {
+  const text = as ? as.text : $('msg').value.trim(), files = attIds('say');
   if (!open || attBusy('say')) return;
-  if (!text && !files.length) { if (openLive) { try { await api(`/api/tasks/${open}/cancel`, { method: 'POST' }); } catch (e) { oops(e); } loadTasks(); } return; }
+  if (!as && text && slash.run('say', text)) return;
+  if (!text && !files.length) { if (openLive) stopTask(); return; }
   $('saysend').disabled = true;
   try {
-    await api(`/api/tasks/${open}/message`, { method: 'POST', body: JSON.stringify({ text, how: now && openLive ? 'now' : 'queue', attachments: files }) });
+    await api(`/api/tasks/${open}/message`, { method: 'POST', body: JSON.stringify({ text, how: now && openLive ? 'now' : 'queue', attachments: files, mode: as && as.mode }) });
     $('msg').value = ''; clearAtts('say');
     await loadTasks();
     toEnd();
-  } catch (err) { oops(err); }
+  } catch (err) { if (as && !$('msg').value) $('msg').value = text; oops(err); }
   sayReady();
 }
 onEnter($('msg'), say);
@@ -1341,9 +1354,11 @@ function setAside() { const v = sideOpen ? 'side' : diffOpen ? 'diff' : ''; if (
 function toggleSide(on = !sideOpen) {
   sideOpen = on && !!open;
   if (sideOpen && diffOpen) { diffOpen = false; $('daside').hidden = true; }
+  const back = !sideOpen && $('aside').contains(document.activeElement);
   $('aside').hidden = !sideOpen;
   setAside();
   if (sideOpen) { drawSide(lastMessages); if (FINE.matches) $('smsg').focus(); }
+  else if (back) typeHere();
   loadDetail();
 }
 function drawSide(messages) {
@@ -1357,18 +1372,21 @@ function drawSide(messages) {
   if (stick) log.scrollTop = log.scrollHeight;
 }
 $('smsg').addEventListener('input', () => { $('ssend').disabled = !$('smsg').value.trim(); grow($('smsg')); });
-async function ask() {
-  const text = $('smsg').value.trim();
+// `q`: a question that came with /btw; without one, what is typed in the side chat's own box.
+async function ask(q) {
+  const text = q || $('smsg').value.trim();
   if (!text || !open) return;
   $('ssend').disabled = true;
   try {
     await api(`/api/tasks/${open}/message`, { method: 'POST', body: JSON.stringify({ text, how: 'side' }) });
-    $('smsg').value = ''; grow($('smsg'));
+    if (!q) $('smsg').value = '';
     await loadDetail();
     $('s-log').scrollTop = $('s-log').scrollHeight;
-  } catch (e) { oops(e); $('ssend').disabled = false; }
+  } catch (e) { if (!$('smsg').value) $('smsg').value = text; oops(e); }
+  $('ssend').disabled = !$('smsg').value.trim();
+  grow($('smsg'));
 }
-onEnter($('smsg'), ask);
+onEnter($('smsg'), () => ask());
 $('sform').onsubmit = (e) => { e.preventDefault(); ask(); };
 $('aside').addEventListener('keydown', (e) => { if (e.key === 'Escape' && $('pop-say').hidden) toggleSide(false); });
 async function decide(id, decision) {
@@ -1534,7 +1552,7 @@ wireAttach('say', $('say'), $('msg'));
 addEventListener('dragover', (e) => e.preventDefault()); // a file dropped beside the box must not replace the page
 addEventListener('drop', (e) => e.preventDefault());
 
-// ---- the list that opens in a composer: saved prompts for "/", the project's files for "@" ----
+// ---- the list that opens in a composer: commands (web/commands.js) and saved prompts for "/", the project's files for "@" ----
 let prompts = [];
 async function loadPrompts() { try { prompts = (await api('/api/prompts')).prompts; } catch {} }
 const pops = {};
@@ -1548,12 +1566,15 @@ function wirePop(w, ta, repoOf) {
     box.querySelector('.on')?.scrollIntoView({ block: 'nearest' });
   };
   const fire = () => ta.dispatchEvent(new Event('input', { bubbles: true }));
-  const slash = (filter, all) => {
-    const typed = ta.value.trim(), f = filter.toLowerCase();
+  // `filter` is what is typed after the "/"; null for a command with more text behind it than any prompt's name.
+  const slashes = (filter, all) => {
+    const typed = ta.value.trim();
     st.kind = 'prompt'; st.at = 0;
-    st.items = prompts.filter((p) => p.name.toLowerCase().includes(f)).map((p) => ({
+    st.items = [...slash.offer(w, all), ...prompts.filter((p) => filter != null && p.name.toLowerCase().includes(filter.toLowerCase())).map((p) => ({
       html: `<b>/${esc(p.name)}</b><span>${esc(p.text.split('\n')[0])}</span><i role="button" aria-label="Delete this saved prompt" data-del="${p.id}">×</i>`,
-      run: () => { ta.value = p.text; shut(); fire(); ta.focus(); } }));
+      run: () => { ta.value = p.text; shut(); fire(); ta.focus(); } }))];
+    // Nothing goes by that name: it is a message that happens to start with a slash.
+    if (!all && !st.items.length) return shut();
     if (all && typed && !typed.startsWith('/')) st.items.push({ html: `<b>Save what's typed</b><span>as a prompt you can reuse with /</span>`, run: async () => {
       shut();
       const nm = (window.prompt('Name this prompt (you\'ll type / and this name)') || '').trim().replace(/^\//, '');
@@ -1577,10 +1598,16 @@ function wirePop(w, ta, repoOf) {
     } }));
     draw();
   };
+  // Take a row: it does its thing, or opens a further list in place of this one (/model's models).
+  const take = (it, tab) => {
+    shut();
+    const next = (tab && it.tab || it.run)();
+    if (next && next.items) { st.kind = 'prompt'; st.items = next.items; st.at = 0; draw(); }
+  };
   ta.addEventListener('input', () => {
     const v = ta.value, upto = v.slice(0, ta.selectionStart);
     let m;
-    if ((m = v.match(/^\/([\w -]{0,40})$/))) return slash(m[1], false);
+    if ((m = v.match(/^\/([\w -]{0,40})$/)) || (v[0] === '/' && slash.offer(w).length)) return slashes(m && m[1], false);
     if ((m = upto.match(/(^|\s)@([\w./-]{0,80})$/)) && repoOf()) return files(m[2], upto.length - m[2].length - 1);
     st.seq++;
     if (!box.hidden) shut();
@@ -1591,7 +1618,13 @@ function wirePop(w, ta, repoOf) {
     if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); shut(); return; }
     if (!st.items.length) return;
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); e.stopImmediatePropagation(); st.at = (st.at + (e.key === 'ArrowDown' ? 1 : st.items.length - 1)) % st.items.length; draw(); }
-    else if ((e.key === 'Enter' && !e.shiftKey && !e.isComposing) || e.key === 'Tab') { e.preventDefault(); e.stopImmediatePropagation(); st.items[st.at].run(); }
+    else if ((e.key === 'Enter' && !e.shiftKey && !e.isComposing) || e.key === 'Tab') {
+      // A line that only says what the command will do isn't a choice: Return is the box's own.
+      const it = st.items[st.at], tab = e.key === 'Tab';
+      if (it.hint && !tab) return;
+      e.preventDefault(); e.stopImmediatePropagation();
+      if (!it.hint) take(it, tab);
+    }
   }, true);
   box.addEventListener('mousedown', (e) => e.preventDefault()); // keep the caret in the box
   box.addEventListener('click', async (e) => {
@@ -1599,12 +1632,12 @@ function wirePop(w, ta, repoOf) {
     if (del) {
       e.stopPropagation();
       try { await api(`/api/prompts/${del.dataset.del}/delete`, { method: 'POST', body: '{}' }); await loadPrompts(); } catch (err) { oops(err); }
-      return slash('', true);
+      return slashes('', true);
     }
-    if (b) st.items[Number(b.dataset.i)]?.run();
+    if (b && st.items[Number(b.dataset.i)]) take(st.items[Number(b.dataset.i)]);
   });
   ta.addEventListener('blur', () => setTimeout(() => { if (document.activeElement !== ta) shut(); }, 150));
-  $('slash-' + w).onclick = async () => { if (!box.hidden && st.kind === 'prompt') return shut(); ta.focus(); await loadPrompts(); slash('', true); };
+  $('slash-' + w).onclick = async () => { if (!box.hidden && st.kind === 'prompt') return shut(); ta.focus(); await loadPrompts(); slashes('', true); };
 }
 // The project an @ looks in: the one picked, or the one Auto would pick.
 wirePop('new', $('task'), () => {
@@ -1749,6 +1782,19 @@ function notifyTask(title, body, tag, task) {
   try { new Notification(title, { body, tag }).onclick = () => { focus(); location.hash = `#task/${task}`; }; } catch {}
 }
 
+// ---- the keyboard goes to the message box ----
+// A window that opens or comes back, and a task that is opened, can be typed in at once. Not on a touch screen, where
+// the keyboard would cover half of it, and never away from another field or from text being selected.
+let walking = false; // j and k are going down the list: the next press has to reach them, not the box
+function typeHere() {
+  const a = document.activeElement, h = location.hash.slice(1), ta = $(open ? 'msg' : 'task');
+  if (!FINE.matches || (!open && h && h !== 'new')) return;
+  if (a && a !== ta && a.offsetParent && a.matches('input, textarea, select, [contenteditable]')) return;
+  if (!getSelection().isCollapsed) return;
+  ta.focus({ preventScroll: true });
+}
+addEventListener('focus', typeHere);
+
 // ---- keys: ⌘K or / searches, c starts a task, j and k walk the list, Esc closes whatever is open ----
 addEventListener('keydown', (e) => {
   const el = document.activeElement, typing = el && /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName);
@@ -1757,6 +1803,8 @@ addEventListener('keydown', (e) => {
     if (!$('menu').hidden) return hideMenu();
     if (!$('lightbox').hidden) { $('lightbox').hidden = true; return; }
     if (el === $('q')) { $('q').value = ''; $('q').dispatchEvent(new Event('input')); $('q').blur(); return; }
+    // From a message box Esc closes the panel beside it, then steps out of the box, for the keys below.
+    if (e.target === $('task') || e.target === $('msg')) return diffOpen ? toggleDiff(false) : sideOpen ? toggleSide(false) : e.target.blur();
     if (!typing && diffOpen) return toggleDiff(false);
     if (!typing && sideOpen) return toggleSide(false);
     return;
@@ -1766,6 +1814,7 @@ addEventListener('keydown', (e) => {
   else if (e.key === '/') { e.preventDefault(); $('q').focus(); }
   else if ((e.key === 'j' || e.key === 'k') && listOrder.length) {
     const i = listOrder.indexOf(open), n = i < 0 ? 0 : Math.min(listOrder.length - 1, Math.max(0, i + (e.key === 'j' ? 1 : -1)));
+    walking = listOrder[n] !== open;
     location.hash = `#task/${listOrder[n]}`;
   }
 });
@@ -1799,7 +1848,7 @@ function route() {
   const pane = m ? 'task' : h === 'quota' ? 'quota' : h === 'new' ? 'new' : '';
   const id = m ? Number(m[1]) : null;
   if (id !== open) {
-    open = id; openAfter = 0; openLog = []; openLive = false; logReady = false; lastMessages = []; openWork = new Set(); unclipped = new Set(); lastTask = null; raw.clear();
+    open = id; boxFor = null; openAfter = 0; openLog = []; openLive = false; logReady = false; lastMessages = []; openWork = new Set(); unclipped = new Set(); lastTask = null; raw.clear();
     $('t-log').replaceChildren(); setHTML($('thead'), ''); $('reply').hidden = true; setHTML($('todos'), '');
     if (sideOpen) toggleSide(false);
     if (diffOpen) toggleDiff(false);
@@ -1811,6 +1860,7 @@ function route() {
   $('pane').scrollTop = 0;
   drawList();
   loadDetail();
+  if (!open) typeHere(); // a task's box takes the keyboard once it is there (drawReply)
 }
 addEventListener('hashchange', route);
 $('result').innerHTML = HINT;
@@ -1832,6 +1882,7 @@ setInterval(() => { if (!document.hidden && open && openLive) loadDetail(); }, 1
 <script src="/web/insight.js"></script>
 <script src="/web/multi.js"></script>
 <script src="/web/more.js"></script>
+<script src="/web/commands.js"></script>
 <script src="/web/accounts.js"></script>
 </body>
 </html>

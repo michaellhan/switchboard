@@ -154,8 +154,17 @@ The dashboard and the apps share one set of features:
 - Dictate into either message box with the microphone: click to start, click again or Esc to stop, or hold it while you
   talk. The apps recognise speech on the device (nothing leaves it; if your language can't be recognised on the device
   the button says so). The dashboard uses the browser's dictation, so the button is only there on https, and the
-  browser may send the audio to its own speech service.
-- `/` in a message box lists saved prompts; `@` lists the project's files.
+  browser may send the audio to its own speech service. While the microphone is on, the button is a red "Listening"
+  pill with bars that move as you speak and the box has a red outline; "Starting…" in grey means it isn't taking
+  anything in yet.
+- The keyboard is in the message box as soon as a window or a task opens, so you can start typing (not on a phone,
+  where it would cover half the screen).
+- `/` in a message box lists commands and saved prompts; `@` lists the project's files. In a task, `/btw why this
+  layout?` asks in the side chat while the task carries on (`/side` does the same), `/now` sends at once, and there are
+  `/stop`, `/retry`, `/changes`, `/rename`, `/copy`, `/archive` and `/new`. `/plan`, `/ask`, `/auto` and `/bypass`
+  switch the permission mode, and take the request or message along if you type it behind them. `/model` and `/effort`
+  list their choices, as does `/project` on a new task. `/quota`, `/usage`, `/automations` and `/memory` open those
+  pages. A message that starts with any other `/word` is sent as it is, and a saved prompt with a command's name wins.
 - **Auto project**: leave the project on Auto and switchboard works out where the request belongs. It goes by a
   project's name in the request, a link to a page a project serves (your site's address and the page), the name of a folder
   only one project has (`cram` inside the website), and your closest past chats; when those agree it just runs.
@@ -227,7 +236,8 @@ The dashboard and the apps share one set of features:
 - Memory: agents start a task knowing what earlier tasks learned about the project and how you like things done.
   When a task finishes, its agent may leave up to three short notes. Read, edit, pin, turn off, delete or add notes
   from the project's name in a task's header, or from Memory (the sidebar on the dashboard, Settings in the apps).
-- Dashboard keys: ⌘K or `/` search, `c` new task, `j`/`k` next and previous task, Esc closes.
+- Dashboard keys: ⌘K or `/` search, `c` new task, `j`/`k` next and previous task. Esc closes what is open; in a
+  message box it first leaves the box, so that the other keys work.
 - **Race** (a switch on a new task that changes a project): two agents on different plans each try it in their own
   copy. A third reads both results and says in plain words what each one did and which is better; that one is then
   reviewed, merged and deployed as usual and the other is thrown away. Until the merge starts you can pick the other
