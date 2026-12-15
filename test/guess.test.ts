@@ -74,6 +74,19 @@ test('a project named outright is sure even when past chats were filed in anothe
 const markets = ['markets/kalshi', 'markets/polymarket', 'markets/trading', 'poker/gtosolver', 'harvard/qviewer', 'harvard/qviewer-app'];
 const offline = () => new Guesser(noEmbed, null, root, async () => { throw new Error('offline'); });
 
+test('kalshi and polymarket named only as places to look prices up: the model decides', async () => {
+  const ask = 'My friend Kevin bought a Kalshi contract on the Chargers. Is it a good trade? Compare the Kalshi public API, Polymarket and the sportsbooks.';
+  const with_ = (conf: number) => new Guesser(noEmbed, null, root, async () => `{"kind":"none","confidence":${conf},"why":"public data only"}`);
+  const a = await with_(0.85).guess(ask, markets);
+  assert.deepEqual([a.mode, a.sure], ['none', true]);
+  assert.equal((await with_(0.6).guess(ask, markets)).sure, false);
+  // Said to be theirs, the projects are meant whatever the model says.
+  const b = await with_(0.95).guess('how did my kalshi bot do against my polymarket one', markets);
+  assert.deepEqual([b.mode, b.repo], ['folder', 'markets']);
+  // A name that is nobody else's is the project: no "none" without asking.
+  assert.equal((await with_(0.95).guess('compare qviewer and gtosolver', markets)).sure, false);
+});
+
 test('several projects of one topic folder: the whole folder, sure when it only reads', async () => {
   const a = await offline().guess('look over my kalshi/polymarket trading what do you think about it any alpha also think hard', markets);
   assert.deepEqual([a.mode, a.repo, a.sure], ['folder', 'markets', true]);

@@ -307,7 +307,7 @@ How to choose:
 - "repo": work on, or a question about, one listed project. Most requests are this. Prefer a listed project over a new one whenever one plausibly has the thing.
 - "folder", with new_topic set to the topic folder: a review or question that spans several projects of one topic folder ("look over my trading" when there are markets/kalshi and markets/polymarket). Nothing is changed there.
 - "new", with new_topic and new_name: they ask to build something none of the listed projects has. Never for fixing or changing something that already exists: when it exists but you cannot tell where, give the likeliest listed project with a low confidence.
-- "none": needs none of their code: a general question, writing, a lookup, small talk, an email or calendar errand.
+- "none": needs none of their code: a general question, writing, a lookup, small talk, an email or calendar errand. So is judging a bet, price or event from public data: Kalshi and Polymarket are outside services as well as project names, and a request that brings its own facts and says which public sources to use is "none" even when a project trades there or past chats did similar research, unless it is about their own bots, code, records or positions.
 - Signals, when given, are facts found in the request: trust them over a loose resemblance.
 - confidence: 0.9 when the signals and the description agree. Under 0.7 when two answers are plausible, or when the request does not say what it is about ("keep going", "fix this", "what's left"): then repo is the likeliest, usually where they worked last, and alternatives holds the others.
 Topic folders: ${'${TOPICS}'}.`;
@@ -517,8 +517,9 @@ export class Guesser {
     let ex: Pick[] = [], recent: string[] = [];
     try { ex = this.examples().slice(0, 20); } catch {}
     try { recent = this.recent(listed).filter((r) => listed.includes(r)).slice(0, 4); } catch {}
+    const services = asServices(text, sig.named);
     const facts = [
-      ...sig.named.map((r) => `- it names ${r}`),
+      ...sig.named.map((r) => (services ? `- it says "${r.split('/').pop()}", which is an outside service as well as the name of ${r}, and nothing says their project is meant` : `- it names ${r}`)),
       ...sig.links.map((l) => (l.loose ? `- it links ${l.url}, which the docs of ${l.repos.join(' and ')} mention (maybe only as an example)` : `- it links ${l.url}, served from ${l.repos.join(' or ')}`)),
       ...sig.folders.map((f) => `- "${f.dir}" is a folder inside ${f.repo}${f.claimed.length ? `, and the docs of ${f.claimed.join(' and ')} point at that page (it may be built there)` : ''}`),
       ...(sig.weak.length ? [`- weaker: ${sig.weak.map((x) => `"${x.word}" is part of ${x.name === x.repo.split('/').pop() ? x.repo : `${x.repo}'s folder ${x.name}`}`).join('; ')}`] : []),
@@ -546,12 +547,13 @@ export class Guesser {
     const conf = Math.max(0, Math.min(1, Number(j.confidence) || 0));
     const why = String(j.why ?? '').slice(0, 140);
     const det = detOf(sig);
+    const outside = det.every((r) => sig.named.includes(r)) && asServices(text, sig.named);
     const alts = (Array.isArray(j.alternatives) ? j.alternatives : []).filter((r: any) => typeof r === 'string' && listed.includes(r)).slice(0, 3) as string[];
     // What else to offer: the model's other candidates, what the prompt points at, the closest past chats, recent work.
     const weak = dedupe(sig.weak.map((x) => x.repo));
     const more = (first: string) => dedupe([first, ...alts, ...det, ...sig.also, ...weak.slice(0, 2), ...hist.repos.slice(0, 3), ...recent.slice(0, 2), 'none']).slice(0, 6);
     const basis = (...more_: string[]) => [`model ${conf.toFixed(2)}`, ...more_].join(', ');
-    if (j.kind === 'none') return { mode: 'none', repo: '', sure: conf >= 0.75 && !det.length, why: why || 'nothing to keep in a project', conf, basis: basis(), alternatives: [], choices: more('none') };
+    if (j.kind === 'none') return { mode: 'none', repo: '', sure: conf >= 0.75 && (!det.length || outside), why: why || 'nothing to keep in a project', conf, basis: basis(), alternatives: [], choices: more('none') };
     if (j.kind === 'folder' && topics.includes(j.new_topic)) {
       const inside = listed.filter((r) => r.startsWith(j.new_topic + '/'));
       return { mode: 'folder', repo: j.new_topic, sure: conf >= 0.75, why: why || `spans the ${j.new_topic} projects`, conf, basis: basis(), alternatives: [], choices: dedupe([`folder:${j.new_topic}`, ...inside, 'none']).slice(0, 6) };
@@ -610,8 +612,9 @@ export class Guesser {
     const settled = (done: Guess): Start => ({ done, cards, sig, hist: { repos: [], share: new Map(), lines: [], past: [] } });
     const named = sig.named;
     const reading = READING.test(text) || (QUESTION.test(text) && !CHANGE.test(text));
-    // Several named projects of one topic folder, only to read: the whole folder.
-    if (named.length > 1 && !sig.links.length) {
+    // Several named projects of one topic folder, only to read: the whole folder. Unless the names may only be
+    // where to look something up: then the model reads the request.
+    if (named.length > 1 && !sig.links.length && !asServices(text, named)) {
       const tops = [...new Set(named.map((r) => r.split('/')[0]))];
       if (tops.length === 1 && reading && !CHANGE.test(text)) {
         return settled({ mode: 'folder', repo: tops[0], sure: true, why: `the prompt names ${named.map((r) => r.split('/').pop()).join(', ')}, all in ${tops[0]}`,
@@ -746,6 +749,17 @@ const detOf = (s: Signals) => dedupe([...s.named, ...s.links.filter((l) => !l.lo
 const whyOf = (s: Signals) => s.named.length ? `the prompt names ${s.named.map((r) => r.split('/').pop()).join(', ')}`
   : s.links.length ? (s.links[0].loose ? `the docs of ${s.links[0].repos[0]} mention ${s.links[0].url}` : `${s.links[0].url} is served from ${s.links[0].repos[0]}`)
   : s.folders.length ? `${s.folders[0].dir} is a folder in ${s.folders[0].repo}` : '';
+
+/** Projects that share their name with an outside service. */
+const SERVICES = ['kalshi', 'polymarket'];
+/** Whether the request names only such services and no word says the user's own project is meant ("my
+ *  kalshi/polymarket trading", "the kalshi bot"): the names may then just be where to look something up. */
+export function asServices(text: string, named: string[]): boolean {
+  const names = named.map((r) => r.split('/').pop()!);
+  if (!names.length || !names.every((n) => SERVICES.includes(n))) return false;
+  const n = names.join('|');
+  return !new RegExp(`\\b(my|our)\\s+(?!friend)([\\w']+\\s+){0,2}(${n})\\b|\\b(${n})\\s+(bots?|code|repos?|projects?|traders?|trading|strateg\\w+|scripts?|folders?|dashboards?)\\b`, 'i').test(text);
+}
 
 /** Repos whose name the prompt uses, longest first, leaving out a name found only inside a longer one's match. */
 export function namedIn(text: string, repos: string[]): string[] {
