@@ -775,8 +775,8 @@ async function handleTasks(req: IncomingMessage, res: ServerResponse, p: string,
       send(res, 200, tasks.get(id));
       return true;
     }
-    // A message to the session. While it runs: queued for the end of the agent's turn, or sent now (steers or
-    // interrupts it). After it finished: a follow-up, which runs it again in the same session. side: a question
+    // A message to the session. While it runs: held until the agent can take input (between two steps, or at the
+    // end of its turn), or sent now, which cuts off what it is doing. After it finished: a follow-up, which runs it again in the same session. side: a question
     // answered apart from the task.
     if (action === 'message') {
       const b = await json();
@@ -790,6 +790,7 @@ async function handleTasks(req: IncomingMessage, res: ServerResponse, p: string,
       place(tasks.get(id)!, text, hostAt.get(addressOf(req)) ?? null, t);
       const message = tasks.addMessage(id, kind, text, t, attachments);
       if (!ACTIVE.includes(task.status) && task.status !== 'queued') {
+        tasks.requeued(id, task, true);
         tasks.update(id, { status: 'queued', result: null }, t);
         tasks.addEvent(id, 'status', 'queued', t);
         each((f) => f.onStatus?.(ctx, tasks.get(id)!, task.status));
@@ -797,8 +798,20 @@ async function handleTasks(req: IncomingMessage, res: ServerResponse, p: string,
       send(res, 200, { message, task: tasks.get(id) });
       return true;
     }
+    // Take a waiting message back (to edit it), or send it straight in. ok is false once the agent has it.
     if (action === 'unqueue') {
-      send(res, 200, { ok: tasks.dropMessage(Number((await json()).message), id) });
+      const ok = tasks.dropMessage(Number((await json()).message), id);
+      const was = ok ? tasks.unrequeue(id, t) : null;
+      if (was) {
+        const back = tasks.get(id)!;
+        tasks.addEvent(id, 'status', back.status, t);
+        each((f) => f.onStatus?.(ctx, back, was.told ? '' : task.status)); // '': nothing new to tell the user
+      }
+      send(res, 200, { ok });
+      return true;
+    }
+    if (action === 'hurry') {
+      send(res, 200, { ok: tasks.hurryMessage(Number((await json()).message), id) });
       return true;
     }
     if (action === 'mode') {
@@ -828,9 +841,11 @@ async function handleTasks(req: IncomingMessage, res: ServerResponse, p: string,
       for (const e of (b.events ?? []).slice(0, 500)) tasks.addEvent(id, String(e.kind ?? 'info').slice(0, 16), String(e.text ?? ''), Number(e.at) || t);
       if (b.heartbeat && ACTIVE.includes(task.status)) tasks.update(id, { heartbeat: t }, t);
       // While the agent is in a turn its worker takes the user's messages here; otherwise they wait for the next run.
+      // Between openings (opening: false) it gets only those sent "now": the rest stay here, where the user can still
+      // take them back. A worker from before openings takes them all.
       // Once the user moved the task to another Mac they wait for the run there.
       const moving = !!task.host && (pinnedTo(task) ?? task.host) !== task.host;
-      const messages = b.accepting && !moving && ACTIVE.includes(task.status) ? tasks.takeMessages(id).map((x) => ({ id: x.id, kind: x.kind, text: x.text, files: x.attachments })) : [];
+      const messages = b.accepting && !moving && ACTIVE.includes(task.status) ? tasks.takeMessages(id, b.opening === false).map((x) => ({ id: x.id, kind: x.kind, text: x.text, files: x.attachments })) : [];
       // The model and effort the user set for the next turn (a model pin only counts on its own vendor).
       send(res, 200, { cancelled: task.status === 'cancelled', mode: task.mode, pin: task.vendorPin && task.modelPin ? { vendor: task.vendorPin, model: task.modelPin } : null, effort: task.effort, messages });
       return true;
@@ -850,6 +865,7 @@ async function handleTasks(req: IncomingMessage, res: ServerResponse, p: string,
       }
       // Messages that arrived too late for this run are a follow-up: it goes straight back in the queue.
       if (FINAL.includes(patch.status) && tasks.waiting(id) > 0) {
+        tasks.requeued(id, tasks.get(id)!, false);
         tasks.update(id, { status: 'queued' }, t);
         tasks.addEvent(id, 'status', 'queued', t);
       }

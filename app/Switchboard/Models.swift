@@ -399,6 +399,9 @@ struct SessionMessage: Decodable, Identifiable, Hashable {
     let answeredAt: Double?
     let attachments: [Attachment]
 
+    /// The words the user typed: the daemon fills in "See the attached." for files sent on their own.
+    var written: String { !attachments.isEmpty && text == "See the attached." ? "" : text }
+
     enum CodingKeys: String, CodingKey { case id, taskId, at, kind, text, state, answer, answeredAt, attachments }
 
     init(from decoder: Decoder) throws {

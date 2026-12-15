@@ -357,8 +357,8 @@ class Run {
   mode: Mode;
   /** Messages the user sent that wait for the agent's turn to end. */
   queue: Say[] = [];
-  /** The agent's turn in progress: how to stop it, and (Codex) how to hand it a message as it runs. */
-  turn: { abort: () => void; steer?: (text: string) => Promise<boolean> } | null = null;
+  /** The agent's turn in progress: how to stop it, and how to hand it a message as it runs (not Antigravity). */
+  turn: { abort: () => void; steer?: (text: string, files?: SentFile[]) => Promise<boolean> } | null = null;
   /** Set when the user cut the turn short: what the agent is told next. */
   redirect: Say | null = null;
   /** True while the agent is in a turn that can take messages. */
@@ -429,6 +429,7 @@ class Run {
     try {
       while (Date.now() < deadline && !signal.aborted && !(orMessage && this.queue.length)) {
         await new Promise((r) => setTimeout(r, 2000));
+        if (orMessage) await this.opening();
         const q = await api('GET', `/api/questions/${id}`).catch(() => null);
         if (q?.state === 'answered' && q.answers) return { answers: q.answers };
         if (q?.state === 'expired' || q?.cancelled) return { note: 'The question was withdrawn.' };
@@ -476,23 +477,33 @@ class Run {
     this.redirect = both(this.redirect, x);
     this.turn?.abort();
   }
-  /** A message from the user: "now" steers the running turn (or interrupts it), anything else waits its turn. */
+  /** A message from the user. "now" cuts off what the agent is doing. Anything else comes at an opening: it goes into
+   *  the running turn, or waits for the next one when the turn can't take it or it names private data (which opens
+   *  between turns). */
   async take(m: { kind: string; text: string; files?: Att[] }) {
     const atts = m.files ?? [];
     const x = say(m.text, [...await this.fetch(atts), ...await this.links(m.text)], atts);
-    if (m.kind !== 'now' || !this.turn) { this.queue.push(x); return; }
-    if (!this.turn.steer) { this.ev('user', withAtts(m.text, atts)); this.interrupt(x); return; }
-    this.turn.steer(told(x), x.files).then((ok) => {
-      this.ev('user', withAtts(m.text, atts));
-      if (!ok) { if (this.turn) this.interrupt(x); else this.queue.push(x); }
-    });
+    const turn = this.turn;
+    if (turn && m.kind === 'now') { this.ev('user', withAtts(m.text, atts)); this.interrupt(x); return; }
+    if (turn?.steer && !this.redirect && (this.access || !wantsAccess(m.text).length) && await turn.steer(told(x), x.files)) { this.ev('user', withAtts(m.text, atts)); return; }
+    this.queue.push(x);
+  }
+  private openings: Promise<void> = Promise.resolve();
+  /** The agent can take input: the daemon hands over the messages it held for that. Until then they stay with the
+   *  daemon, where the user can take them back or send them now. */
+  opening(): Promise<void> {
+    return (this.openings = this.openings.then(async () => {
+      if (!this.accepting || this.ac.signal.aborted) return;
+      const r = await api('POST', `/api/tasks/${this.t.id}/events`, { events: [], accepting: true, opening: true });
+      for (const m of r?.messages ?? []) await this.take(m);
+    }).catch(() => {}));
   }
   async flush() {
     if (this.flushing) return;
     this.flushing = true;
     const batch = this.log.splice(0);
     try {
-      const r = await api('POST', `/api/tasks/${this.t.id}/events`, { events: batch, heartbeat: true, accepting: this.accepting });
+      const r = await api('POST', `/api/tasks/${this.t.id}/events`, { events: batch, heartbeat: true, accepting: this.accepting, opening: false });
       if (r?.cancelled && !this.ac.signal.aborted) { this.ac.abort(); console.log(`task ${this.t.id}: cancelled`); }
       for (const m of r?.messages ?? []) await this.take(m);
       // A mode change takes hold at once: the turn stops and carries on under the new mode.
@@ -599,7 +610,8 @@ function logFollowups(r: Run, plan: Plan) {
 }
 
 /** The agent's turns for one run: the first prompt, then whatever the user sends while it works. A message
- *  sent "now" steers or interrupts the turn; queued ones run as the next turn in the same session. */
+ *  goes into the turn between two of its steps; one sent "now" cuts it off; one that comes as the turn ends runs
+ *  as the next turn in the same session. */
 async function converse(r: Run, o: { vendor: string; model: string; billing: string; cwd: string; prompt: string; said?: string; composed?: boolean; files?: SentFile[]; rules: string; session: string | null; budgetUsd: number; timeoutMs: number; addDirs?: string[] }): Promise<RunResult> {
   const first = [o.prompt, fileNote(o.files ?? [])].filter(Boolean).join('\n\n');
   let prompt = first, files = o.files ?? [], session = o.session, asks = 0, opens = 0;
@@ -634,6 +646,7 @@ async function converse(r: Run, o: { vendor: string; model: string; billing: str
         approve: (s, d) => r.approve(o.vendor, s, d),
         onQuota: (snaps) => { api('POST', '/api/quota/snapshots', { snaps }).catch(() => {}); },
         onControl: (c) => { if (r.turn) r.turn.steer = c.steer; },
+        onOpening: () => r.opening(),
       });
       r.turn = null;
       r.ac.signal.removeEventListener('abort', stop);
@@ -683,7 +696,9 @@ async function converse(r: Run, o: { vendor: string; model: string; billing: str
         if (!session) prompt = `${first}\n\nYou asked the user:\n${asked.questions.map((q) => q.question).join('\n')}\n\n${prompt}`;
         continue;
       }
-      if (!res.ok || !r.queue.length) return out;
+      if (!res.ok) return out;
+      await r.opening();
+      if (!r.queue.length) return out;
       r.ev('result', res.text.slice(0, 4000));
       const next = r.queue.splice(0);
       for (const x of next) r.ev('user', withAtts(x.text, x.atts));

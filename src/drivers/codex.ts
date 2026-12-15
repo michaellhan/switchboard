@@ -143,6 +143,7 @@ export const codexDriver = (client: CodexClient, x: CodexOpts = {}): Driver => (
           }
           else if (it.type === 'commandExecution') o.onEvent('tool', `$ ${it.command} → exit ${it.exitCode ?? '?'}`);
           else if (it.type === 'fileChange') o.onEvent('tool', `edit ${(it.changes ?? []).map((c: any) => c.path).join(', ')}`.slice(0, 400));
+          if (!['agentMessage', 'reasoning', 'userMessage'].includes(it.type)) o.onOpening?.().catch(() => {}); // a step ended
         } else if (method === 'turn/plan/updated') {
           const plan = (params.plan ?? []).filter((x: any) => x && typeof x.step === 'string').map((x: any) => ({ text: x.step, status: x.status === 'completed' ? 'completed' : x.status === 'inProgress' ? 'in_progress' : 'pending' }));
           if (plan.length) o.onEvent('todo', JSON.stringify(plan));

@@ -290,8 +290,8 @@ final class Store: ObservableObject {
         await refresh()
     }
 
-    /// Message a task's session. how: "queue" (after its turn, or a follow-up once it has finished), "now"
-    /// (steers it as it works) or "side" (answered apart from the task). `mode` switches its permission mode too.
+    /// Message a task's session. how: "queue" (after its current step, or a follow-up once it has finished), "now"
+    /// (cuts off what it is doing) or "side" (answered apart from the task). `mode` switches its permission mode too.
     /// With files attached the text may be empty.
     func message(task: Int, text: String, how: String? = nil, mode: String? = nil, attachments: [Int] = []) async throws {
         var body: [String: Any] = ["text": text]
@@ -303,11 +303,20 @@ final class Store: ObservableObject {
         await refresh()
     }
 
-    /// Take back a message that hasn't reached the agent yet.
-    func unqueue(task: Int, message: Int) async throws {
-        _ = try await raw("/api/tasks/\(task)/unqueue", method: "POST", body: ["message": message])
+    /// Take back a message that hasn't reached the agent yet. False when the agent already has it.
+    func unqueue(task: Int, message: Int) async throws -> Bool {
+        let r: Done = try await request("/api/tasks/\(task)/unqueue", method: "POST", body: ["message": message])
+        await refresh()
+        return r.ok
+    }
+
+    /// Send a waiting message at once: it cuts off what the agent is doing.
+    func hurry(task: Int, message: Int) async throws {
+        _ = try await raw("/api/tasks/\(task)/hurry", method: "POST", body: ["message": message])
         await refresh()
     }
+
+    private struct Done: Decodable { let ok: Bool }
 
     /// Which uncensored model Auto uses: a default ("source/model", nil for the server's own) and one per kind.
     func setUncensored(default def: String?, byKind: [String: String]) async throws {

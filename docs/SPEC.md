@@ -137,6 +137,12 @@ Tasks (all need the `x-sb-token` header when `SB_TOKEN` is set, reads included):
   A task carries `vendorPin`, `modelPin` and `effort`. Claude gets `--model` and `--effort`; Codex gets `model` and the
   nearest `effort` it supports on `turn/start`; Antigravity has no effort flag, so a model's `-low/-medium/-high`
   variant is used when it offers one. A model pin only applies to its own vendor.
+- Messages: `POST /api/tasks/:id/message {text, how: queue|now|side, attachments?}`. A `queue` message stays `pending` with
+  the daemon until the agent can take input: the worker asks for it (`opening: true` on `/events`) when a step ends
+  (Claude: an SDK `PostToolUse` hook that waits for it; Codex: `item/completed`, then `turn/steer`) and when the turn ends.
+  `POST …/unqueue {message}` takes a pending one back (a finished task it had requeued is finished again) and
+  `POST …/hurry {message}` turns it into `now`, which stops the turn and resumes the session with it. Both answer
+  `{ok}`: false once the agent has it.
 - Questions an agent asks: `GET /api/tasks` and `GET /api/tasks/:id` carry `questions` (the pending ones:
   `{id, task_id, vendor, questions:[{header, question, options:[{label, description}], multi}]}`).
   `GET /api/questions` lists the pending ones (`?task=N`: all of a task's), `GET /api/questions/:id` reads one,

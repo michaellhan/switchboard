@@ -17,6 +17,9 @@ export interface RunOpts {
   addDirs?: string[];          // more folders the agent may read (Claude)
   files?: SentFile[];          // files the user attached to this prompt; images are shown to the model, the rest are named in the prompt
   onControl?: (c: Control) => void; // called when the turn can take a message while it runs
+  /** The agent finished a step and can take input before its next one: waiting messages are steered in now. Claude
+   *  waits for this to resolve; Codex carries on and reads them at its next opening. */
+  onOpening?: () => Promise<void>;
   schema?: object;             // structured final answer
   budgetUsd?: number;          // API billing only
   timeoutMs: number;
