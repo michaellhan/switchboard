@@ -67,20 +67,30 @@ would deploy a broken build.
 
 ## More than one account (Claude, Codex)
 
-Each vendor's ordinary login is the account `main`. To add another subscription of your own, press **Add account** on
-its card in Quota (dashboard, Mac app or iPhone), pick the Mac and sign in on the page it opens; the code it shows goes
-back into that window (Claude) or into the page (Codex). Do it once per Mac that should use the account, under the same
-name on each. The same from a terminal on that Mac:
+Each vendor's ordinary login is the account `main`, signed in on each machine. To add another subscription of your own,
+press **Add account** on its card in Quota (dashboard, Mac app or iPhone) and sign in on the page it opens; the code it
+shows goes back into that window (Claude) or into the page (Codex).
+
+- **Claude: once for every machine.** A worker runs `claude setup-token`, which makes a login that lasts a year and is
+  meant to be used in several places. The daemon keeps it and every worker fetches it within a minute, also one you add
+  later (`src/logins.ts`). An ordinary login can't be copied: its refresh token works once, so the first machine to renew
+  it would sign the others out. A machine that already has its own login for the account keeps using that. The shared
+  one can't use claude.ai connectors or Remote Control. It is a file only your user can read, in the account's folder
+  and in the daemon's `logins.json`; it travels over Tailscale only, the public door doesn't let it through, it is never
+  logged, and Claude Code keeps it from the commands an agent runs. One that Claude turns down is deleted everywhere.
+- **Codex: once per machine**, under the same name on each. OpenAI says not to use one login file on several machines,
+  and only its Business and Enterprise plans have a token for that.
+
+The same from a terminal, for that Mac alone:
 
 ```bash
 ~/projects/ai/switchboard/bin/sb-account add claude second
 ```
 
-Either way the worker or the script makes `~/.switchboard/accounts/claude/second` and runs the CLI's own sign-in there
-(`claude auth login` with `CLAUDE_CONFIG_DIR`, `codex login --device-auth` with `CODEX_HOME`; `src/signin.ts`).
-Switchboard never reads the login; it only tells the unmodified CLI which folder to use. A one-time code pasted into
-the dashboard passes through the daemon's memory to that Mac and is not stored or logged. A sign-in that turns out to be
-an account already added here is undone, so one subscription never counts twice.
+An account lives in `~/.switchboard/accounts/claude/second`, which the unmodified CLI uses as its folder
+(`CLAUDE_CONFIG_DIR`, `CODEX_HOME`). A one-time code pasted into the dashboard passes through the daemon's memory and is
+not stored or logged. A sign-in that turns out to be an account already added here is undone where the CLI says whose it
+is, so one subscription doesn't count twice.
 
 - A task goes to the account with the lowest usage (its most-used live window; an account with a weekly balance about
   to expire goes first, one at its limit last). The Quota pane shows every account and which gets the next task.
@@ -95,7 +105,8 @@ an account already added here is undone, so one subscription never counts twice.
 - Readings: Codex accounts are read directly every 5 minutes. A Claude account is read by the status line when you
   use it yourself (`bin/sb-account run claude second`), and from its task runs when Claude says how full it is or
   that it is at its limit; with no reading yet it counts as unused.
-- `bin/sb-account list` shows what is signed in here; `remove` signs out and deletes the folder.
+- `bin/sb-account list` shows what is signed in here; `remove` signs out and deletes the folder, and takes a shared
+  Claude login off every machine.
 - Antigravity has no documented way to keep a second login, so it stays one account.
 - The vendors' terms are about your own use: several subscriptions of yours is one thing, pooling other people's
   accounts is not allowed by any of the three.

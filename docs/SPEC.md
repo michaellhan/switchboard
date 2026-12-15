@@ -7,8 +7,9 @@ the task, and keeps the three agents' rules in step. Research behind every choic
 ## Ground rules
 
 - **Official binaries only, on the user's own logins.** Claude through unmodified `claude -p`; Codex through
-  `codex app-server`; Google through `agy -p` (Gemini CLI no longer serves AI Pro). switchboard never reads,
-  copies or proxies an OAuth token. Claude's quota comes from the status-line hook Claude Code itself calls.
+  `codex app-server`; Google through `agy -p` (Gemini CLI no longer serves AI Pro). switchboard never proxies
+  an OAuth token or uses one itself. The one login it copies is a token from `claude setup-token`, which is made for
+  that, between the user's own machines and only into the unmodified `claude` (the user's choice, 2026-12-15). Claude's quota comes from the status-line hook Claude Code itself calls.
 - **Model names are data** (`config/routing.json`), never code. Vendors rename models monthly.
 - **The mini does the work; the MacBook stays light.** Daemon on the mini, bound to localhost and its Tailscale
   address only. Agents' builds and tests go through `heavy`/`calm` like everything else on these Macs.

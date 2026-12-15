@@ -1,12 +1,14 @@
 // More than one login per vendor. The vendor CLI's ordinary login is the account "main". Every other account
 // is a folder on each Mac, ~/.switchboard/accounts/<vendor>/<name>, that the unmodified CLI uses as its own
 // config folder (CLAUDE_CONFIG_DIR for Claude Code, CODEX_HOME for Codex), signed in there by the user with
-// bin/sb-account. Switchboard never reads or copies a login: it only tells the CLI which folder to use.
+// bin/sb-account, or (Claude) signed in once and shared with every machine (src/logins.ts). Otherwise Switchboard never
+// reads a login: it only tells the CLI which folder to use.
 // The same name on two Macs must be the same account, since quota readings are kept by name.
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { MAIN } from './pace.ts';
+import { printOf, readLogin, type Print } from './logins.ts';
 
 /** Vendors whose CLI can keep a second login in its own folder. (Antigravity has no documented way.) */
 export const MULTI = ['claude', 'codex'] as const;
@@ -36,7 +38,16 @@ export function accountFolders(vendor: string, home = homedir()): string[] {
 /** What to add to a CLI's environment so it runs as this account; nothing for the main one. */
 export function accountEnv(vendor: string, account: string | null | undefined, home = homedir()): Record<string, string> {
   if (!account || account === MAIN || !isMulti(vendor) || !ACCOUNT_NAME.test(account)) return {};
-  return { [ENV[vendor]]: accountDir(vendor, account, home) };
+  const dir = accountDir(vendor, account, home), shared = vendor === 'claude' ? readLogin(dir) : null;
+  // Claude Code keeps this variable from the commands an agent runs.
+  return { [ENV[vendor]]: dir, ...(shared ? { CLAUDE_CODE_OAUTH_TOKEN: shared.token } : {}) };
+}
+
+/** The shared logins this machine has, by account. */
+export function sharedHere(home = homedir()): Record<string, Print> {
+  const out: Record<string, Print> = {};
+  for (const n of accountFolders('claude', home)) { const l = readLogin(accountDir('claude', n, home)); if (l) out[n] = printOf(l); }
+  return out;
 }
 
 /** The account a Claude Code session is running as, from its environment (the status-line hook's view). */

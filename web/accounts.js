@@ -1,5 +1,6 @@
-// "Add account" on the Quota screen: sign another Claude or Codex account in on a Mac, from any device. The Mac's
-// worker runs the CLI's own sign-in (src/signin.ts); this shows its link and passes the one-time code along.
+// "Add account" on the Quota screen: sign another Claude or Codex account in, from any device. A worker runs the CLI's
+// own sign-in (src/signin.ts); this shows its link and passes the one-time code along. Claude is signed in once for
+// every machine, Codex on each.
 (() => {
   const PATH = '/api/accounts/signin';
   const SITE = { claude: 'Claude', codex: 'ChatGPT' };
@@ -15,8 +16,16 @@
     return { missing, name: missing[0] || NEXT.find((n) => !all[n]) || '' };
   }
 
+  const list = (a) => (a.length < 2 ? a.join('') : `${a.slice(0, -1).join(', ')} and ${a.at(-1)}`);
+
+  /** The same when one sign-in is for all of them: an account only some have. */
+  function offerAll(vendor, macs) {
+    const all = signed(vendor), missing = Object.keys(all).filter((a) => a !== 'main' && macs.some((m) => !all[a].includes(m)));
+    return { missing, name: missing[0] || NEXT.find((n) => !all[n]) || '' };
+  }
+
   window.addAccount = (vendor) => {
-    const macs = signed(vendor).main || [];
+    const macs = signed(vendor).main || [], everywhere = vendor === 'claude';
     const d = document.createElement('dialog');
     d.className = 'autodlg accdlg';
     d.setAttribute('aria-label', `Add a ${NAMES[vendor]} account`);
@@ -46,8 +55,8 @@
     function ask(problem) {
       if (!macs.length) return draw(`Add a ${NAMES[vendor]} account`, `<p>No Mac with ${NAMES[vendor]} is online right now.</p>`, '<button type="button" class="quiet" data-x>Close</button>');
       draw(`Add a ${NAMES[vendor]} account`, `
-        <div class="label" id="acc-mac">Mac</div>
-        <div class="seg" role="radiogroup" aria-labelledby="acc-mac">${macs.map((m) => `<button type="button" role="radio" data-mac="${esc(m)}"${online(m) ? '' : ' disabled'}>${esc(m)}${online(m) ? '' : ' (offline)'}</button>`).join('')}</div>
+        ${everywhere ? '' : `<div class="label" id="acc-mac">Mac</div>
+        <div class="seg" role="radiogroup" aria-labelledby="acc-mac">${macs.map((m) => `<button type="button" role="radio" data-mac="${esc(m)}"${online(m) ? '' : ' disabled'}>${esc(m)}${online(m) ? '' : ' (offline)'}</button>`).join('')}</div>`}
         <label class="label" for="acc-name">Name</label>
         <input type="text" id="acc-name" class="full" maxlength="24" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false">
         <p class="dim" id="acc-hint"></p>`,
@@ -55,12 +64,13 @@
       const name = q('#acc-name'), radios = [...d.querySelectorAll('[data-mac]')];
       const sync = () => {
         for (const b of radios) { const on = b.dataset.mac === host; b.setAttribute('aria-checked', on); b.tabIndex = on ? 0 : -1; }
-        const o = offer(vendor, host);
+        const o = everywhere ? offerAll(vendor, macs) : offer(vendor, host);
         if (!typed) name.value = o.name;
-        q('#acc-hint').textContent = o.missing.length ? `"${o.missing[0]}" is signed in on ${signed(vendor)[o.missing[0]].join(' and ')}. Keep the same name for the same account.` : 'A label only you see. Use the same name for this account on every Mac.';
+        if (everywhere) q('#acc-hint').textContent = `Sign in once and ${list(macs)} can all use it. ${o.missing.length ? `"${o.missing[0]}" is only on ${list(signed(vendor)[o.missing[0]])} so far; keep the name for the same account.` : 'The name is a label only you see.'}`;
+        else q('#acc-hint').textContent = o.missing.length ? `"${o.missing[0]}" is signed in on ${signed(vendor)[o.missing[0]].join(' and ')}. Keep the same name for the same account.` : 'A label only you see. Use the same name for this account on every Mac.';
       };
       for (const b of radios) b.onclick = () => { host = b.dataset.mac; sync(); };
-      q('.seg').onkeydown = (e) => {
+      if (!everywhere) q('.seg').onkeydown = (e) => {
         const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key], can = radios.filter((b) => !b.disabled);
         if (!step || !can.length) return;
         e.preventDefault();
@@ -76,8 +86,8 @@
     async function start(mac, name) {
       const b = q('[type=submit]');
       if (b) b.disabled = true;
-      try { job = await api(PATH, { method: 'POST', body: JSON.stringify({ vendor, host: mac, name }) }); } catch (x) { if (b) b.disabled = false; return fail(x); }
-      host = mac;
+      try { job = await api(PATH, { method: 'POST', body: JSON.stringify({ vendor, name, ...(everywhere ? {} : { host: mac }) }) }); } catch (x) { if (b) b.disabled = false; return fail(x); }
+      host = job.host;
       if (!open) return void api(`${PATH}/${job.id}/cancel`, { method: 'POST', body: '{}' }).catch(() => {});
       show();
       follow(job.id);
@@ -99,7 +109,7 @@
     }
 
     function show() {
-      const j = job, title = `${NAMES[vendor]} "${j.name}" on ${j.host}`;
+      const j = job, title = `${NAMES[vendor]} "${j.name}"${j.shared ? '' : ` on ${j.host}`}`;
       const cancel = '<button type="button" class="quiet" data-x>Cancel</button>';
       if (j.state === 'waiting') return draw(title, `<p class="accwait" role="status">${lamp(vcolor(vendor), true)}Starting the sign-in on ${esc(j.host)}. This takes a few seconds.</p>`, cancel);
       if (j.state === 'checking') return draw(title, `<p class="accwait" role="status">${lamp(vcolor(vendor), true)}Checking the code…</p>`, cancel);
@@ -110,8 +120,8 @@
       }
       if (j.state === 'done') {
         const more = j.also[0];
-        draw(title, `<p role="status">Signed in. ${NAMES[vendor]} tasks on ${esc(j.host)} now go to whichever account has the most room.</p>
-          ${more ? `<p class="dim">To use it for tasks on ${esc(j.also.join(' and '))} too, sign it in there as well.</p>` : ''}`,
+        draw(title, `<p role="status">Signed in. ${NAMES[vendor]} tasks on ${esc(list(j.reach || [j.host]))} now go to whichever account has the most room.</p>
+          ${j.shared ? '<p class="dim">The other machines get it within a minute. It lasts a year.</p>' : more ? `<p class="dim">To use it for tasks on ${esc(j.also.join(' and '))} too, sign it in there as well.</p>` : ''}`,
         more ? `<button type="button" class="quiet" data-x>Done</button><button type="submit" class="ink">Add it on ${esc(more)}</button>` : '<button type="button" class="ink" data-x>Done</button>');
         if (more) q('form').onsubmit = (e) => { e.preventDefault(); start(more, j.name); };
         return;

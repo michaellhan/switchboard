@@ -6,8 +6,9 @@ import { homedir, hostname } from 'node:os';
 import { execFile, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { claudeDriver } from './drivers/claude.ts';
-import { MULTI, accountEnv, accountFolders, isMulti, syncAccount, ACCOUNT_NAME } from './accounts.ts';
-import { signIn, type SignInJob } from './signin.ts';
+import { MULTI, accountDir, accountEnv, accountFolders, isMulti, sharedHere, syncAccount, ACCOUNT_NAME } from './accounts.ts';
+import { DEAD_LOGIN, signIn, type SignInJob } from './signin.ts';
+import { dropLogin, okLogin, readLogin, writeLogin, type Login } from './logins.ts';
 import { MAIN } from './pace.ts';
 import { codexDriver } from './drivers/codex.ts';
 import { agyDriver } from './drivers/agy.ts';
@@ -316,7 +317,14 @@ async function meter(r: Run, vendor: string, o: RunOpts): Promise<RunResult> {
   const t0 = Date.now(), w0 = r.waitedMs;
   r.box.turn();
   if (o.account === undefined && r.accounts[vendor]) o = { ...o, account: r.accounts[vendor] };
-  const res = await DRIVERS[vendor].run(o);
+  let res = await DRIVERS[vendor].run(o);
+  // A shared login that was revoked or ran out: no machine uses it again, and the task goes on as it does at a limit.
+  const dead = vendor === 'claude' && !res.ok && o.account && DEAD_LOGIN.test(res.error ?? '') ? shared()[o.account] : null;
+  if (dead) {
+    r.ev('info', `The Claude login "${o.account}" no longer works. Sign it in again under Quota, Add account.`);
+    await syncLogins({ dead: { [o.account!]: dead.print } }).catch((e) => console.error(`logins: ${e.message}`));
+    res = { ...res, rateLimited: true };
+  }
   r.follow.stop();
   await r.show(true); // the pictures this turn left in the outbox
   // Time spent waiting for the user to answer a question isn't the agent's.
@@ -1209,12 +1217,35 @@ let signLine: Promise<void> = Promise.resolve();
 let signing = 0;
 async function addAccount(j: SignInJob) {
   if (!isMulti(j.vendor) || !ACCOUNT_NAME.test(j.name) || j.name === MAIN || !/^[\w-]{36}$/.test(j.id)) return;
-  const ok = await signIn(j, j.vendor === 'claude' ? 'claude' : CODEX_BIN, (r) => api('POST', `/api/accounts/signin/${j.id}/report`, r));
+  const ok = await signIn(j, j.vendor === 'claude' ? 'claude' : CODEX_BIN, (r) => api('POST', `/api/accounts/signin/${j.id}/report`, r),
+    { share: (l) => syncLogins({ give: { [j.name]: l } }) });
   if (!ok) return;
   // Known at once, not at the next ten-minute look; its first quota reading follows on the next tick.
   const mine = caps.accounts[j.vendor] ??= [MAIN];
   if (!mine.includes(j.name)) mine.push(j.name);
   lastQuota = 0;
+}
+
+// --- shared logins -----------------------------------------------------------
+// Claude accounts signed in once for every machine (src/logins.ts). The heartbeat says which this machine has; when the
+// daemon's differ it says so, and they are fetched here. Nothing of it is logged but the names.
+const shared = () => (process.env.SB_VENDORS ? {} : sharedHere()); // tests
+async function syncLogins(x: { give?: Record<string, Login>; dead?: Record<string, string> } = {}): Promise<void> {
+  const have = shared(), mine = caps.accounts.claude ??= [MAIN];
+  const r = await api('POST', '/api/accounts/logins', { host: HOST, have, own: mine.filter((a) => a !== MAIN && !have[a]), ...x });
+  for (const [name, l] of Object.entries(r?.set ?? {})) {
+    if (!ACCOUNT_NAME.test(name) || name === MAIN || !okLogin(l)) continue;
+    writeLogin(syncAccount('claude', name), l);
+    if (!mine.includes(name)) mine.push(name);
+    console.log(`login "${name}": taken from the daemon`);
+  }
+  for (const name of r?.drop ?? []) if (have[name]) {
+    dropLogin(accountDir('claude', name));
+    caps.accounts.claude = mine.filter((a) => a !== name);
+    console.log(`login "${name}": removed`);
+  }
+  const give = Object.fromEntries((r?.want ?? []).filter((n: string) => have[n]).map((n: string) => [n, readLogin(accountDir('claude', n))]).filter(([, l]: any) => l));
+  if (!x.give && Object.keys(give).length) await syncLogins({ give });
 }
 
 // --- main loop -------------------------------------------------------------
@@ -1240,7 +1271,7 @@ async function tick() {
   const busy = running.size - asking.size >= lim.max_running ? 'slots' : mem < lim.min_free_mem_pct ? 'memory' : load >= lim.max_load_per_core ? 'cpu' : null; // cpu: the CPU and nothing else
   const room = !busy;
   const res = await api('POST', '/api/worker/heartbeat', {
-    host: HOST, server: !isMac, vendors: caps.vendors, accounts: caps.accounts, repos: caps.repos, xcode: caps.xcode, running: [...running.keys()], models: caps.models,
+    host: HOST, server: !isMac, vendors: caps.vendors, accounts: caps.accounts, logins: shared(), repos: caps.repos, xcode: caps.xcode, running: [...running.keys()], models: caps.models,
     load: Number(load.toFixed(2)), freeMemPct: mem, room, busy, maxRunning: lim.max_running, head: gitHead().slice(0, 7),
     apiKey: !!process.env.ANTHROPIC_API_KEY, connectors: caps.connectors,
     ...(cardsSent !== caps.at ? { cards: caps.cards } : {}),
@@ -1249,6 +1280,7 @@ async function tick() {
   if (res?.wantCards) cardsSent = -1; // a daemon that started since they were sent asks for them again
   for (const d of res?.discard ?? []) if (!running.has(Number(d.id))) await discardTask(d);
   for (const q of res?.side ?? []) { sideBusy++; sideLine = sideLine.then(() => sideChat(q)).catch((e) => console.error(`side chat: ${e.message}`)).finally(() => { sideBusy--; }); }
+  if (res?.logins === true) await syncLogins().catch((e) => console.error(`logins: ${e.message}`));
   if (res?.signIn) { signing++; signLine = signLine.then(() => addAccount(res.signIn)).catch((e) => console.error(`sign-in: ${e.message}`)).finally(() => { signing--; }); }
   if (res?.task && res?.plan) {
     const t: Task = res.task;

@@ -1,12 +1,14 @@
 // bin/sb-account: the accounts on this Mac (see src/accounts.ts). The sign-in itself is the vendor CLI's own,
-// run in the account's folder; this never sees a password or a token. The Quota screen's "Add account" does the same
-// from any device (src/signin.ts).
+// run in the account's folder; this never sees a password or a token, and it is for this Mac alone. The Quota screen's
+// "Add account" works from any device and signs a Claude account in for every machine (src/signin.ts, src/logins.ts).
 import { spawnSync } from 'node:child_process';
-import { existsSync, rmSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { createInterface } from 'node:readline/promises';
-import { MULTI, isMulti, accountDir, accountEnv, accountFolders, syncAccount, ACCOUNT_NAME, type MultiVendor } from './accounts.ts';
+import { MULTI, isMulti, accountDir, accountEnv, accountFolders, sharedHere, syncAccount, ACCOUNT_NAME, type MultiVendor } from './accounts.ts';
 import { MAIN } from './pace.ts';
-import { sameAs, sameMessage, signInArgs, undo } from './signin.ts';
+import { dropLogin } from './logins.ts';
+import { ownEnv, sameAs, sameMessage, signInArgs, undo } from './signin.ts';
 
 const BUNDLED_CODEX = '/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex';
 const onPath = (cmd: string) => (process.env.PATH ?? '').split(':').some((d) => d && existsSync(`${d}/${cmd}`));
@@ -25,31 +27,39 @@ function signedIn(v: MultiVendor, account: string): boolean {
 function list() {
   for (const v of MULTI) {
     console.log(`${NAME[v]}`);
-    for (const a of [MAIN, ...accountFolders(v)]) console.log(`  ${a.padEnd(12)} ${signedIn(v, a) ? 'signed in' : 'not signed in'}${a === MAIN ? '   (the CLI\'s own login)' : `   ${accountDir(v, a)}`}`);
+    for (const a of [MAIN, ...accountFolders(v)]) console.log(`  ${a.padEnd(12)} ${signedIn(v, a) ? 'signed in' : 'not signed in'}${v === 'claude' && sharedHere()[a] ? ', shared with your other machines' : ''}${a === MAIN ? '   (the CLI\'s own login)' : `   ${accountDir(v, a)}`}`);
   }
-  console.log('\nAdd one: sb-account add claude <name>   (then the same name on the other Mac)');
+  console.log('\nAdd one: Quota, Add account (a Claude sign-in there covers every machine), or for this Mac only: sb-account add claude <name>');
 }
 
 async function login(v: MultiVendor, name: string) {
   const made = !existsSync(accountDir(v, name));
   const dir = syncAccount(v, name);
   console.log(`${NAME[v]} account "${name}" lives in ${dir}.\nSign in with the account you want it to be (not the one you already use):\n`);
-  cli(v, name, signInArgs(v), true);
-  if (!signedIn(v, name)) { console.log(`\nNot signed in yet. Try again: sb-account login ${v} ${name}`); process.exit(1); }
+  // This Mac's own login goes before a shared one, which would hide it.
+  const own = spawnSync(BIN[v], signInArgs(v), { env: ownEnv(v, name), stdio: 'inherit' }).status === 0;
+  if (own && v === 'claude') dropLogin(dir);
+  if (!own || !signedIn(v, name)) { console.log(`\nNot signed in yet. Try again: sb-account login ${v} ${name}`); process.exit(1); }
   const other = await sameAs(v, name, BIN[v]);
   if (other) { await undo(v, name, BIN[v], made); console.log(`\n${sameMessage(v, other)}`); process.exit(1); }
   console.log(`\nSigned in. The worker on this Mac picks it up within 10 minutes; tasks then go to whichever ${NAME[v]} account has used the least.`);
-  console.log(`Use the same name on your other Mac for the same account: sb-account add ${v} ${name}`);
+  console.log(v === 'claude' ? 'For your other machines, add it once under Quota, Add account, with the same name.' : `Use the same name on your other Mac for the same account: sb-account add ${v} ${name}`);
 }
 
 async function remove(v: MultiVendor, name: string) {
   const dir = accountDir(v, name);
   if (!existsSync(dir)) { console.log(`No ${NAME[v]} account "${name}" on this Mac.`); return; }
   const rl = createInterface({ input: process.stdin, output: process.stdout });
-  const yes = /^y/i.test(await rl.question(`Sign "${name}" out and delete ${dir} (its sessions go too)? [y/N] `));
+  const shared = v === 'claude' ? sharedHere()[name] : undefined;
+  const yes = /^y/i.test(await rl.question(`Sign "${name}" out${shared ? ' on every machine' : ''} and delete ${dir} (its sessions go too)? [y/N] `));
   rl.close();
   if (!yes) return;
-  cli(v, name, v === 'claude' ? ['auth', 'logout'] : ['logout'], false);
+  if (shared) {
+    const c = JSON.parse(readFileSync(`${homedir()}/.switchboard/client.json`, 'utf8'));
+    const r = await fetch(`${c.url}/api/accounts/logins`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-sb-token': c.token ?? '' }, body: JSON.stringify({ dead: { [name]: shared.print } }) }).catch(() => null);
+    if (!r?.ok) { console.log("Switchboard can't be reached, so your other machines would bring it back. Nothing was removed."); process.exit(1); }
+    console.log("Your other machines drop it within a minute. To end the login itself, revoke it in that Claude account's settings.");
+  } else cli(v, name, v === 'claude' ? ['auth', 'logout'] : ['logout'], false);
   rmSync(dir, { recursive: true, force: true });
   console.log('Removed.');
 }

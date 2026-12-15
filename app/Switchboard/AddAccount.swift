@@ -1,9 +1,9 @@
 import AuthenticationServices
 import SwiftUI
 
-// "Add account" on a vendor's card in Quota: signs another Claude or Codex account in on a Mac, from this device.
-// That Mac's worker runs the CLI's own sign-in (src/signin.ts); this shows its page and passes the one-time code
-// along. The page opens in a private window, so the account the browser already has isn't picked by itself.
+// "Add account" on a vendor's card in Quota: signs another Claude or Codex account in, from this device. A worker runs
+// the CLI's own sign-in (src/signin.ts); this shows its page and passes the one-time code along. Claude is signed in
+// once for every machine, Codex on each. The page opens in a private window, so the account the browser already has isn't picked by itself.
 
 struct SignInJob: Decodable {
     let id: String
@@ -16,6 +16,9 @@ struct SignInJob: Decodable {
     let message: String?
     /// Other Macs that could use this account and aren't signed in to it yet.
     let also: [String]
+    /// One sign-in for every machine, and which those are.
+    let shared: Bool?
+    let reach: [String]?
     var live: Bool { state != "done" && state != "failed" }
 }
 
@@ -41,11 +44,15 @@ struct AddAccountSheet: View {
     private var signed: [String: [String]] { store.state?.accountHosts?[vendor] ?? [:] }
     private var macs: [String] { signed["main"] ?? [] }
     /// Accounts another Mac has and the picked one lacks: the likeliest to add here.
-    private var missing: [String] { signed.keys.filter { $0 != "main" && !(signed[$0]?.contains(host) ?? false) }.sorted() }
+    private var missing: [String] {
+        signed.keys.filter { name in name != "main" && (everywhere ? macs : [host]).contains { !(signed[name]?.contains($0) ?? false) } }.sorted()
+    }
+    private var everywhere: Bool { vendor == "claude" }
+    private func list(_ a: [String]) -> String { ListFormatter.localizedString(byJoining: a) }
 
     var body: some View {
         VStack(spacing: 0) {
-            Text(job.map { "\(brand) “\($0.name)” on \($0.host)" } ?? "Add a \(brand) account")
+            Text(job.map { "\(brand) “\($0.name)”" + ($0.shared == true ? "" : " on \($0.host)") } ?? "Add a \(brand) account")
                 .font(.headline)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 20).padding(.top, 18).padding(.bottom, 12)
@@ -91,8 +98,10 @@ struct AddAccountSheet: View {
         case "waiting": waiting("Starting the sign-in on \(job?.host ?? ""). This takes a few seconds.")
         case "checking": waiting("Checking the code…")
         case "done":
-            Text("Signed in. \(brand) tasks on \(job?.host ?? "") now go to whichever account has the most room.").font(.callout)
-            if let also = job?.also, !also.isEmpty {
+            Text("Signed in. \(brand) tasks on \(list(job?.reach ?? [job?.host ?? ""])) now go to whichever account has the most room.").font(.callout)
+            if job?.shared == true {
+                Text("The other machines get it within a minute. It lasts a year.").autoHint()
+            } else if let also = job?.also, !also.isEmpty {
                 Text("To use it for tasks on \(also.joined(separator: " and ")) too, sign it in there as well.").autoHint()
             }
         case "failed": Text(AutoText.sentence(job?.message ?? "The sign-in failed")).font(.callout)
@@ -104,7 +113,7 @@ struct AddAccountSheet: View {
         if macs.isEmpty {
             Text("No Mac with \(brand) is online right now.").font(.callout)
         } else {
-            AutoGroup("Mac") {
+            if !everywhere { AutoGroup("Mac") {
                 HStack(spacing: 4) {
                     ForEach(macs, id: \.self) { m in
                         Button { host = m } label: {
@@ -125,7 +134,7 @@ struct AddAccountSheet: View {
                 .padding(3)
                 .background(Theme.inset, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Theme.rule))
-            }
+            } }
             AutoGroup("Name") {
                 TextField("second", text: Binding(get: { name }, set: { if $0 != name { typed = true }; name = $0 }))
                     .autocorrectionDisabled()
@@ -134,7 +143,9 @@ struct AddAccountSheet: View {
                     #endif
                     .autoField()
                     .onSubmit { start(on: host) }
-                if let m = missing.first, let on = signed[m] {
+                if everywhere {
+                    Text("Sign in once and \(list(macs)) can all use it. " + (missing.first.map { "“\($0)” is only on \(list(signed[$0] ?? [])) so far; keep the name for the same account." } ?? "The name is a label only you see.")).autoHint()
+                } else if let m = missing.first, let on = signed[m] {
                     Text("“\(m)” is signed in on \(on.joined(separator: " and ")). Keep the same name for the same account.").autoHint()
                 } else {
                     Text("A label only you see. Use the same name for this account on every Mac.").autoHint()
@@ -230,7 +241,7 @@ struct AddAccountSheet: View {
         let called = job?.name ?? name.trimmingCharacters(in: .whitespaces).lowercased()
         Task {
             defer { busy = false }
-            do { job = try await store.request(Self.path, method: "POST", body: ["vendor": vendor, "host": mac, "name": called]) } catch { problem = AutoText.sentence(error.localizedDescription) }
+            do { job = try await store.request(Self.path, method: "POST", body: everywhere ? ["vendor": vendor, "name": called] : ["vendor": vendor, "host": mac, "name": called]) } catch { problem = AutoText.sentence(error.localizedDescription) }
         }
     }
 
