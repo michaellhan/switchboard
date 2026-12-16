@@ -190,22 +190,10 @@ struct Sidebar: View {
                 let live = shown.filter { $0.isLive && !$0.pinned }
                 let rest = shown.filter { !$0.isLive && !$0.pinned }
                 let put = all.filter(\.archived)
-                if !pinned.isEmpty {
-                    SectionLabel("Pinned").sectionSpacing()
-                    ForEach(pinned) { row($0, now: d.now) }
-                }
-                if !live.isEmpty {
-                    SectionLabel("Running").sectionSpacing()
-                    ForEach(live) { row($0, now: d.now) }
-                }
-                if !rest.isEmpty {
-                    SectionLabel(store.query.isEmpty ? "Earlier" : "Found").sectionSpacing()
-                    ForEach(rest) { row($0, now: d.now) }
-                }
-                if !put.isEmpty {
-                    SectionLabel("Archived").sectionSpacing()
-                    ForEach(put) { row($0, now: d.now) }
-                }
+                section("Pinned", pinned, now: d.now)
+                section("Running", live, now: d.now)
+                section(store.query.isEmpty ? "Earlier" : "Found", rest, now: d.now)
+                section("Archived", put, now: d.now)
                 if all.isEmpty {
                     Text(store.query.isEmpty ? (store.showArchived ? "No tasks yet, archived or not." : "No tasks yet.") : "No task matches \u{201C}\(store.query)\u{201D}.")
                         .font(.callout)
@@ -231,6 +219,16 @@ struct Sidebar: View {
             Text("Add your switchboard server in Settings.").font(.callout).foregroundStyle(Theme.muted).padding(9)
         } else if store.error == nil {
             ProgressView().controlSize(.small).padding(9)
+        }
+    }
+
+    /// A row is known by its section as well as its task. Known by the task alone, a row that moves to another section
+    /// (it starts, finishes, is pinned) keeps the words, lamp and highlight it had in the old one: a lazy stack takes
+    /// the two for the same view and doesn't draw it again.
+    @ViewBuilder private func section(_ name: String, _ tasks: [TaskItem], now: Double) -> some View {
+        if !tasks.isEmpty {
+            SectionLabel(name).sectionSpacing()
+            ForEach(tasks.map { (key: "\(name) \($0.id)", task: $0) }, id: \.key) { row($0.task, now: now) }
         }
     }
 
