@@ -200,6 +200,9 @@
   .msg .box:has(> .tbl) { width: fit-content; max-width: 100%; }
   .msg table { border-collapse: collapse; font-size: 13.5px; font-variant-numeric: tabular-nums; }
   .msg th, .msg td { text-align: left; padding: 7px 12px; min-width: 64px; border-top: 1px solid var(--rule); vertical-align: top; }
+  /* A word stays whole: a table with too many columns scrolls sideways. Short cells keep their line where there is room. */
+  .msg table { word-break: normal; overflow-wrap: break-word; }
+  @media (min-width: 700px) { .msg th, .msg .short { white-space: nowrap; } }
   .msg tr:first-child > * { border-top: 0; } .msg th { font-weight: 600; background: var(--inset); } .msg th:last-child { padding-right: 42px; }
   .msg blockquote { margin: 0 0 10px; padding: 8px 14px; border-left: 3px solid var(--muted); border-radius: 4px 9px 9px 4px; background: var(--inset); }
   .msg li > ul, .msg li > ol { margin: 3px 0; }
@@ -339,6 +342,7 @@
   .mine > .you { margin-left: 0; min-width: 0; } .mine > .cp { flex: none; padding: 6px; margin-top: 6px; }
   .box { position: relative; margin: 0 0 10px; }
   .box > .cp { position: absolute; z-index: 1; top: 5px; right: 5px; padding: 6px; opacity: 1; background: var(--surface); }
+  .box:has(> .tbl) > .cp { background: var(--inset); }
   .box > .cp:hover { background: color-mix(in srgb, var(--text) 9%, var(--surface)); }
   @media (hover: none) {
     .cp { opacity: 1; }

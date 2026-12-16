@@ -76,7 +76,7 @@
       if (quote.length) out.push(`<blockquote>${inline(quote.join('\n').trim())}</blockquote>`);
       if (items.length) out.push(list(items));
       const rows = table.filter((r) => !/^[\s|:-]+$/.test(r)).map(cells);
-      if (rows.length) out.push(`<div class="box">${copy('table')}<div class="tbl"><table>${rows.map((r, i) => `<tr>${r.map((c) => i ? `<td>${c}</td>` : `<th>${c}</th>`).join('')}</tr>`).join('')}</table></div></div>`);
+      if (rows.length) out.push(`<div class="box">${copy('table')}<div class="tbl"><table>${rows.map((r, i) => `<tr>${r.map((c) => i ? `<td${c.replace(/<[^>]*>|&\w+;/g, '').length <= 32 ? ' class="short"' : ''}>${c}</td>` : `<th>${c}</th>`).join('')}</tr>`).join('')}</table></div></div>`);
       para = []; quote = []; items = []; table = []; indents = []; gap = false;
     };
     for (const line of src.split('\n')) {

@@ -53,7 +53,7 @@ test('markdown: numbers go on past blank lines and code, and lists nest', () => 
     + '<div class="box"><pre><code>ls\n  -la</code></pre></div><ol><li value="4">done</li></ol>');
   assert.equal(md('1. one\n- two'), '<ol><li value="1">one</li></ol><ul><li>two</li></ul>');
   assert.equal(md('> a\n> b\nc'), '<blockquote>a<br>b</blockquote><p>c</p>');
-  assert.equal(md('| a \\| b | c |\n|---|---|\n| 1 | 2 |'), '<div class="box"><div class="tbl"><table><tr><th>a | b</th><th>c</th></tr><tr><td>1</td><td>2</td></tr></table></div></div>');
+  assert.equal(md('| a \\| b | c |\n|---|---|\n| 1 | 2 |'), '<div class="box"><div class="tbl"><table><tr><th>a | b</th><th>c</th></tr><tr><td class="short">1</td><td class="short">2</td></tr></table></div></div>');
 });
 
 test('copying: an answer is clean text for a chat and clean HTML for a document', () => {

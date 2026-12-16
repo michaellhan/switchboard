@@ -52,10 +52,60 @@ struct Look: Equatable {
 private extension NSAttributedString.Key {
     /// Code inside a line: a tinted pill is drawn behind it.
     static let pill = NSAttributedString.Key("switchboard.pill")
+    /// A block of code.
+    static let block = NSAttributedString.Key("switchboard.block")
 }
 
-/// Draws the pills.
-private final class PillLayout: NSLayoutManager {
+/// Draws the pills, and the selection.
+private final class PillLayout: NSLayoutManager, NSLayoutManagerDelegate {
+    /// What each block of the message covers: all of it, where its words start, and whether a view stands in its place.
+    var blocks: [(range: NSRange, words: Int, held: Bool)] = []
+
+    /// The selection on each line, as wide as its words. The system's own runs to the edge and through the gaps between
+    /// blocks, across the boxes around code.
+    func marks(_ sel: NSRange) -> [CGRect] {
+        guard let box = textContainers.first, let text = textStorage?.string as NSString? else { return [] }
+        var out: [CGRect] = []
+        for block in blocks where !block.held {
+            // A list's markers are left out, as on a page.
+            let words = NSRange(location: block.words, length: max(NSMaxRange(block.range) - block.words, 0))
+            guard let on = words.intersection(sel), on.length > 0 else { continue }
+            let run = glyphRange(forCharacterRange: on, actualCharacterRange: nil)
+            enumerateLineFragments(forGlyphRange: run) { line, _, _, lineGlyphs, _ in
+                guard let part = run.intersection(lineGlyphs), part.length > 0 else { return }
+                let chars = self.characterRange(forGlyphRange: part, actualGlyphRange: nil)
+                var end = NSMaxRange(chars)
+                while end > chars.location, let c = Unicode.Scalar(text.character(at: end - 1)), CharacterSet.whitespacesAndNewlines.contains(c) { end -= 1 }
+                let at = self.location(forGlyphAt: part.location), font = self.textStorage?.attribute(.font, at: chars.location, effectiveRange: nil) as? PlatformFont
+                // On to the next line where the selection goes on there, otherwise to the foot of the letters.
+                let goes = NSMaxRange(part) < NSMaxRange(run), foot = goes ? line.maxY : min(line.minY + at.y - (font?.descender ?? 0) + 1, line.maxY)
+                if end > chars.location {
+                    let across = self.boundingRect(forGlyphRange: self.glyphRange(forCharacterRange: NSRange(location: chars.location, length: end - chars.location), actualCharacterRange: nil), in: box)
+                    out.append(CGRect(x: across.minX, y: line.minY, width: across.width, height: foot - line.minY))
+                } else if part.location == lineGlyphs.location {
+                    // An empty line in the middle of it.
+                    out.append(CGRect(x: line.minX + at.x, y: line.minY, width: 6, height: foot - line.minY))
+                }
+            }
+        }
+        return out
+    }
+
+    /// Code breaks at its spaces, so "--live" isn't cut in two, and after a slash, so "cd" isn't left alone by a path.
+    func layoutManager(_ layoutManager: NSLayoutManager, shouldBreakLineByWordBeforeCharacterAt at: Int) -> Bool {
+        guard let storage = textStorage, at > 0, at < storage.length, storage.attribute(.block, at: at, effectiveRange: nil) != nil else { return true }
+        return [" ", "\t", "/"].contains((storage.string as NSString).substring(with: NSRange(location: at - 1, length: 1)))
+    }
+
+    #if os(macOS)
+    // Nothing but the selection has a background here.
+    override func fillBackgroundRectArray(_ rects: UnsafePointer<NSRect>, count: Int, forCharacterRange chars: NSRange, color: NSColor) {
+        guard let at = firstTextView?.textContainerOrigin else { return }
+        color.setFill()
+        for mark in marks(chars) { mark.offsetBy(dx: at.x, dy: at.y).fill() }
+    }
+    #endif
+
     override func drawBackground(forGlyphRange glyphs: NSRange, at origin: CGPoint) {
         // Draws the selection, which the pills go on top of.
         super.drawBackground(forGlyphRange: glyphs, at: origin)
@@ -97,15 +147,22 @@ final class RichText: ObservableObject {
         let id: Int
         let part: Part
         let rect: CGRect
-        /// In the text's place, at its natural size.
-        let held: CGSize?
+        /// In the text's place.
+        let held: Held?
+    }
+
+    /// A view in the text's place, at its own size: wider than the message, it scrolls sideways.
+    struct Held: Equatable {
+        let size: CGSize
+        /// How wide a table's columns are.
+        var columns: [CGFloat] = []
     }
 
     /// A part as it was put in the text.
     private struct Laid: Equatable {
         let part: Part
         let after: CGFloat
-        let held: CGSize?
+        let held: Held?
         /// How wide the markers of its list are.
         let marker: CGFloat
         let last: Bool
@@ -114,6 +171,8 @@ final class RichText: ObservableObject {
     let container = Endless(size: CGSize(width: 100, height: CGFloat.greatestFiniteMagnitude))
     /// Parts held open for a view that the selection covers.
     @Published private(set) var picked: Set<Int> = []
+    /// The text has the keyboard: its selection is in colour, not grey.
+    @Published private(set) var lit = true
     /// What it was made from: "Copy as Markdown" gives it back.
     private(set) var source = ""
     /// Written by the user: drawn and copied as typed, no markdown in it.
@@ -134,11 +193,12 @@ final class RichText: ObservableObject {
 
     private static let pad: CGFloat = 10
     /// Room at the right of a code block's first line for its copy button.
-    private static let button: CGFloat = 38
+    private static var button: CGFloat { Zoom.fit(38) }
 
     init() {
         storage.addLayoutManager(layout)
         container.lineFragmentPadding = 0
+        layout.delegate = layout
         layout.addTextContainer(container)
     }
 
@@ -195,7 +255,9 @@ final class RichText: ObservableObject {
     func hug(_ most: CGFloat) -> CGSize {
         if let known = hugs[most] { return known }
         let tall = height(most)
-        let size = CGSize(width: min(most, ceil(layout.usedRect(for: container).width) + 1), height: tall)
+        // By its words: in a text view the layout may call the whole width used.
+        let words = layout.marks(NSRange(location: 0, length: storage.length)).map(\.maxX).max() ?? 0
+        let size = CGSize(width: min(most, ceil(words) + 1), height: tall)
         hugs[most] = size
         return size
     }
@@ -210,7 +272,7 @@ final class RichText: ObservableObject {
             layout.enumerateLineFragments(forGlyphRange: glyphs) { _, used, _, _, _ in lines = lines.union(used) }
             guard !lines.isNull else { continue }
             let rect = if let held = l.held {
-                CGRect(x: 0, y: lines.minY + top, width: min(held.width, width), height: Self.place(held, in: width).height)
+                CGRect(x: 0, y: lines.minY + top, width: min(held.size.width, width), height: Self.place(held.size, in: width).height)
             } else {
                 CGRect(x: 0, y: lines.minY + top - Self.pad, width: width, height: (foot(spots[i].range) ?? lines.maxY) - lines.minY + 2 * Self.pad)
             }
@@ -230,9 +292,9 @@ final class RichText: ObservableObject {
 
     private func spacing(_ p: Part) -> CGFloat { if case .code = p { 3 * look.scale } else { look.leading } }
 
-    /// The room a held view gets: its own height, and a line to say that it scrolls when it is cut off.
+    /// The room a held view gets: its own height, and its scroll bar's when it is cut off.
     private static func place(_ size: CGSize, in width: CGFloat) -> CGSize {
-        CGSize(width: min(size.width, width), height: size.height + (size.width > width ? ScrollHint.height : 0))
+        CGSize(width: min(size.width, width), height: size.height + (size.width > width ? Sideways<EmptyView>.bar : 0))
     }
 
     // MARK: The text
@@ -252,6 +314,7 @@ final class RichText: ObservableObject {
             spots.append((NSRange(location: at, length: text.length - (l.last ? 0 : 1)), at + words))
         }
         laid = next
+        layout.blocks = zip(spots, next).map { ($0.range, $0.words, $1.held != nil) }
         storage.beginEditing()
         storage.replaceCharacters(in: NSRange(location: start, length: storage.length - start), with: tail)
         storage.endEditing()
@@ -285,17 +348,18 @@ final class RichText: ObservableObject {
         }
     }
 
-    /// The natural size of a part that is drawn as a view of its own: a table, and longer code with lines that don't
-    /// fit, where wrapping would break its shape. A long command in a line or two is better wrapped.
-    private func holds(_ part: Part) -> CGSize? {
+    /// The size of a part that is drawn as a view of its own: a table, and longer code with lines that don't fit, where
+    /// wrapping would break its shape. A long command in a line or two is better wrapped.
+    private func holds(_ part: Part) -> Held? {
         switch part {
         case .table(let rows):
-            return Measured.size("\(look.scale) \(look.typeSize) \(rows)") { TableGrid(rows: rows) }
+            let key = "\(look.scale) \(look.typeSize) \(rows)", columns = TableColumns.of(rows, key: key, scale: look.scale).fit(width)
+            return Held(size: Measured.size("\(columns) \(key)") { TableGrid(rows: rows, columns: columns) }, columns: columns)
         case .code(let code):
             let lines = code.split(separator: "\n", omittingEmptySubsequences: false)
             let longest = lines.map { $0.reduce(0) { $0 + ($1 == "\t" ? 4 : 1) } }.max() ?? 0
             guard lines.count > 3, CGFloat(longest) * look.column > width - 2 * 12 else { return nil }
-            return Measured.size("\(look.scale) \(code)") { CodeText(code: code) }
+            return Held(size: Measured.size("\(look.scale) \(code)") { CodeText(code: code) })
         default:
             return nil
         }
@@ -309,7 +373,7 @@ final class RichText: ObservableObject {
         style.lineSpacing = l.held == nil ? spacing(l.part) : 0
         style.paragraphSpacing = l.after
         if let held = l.held {
-            let place = Self.place(held, in: width), hole = NSTextAttachment()
+            let place = Self.place(held.size, in: width), hole = NSTextAttachment()
             hole.bounds = CGRect(origin: .zero, size: place)
             #if os(macOS)
             hole.image = NSImage(size: place)
@@ -364,7 +428,7 @@ final class RichText: ObservableObject {
             style.lineBreakMode = .byWordWrapping
             if i == lines.count - 1 { style.paragraphSpacing = l.after }
             let end = i == lines.count - 1 && l.last ? "" : "\n"
-            out.append(NSAttributedString(string: text + end, attributes: [.font: look.code, .foregroundColor: look.ink, .paragraphStyle: style]))
+            out.append(NSAttributedString(string: text + end, attributes: [.font: look.code, .foregroundColor: look.ink, .paragraphStyle: style, .block: true]))
         }
         return out
     }
@@ -445,6 +509,99 @@ final class RichText: ObservableObject {
         guard now != picked else { return }
         Task { @MainActor in picked = now }
     }
+
+    func light(_ on: Bool) {
+        Task { @MainActor in if lit != on { lit = on } }
+    }
+
+    /// The selection on a screen that draws it from these: the views in the text's place count too.
+    func marks(_ sel: NSRange) -> [CGRect] {
+        // Inside them, so that the colour behind doesn't show around their corners.
+        let held = boxes.filter { $0.held != nil && spots[$0.id].range.intersection(sel)?.length ?? 0 > 0 }.map { box in
+            CGRect(x: box.rect.minX + 6, y: box.rect.minY + 6, width: max(box.rect.width - 12, 1), height: max(box.held!.size.height - 12, 1))
+        }
+        return (layout.marks(sel).map { $0.offsetBy(dx: 0, dy: top) } + held).sorted { ($0.minY, $0.minX) < ($1.minY, $1.minX) }
+    }
+}
+
+/// How a table's columns share the width there is.
+private struct TableColumns {
+    /// Each on one line, and the narrowest it still reads well at.
+    let whole: [CGFloat], least: [CGFloat]
+    /// Each cell's words on one line.
+    let cells: [[CGFloat]]
+    let scale: CGFloat
+    static let side: CGFloat = 10
+    /// Room in the header for the copy button.
+    static var button: CGFloat { Zoom.fit(34) }
+
+    private static var known: [String: TableColumns] = [:]
+
+    static func of(_ rows: [[[Span]]], key: String, scale: CGFloat) -> TableColumns {
+        if let have = known[key] { return have }
+        #if os(macOS)
+        let size = 13.5 * scale
+        #else
+        let size = UIFont.preferredFont(forTextStyle: .callout).pointSize
+        #endif
+        func wide(_ text: String, _ span: Span, _ header: Bool) -> CGFloat {
+            let weight: PlatformFont.Weight = span.bold ? .bold : header ? .semibold : .regular
+            return (text as NSString).size(withAttributes: [.font: span.code ? PlatformFont.monospacedSystemFont(ofSize: size, weight: weight) : .monospacedDigitSystemFont(ofSize: size, weight: weight)]).width
+        }
+        let count = rows.map(\.count).max() ?? 0
+        var whole = [CGFloat](repeating: 64 * scale, count: count), least = whole
+        var cells: [[CGFloat]] = []
+        for (r, row) in rows.enumerated() {
+            cells.append(row.map { $0.reduce(0) { $0 + wide($1.text, $1, r == 0) } })
+            for (i, cell) in row.enumerated() {
+                let pad = 2 * side + (r == 0 && i == count - 1 ? button - side : 0)
+                // A point or two over, so that nothing wraps for a rounding.
+                whole[i] = max(whole[i], ceil(cells[r][i]) + 2 + pad)
+                let word = cell.flatMap { s in s.text.split(whereSeparator: \.isWhitespace).map { wide(String($0), s, r == 0) } }.max() ?? 0
+                least[i] = max(least[i], ceil(word) + 2 + pad)
+            }
+        }
+        // Text is not squeezed to its longest word, and one endless word may break.
+        for i in 0..<count { least[i] = min(whole[i], max(min(least[i], 200 * scale), 100 * scale)) }
+        if known.count > 200 { known = [:] }
+        let made = TableColumns(whole: whole, least: least, cells: cells, scale: scale)
+        known[key] = made
+        return made
+    }
+
+    /// On one line each if they fit. Otherwise the long ones wrap. Where even that is too narrow to read, the table is
+    /// wider than the message and scrolls.
+    func fit(_ width: CGFloat) -> [CGFloat] {
+        if whole.reduce(0, +) <= width { return whole }
+        guard least.reduce(0, +) <= width else { return zip(whole, least).map { min($0, max($1, 300 * scale)) } }
+        // The short ones keep their line and the rest share alike, or the ones with more to say get more: whichever makes
+        // the shorter table.
+        return [0, 0.5, 1].map { share(width, by: $0) }.min { lines($0) < lines($1) }!
+    }
+
+    private func share(_ width: CGFloat, by power: CGFloat) -> [CGFloat] {
+        func at(_ level: CGFloat) -> [CGFloat] { zip(whole, least).map { min($0, max($1, level * pow($0, power))) } }
+        var low: CGFloat = 0, high = width
+        for _ in 0..<24 {
+            let mid = (low + high) / 2
+            if at(mid).reduce(0, +) <= width { low = mid } else { high = mid }
+        }
+        return at(low).map { $0.rounded(.down) }
+    }
+
+    /// About how many lines high the table gets. Words don't fill a line to its end.
+    private func lines(_ columns: [CGFloat]) -> CGFloat {
+        var all: CGFloat = 0
+        for row in cells {
+            var most: CGFloat = 1
+            for (cell, column) in zip(row, columns) {
+                let room = column - 2 * Self.side
+                if cell > room { most = max(most, ceil(cell * 1.12 / room)) }
+            }
+            all += most
+        }
+        return all
+    }
 }
 
 /// The size a view wants, measured once.
@@ -483,7 +640,7 @@ struct Markdown: View, Equatable {
         rich.load(text, typed: typed, look: look)
         return WholeText(rich: rich, look: look, text: text, hugs: typed)
             .background(alignment: .topLeading) { spots { if $0.held == nil { Plate(part: $0.part) } } }
-            .overlay(alignment: .topLeading) { spots { BoxFront(box: $0, picked: rich.picked.contains($0.id)) } }
+            .overlay(alignment: .topLeading) { spots { BoxFront(box: $0, picked: rich.picked.contains($0.id), lit: rich.lit) } }
             .frame(maxWidth: typed ? nil : .infinity, alignment: .leading)
     }
 
@@ -518,55 +675,118 @@ private struct Plate: View {
 /// What lies on the text: a code block's copy button, and the views that stand in it.
 private struct BoxFront: View {
     let box: RichText.Box
+    /// The selection runs over it, in colour or grey.
     let picked: Bool
+    let lit: Bool
+    #if os(macOS)
+    @Environment(\.appearsActive) private var active
+    #endif
 
     var body: some View {
         switch box.part {
         case .code(let code):
             Group {
-                if box.held != nil {
-                    VStack(alignment: .leading, spacing: 0) {
-                        ScrollView(.horizontal) { CodeText(code: code).textSelection(.enabled) }
-                        ScrollHint(what: "to see whole lines")
-                    }
+                if let held = box.held {
+                    Sideways(size: held.size, width: box.rect.width, corner: 10) { CodeText(code: code, tint: tint).textSelection(.enabled) }
                 } else {
                     Color.clear.allowsHitTesting(false)
                 }
             }
-            .overlay { tint(10).padding(.bottom, box.held == nil ? 0 : ScrollHint.height) }
-            .overlay(alignment: .topTrailing) { CopyMark(what: "Copy code") { Copied(parts: [box.part]).put() }.padding(5) }
+            .overlay(alignment: .topTrailing) { CopyMark(what: "Copy code", tint: box.held == nil ? nil : tint) { Copied(parts: [box.part]).put() }.padding(5) }
         case .table(let rows):
-            let cut = (box.held?.width ?? 0) > box.rect.width
-            VStack(alignment: .leading, spacing: 0) {
-                if cut {
-                    ScrollView(.horizontal) { TableGrid(rows: rows).textSelection(.enabled) }
-                    ScrollHint(what: "for more columns")
-                } else {
-                    TableGrid(rows: rows).textSelection(.enabled)
-                }
+            if let held = box.held {
+                Sideways(size: held.size, width: box.rect.width, corner: 8) { TableGrid(rows: rows, columns: held.columns, tint: tint).textSelection(.enabled) }
+                    .overlay(alignment: .topTrailing) { CopyMark(what: "Copy table", plate: Theme.inset, tint: tint) { Copied(parts: [box.part]).put() }.padding(4) }
             }
-            .overlay { tint(8).padding(.bottom, cut ? ScrollHint.height : 0) }
-            .overlay(alignment: .topTrailing) { CopyMark(what: "Copy table") { Copied(parts: [box.part]).put() }.padding(4) }
         default:
             EmptyView()
         }
     }
 
-    /// The selection runs over it.
-    @ViewBuilder private func tint(_ corner: CGFloat) -> some View {
-        if picked {
-            #if os(macOS)
-            RoundedRectangle(cornerRadius: corner).fill(Color(nsColor: .selectedTextBackgroundColor).opacity(0.4)).allowsHitTesting(false)
-            #else
-            RoundedRectangle(cornerRadius: corner).fill(Color.accentColor.opacity(0.2)).allowsHitTesting(false)
-            #endif
+    private var tint: Color? {
+        guard picked else { return nil }
+        #if os(macOS)
+        return Color(nsColor: lit && active ? .selectedTextBackgroundColor : .unemphasizedSelectedTextBackgroundColor)
+        #else
+        return Color(uiColor: .systemBlue).opacity(0.2)
+        #endif
+    }
+}
+
+/// A view in a frame. When it is wider than that it scrolls sideways, with a bar below it that a mouse can drag.
+private struct Sideways<Content: View>: View {
+    let size: CGSize
+    let width: CGFloat
+    let corner: CGFloat
+    @ViewBuilder let content: Content
+    @State private var spot = ScrollPosition(edge: .leading)
+    @State private var slide = Slide()
+
+    /// The bar's height, with the space above it.
+    static var bar: CGFloat { 16 }
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: corner, style: .continuous)
+        VStack(alignment: .leading, spacing: 0) {
+            Group {
+                if size.width > width {
+                    ScrollView(.horizontal) { content }
+                        .scrollIndicators(.never)
+                        .scrollPosition($spot)
+                        .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.x } action: { slide.x = $1 }
+                } else {
+                    content
+                }
+            }
+            .frame(width: min(size.width, width), height: size.height, alignment: .topLeading)
+            .clipShape(shape)
+            .overlay(shape.strokeBorder(Theme.rule, lineWidth: 1).allowsHitTesting(false))
+            if size.width > width { SideBar(slide: slide, whole: size.width, width: width) { spot.scrollTo(x: $0) } }
         }
+    }
+}
+
+/// How far it is scrolled. On its own, so that only the bar is drawn again as it moves.
+@Observable private final class Slide { var x: CGFloat = 0 }
+
+private struct SideBar: View {
+    let slide: Slide
+    let whole: CGFloat
+    let width: CGFloat
+    let go: (CGFloat) -> Void
+    /// Where it was when a drag began.
+    @State private var from: CGFloat?
+    @State private var over = false
+
+    var body: some View {
+        let thumb = max(width * width / whole, 36), room = width - thumb, far = whole - width
+        let at = min(max(slide.x / far, 0), 1) * room
+        Capsule().fill(Theme.rule.opacity(over || from != nil ? 0.7 : 0))
+            .overlay(alignment: .leading) { Capsule().fill(over || from != nil ? Theme.muted : Theme.faint).frame(width: thumb).offset(x: at) }
+            .frame(width: width, height: 5)
+            .frame(height: Sideways<EmptyView>.bar)
+            .contentShape(Rectangle())
+            .onPointer { over = $0 }
+            .gesture(DragGesture(minimumDistance: 0).onChanged { d in
+                // Beside the thumb, it comes to the pointer first.
+                let start = from ?? ((at...(at + thumb)).contains(d.startLocation.x) ? at : d.startLocation.x - thumb / 2)
+                from = start
+                go(min(max((start + d.translation.width) / room, 0), 1) * far)
+            }.onEnded { _ in from = nil })
+            #if os(macOS)
+            // Like any scroll bar, it works in a window that isn't in front.
+            .allowsWindowActivationEvents(true)
+            #endif
+            .accessibilityHidden(true)
     }
 }
 
 /// A small copy button that says it worked.
 struct CopyMark: View {
     var what = "Copy"
+    /// What it lies on.
+    var plate = Theme.surface
+    var tint: Color?
     let copy: () -> Void
     #if os(macOS)
     /// What it takes beside a bubble, where it shows under the pointer.
@@ -591,7 +811,8 @@ struct CopyMark: View {
                 .foregroundStyle(over || done ? Theme.text : Theme.muted)
                 .frame(width: Zoom.fit(26), height: Zoom.fit(24))
                 .background {
-                    RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Theme.surface.opacity(0.9))
+                    RoundedRectangle(cornerRadius: 6, style: .continuous).fill(plate.opacity(tint == nil ? 0.92 : 1))
+                        .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(tint ?? .clear))
                         .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Theme.text.opacity(over ? 0.09 : 0)))
                 }
                 .roomToTap()
@@ -603,25 +824,10 @@ struct CopyMark: View {
     }
 }
 
-private struct ScrollHint: View {
-    let what: String
-    #if os(macOS)
-    static var height: CGFloat { Zoom.fit(20) }
-    #else
-    static let height: CGFloat = 24
-    #endif
-
-    var body: some View {
-        Label("Scroll \(what)", systemImage: "arrow.left.and.right")
-            .font(.ui(.caption))
-            .foregroundStyle(Theme.muted)
-            .frame(height: Self.height, alignment: .bottom)
-    }
-}
-
 /// Code at its natural width.
 private struct CodeText: View {
     let code: String
+    var tint: Color?
 
     var body: some View {
         Text(code)
@@ -630,43 +836,44 @@ private struct CodeText: View {
             .foregroundStyle(Theme.text)
             .fixedSize()
             .padding(.leading, 12)
-            .padding(.trailing, 38)
+            .padding(.trailing, Zoom.fit(38))
             .padding(.vertical, 10)
-            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.rule, lineWidth: 1))
+            .background(tint)
+            .background(Theme.surface)
     }
 }
 
-/// A table at its natural width, with room at the end of its header for the copy button.
+/// A table with its columns this wide; what doesn't fit on a line wraps.
 private struct TableGrid: View {
     let rows: [[[Span]]]
+    let columns: [CGFloat]
+    var tint: Color?
 
     var body: some View {
-        Grid(alignment: .topLeading, horizontalSpacing: 0, verticalSpacing: 0) {
+        let whole = columns.reduce(0, +)
+        VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
-                GridRow {
+                if index > 0 { Rectangle().fill(Theme.rule).frame(width: whole, height: 1) }
+                HStack(alignment: .top, spacing: 0) {
                     ForEach(Array(row.enumerated()), id: \.offset) { i, cell in
+                        let right = index == 0 && i == columns.count - 1 ? TableColumns.button : TableColumns.side
                         Text(words(cell))
                             .fontWeight(index == 0 ? .semibold : .regular)
                             .fixedSize(horizontal: false, vertical: true)
-                            .frame(minWidth: 64, maxWidth: Zoom.fit(230), alignment: .topLeading)
-                            .padding(.leading, 10)
-                            .padding(.trailing, index == 0 && i == row.count - 1 ? 34 : 10)
+                            .frame(width: columns[i] - TableColumns.side - right, alignment: .topLeading)
+                            .padding(.leading, TableColumns.side)
+                            .padding(.trailing, right)
                             .padding(.vertical, 8)
                     }
                 }
+                .frame(width: whole, alignment: .leading)
+                .background(tint)
                 .background(index == 0 ? Theme.inset : Theme.surface)
-                if index < rows.count - 1 {
-                    Rectangle().fill(Theme.rule).frame(height: 1).gridCellUnsizedAxes(.horizontal)
-                }
             }
         }
         .font(Theme.fine)
         .foregroundStyle(Theme.text)
         .monospacedDigit()
-        .fixedSize(horizontal: true, vertical: false)
-        .clipShape(RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.rule, lineWidth: 1))
     }
 
     private func words(_ spans: [Span]) -> AttributedString {
@@ -735,12 +942,7 @@ final class SelectableText: NSTextView {
         textContainerInset = .zero
         isContinuousSpellCheckingEnabled = false
         linkTextAttributes = [.cursor: NSCursor.pointingHand]
-        // See-through, so the box around selected code stays.
-        selectedTextAttributes = [.backgroundColor: NSColor(name: nil) { look in
-            var tint = NSColor.selectedTextBackgroundColor
-            look.performAsCurrentDrawingAppearance { tint = NSColor.selectedTextBackgroundColor.usingColorSpace(.sRGB) ?? tint }
-            return tint.withAlphaComponent(0.65)
-        }]
+        selectedTextAttributes = [.backgroundColor: NSColor.selectedTextBackgroundColor]
         setAccessibilityRole(.staticText)
     }
 
@@ -754,11 +956,25 @@ final class SelectableText: NSTextView {
     }
 
     override func setSelectedRanges(_ ranges: [NSValue], affinity: NSSelectionAffinity, stillSelecting: Bool) {
+        let had = selectedRange().length > 0
         super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelecting)
         rich.select(selectedRange())
+        // What is drawn is not quite what the system thinks it drew. Not while the text is first put in: that would lay
+        // it out too early, and a bubble would come out as wide as it can get.
+        if had || selectedRange().length > 0 { needsDisplay = true }
         guard selectedRange().length > 0, Self.latest !== self else { return }
         if let old = Self.latest { old.setSelectedRange(NSRange(location: 0, length: 0)) }
         Self.latest = self
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        rich.light(true)
+        return super.becomeFirstResponder()
+    }
+
+    override func resignFirstResponder() -> Bool {
+        rich.light(false)
+        return super.resignFirstResponder()
     }
 
     // Copy, drag and the Services menu all take what the selection holds from here.
@@ -816,6 +1032,8 @@ final class SelectableText: UITextView, UITextViewDelegate {
         backgroundColor = .clear
         textContainerInset = .zero
         linkTextAttributes = [:]
+        // The selection's colour, the same as a table's that it runs over.
+        tintColor = .systemBlue
         delegate = self
         setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
     }
@@ -829,6 +1047,25 @@ final class SelectableText: UITextView, UITextViewDelegate {
     }
 
     override func copy(_ sender: Any?) { rich.copied(selectedRange)?.put() }
+
+    override func selectionRects(for range: UITextRange) -> [UITextSelectionRect] {
+        let from = offset(from: beginningOfDocument, to: range.start), marks = rich.marks(NSRange(location: from, length: offset(from: range.start, to: range.end)))
+        guard !marks.isEmpty else { return super.selectionRects(for: range) }
+        return marks.enumerated().map { i, r in Mark(r, first: i == 0, last: i == marks.count - 1) }
+    }
+
+    private final class Mark: UITextSelectionRect {
+        private let area: CGRect, first: Bool, last: Bool
+        init(_ area: CGRect, first: Bool, last: Bool) {
+            (self.area, self.first, self.last) = (area, first, last)
+            super.init()
+        }
+        override var rect: CGRect { area }
+        override var writingDirection: NSWritingDirection { .natural }
+        override var containsStart: Bool { first }
+        override var containsEnd: Bool { last }
+        override var isVertical: Bool { false }
+    }
 
     func textViewDidChangeSelection(_ textView: UITextView) {
         rich.select(selectedRange)
