@@ -72,7 +72,7 @@
     { name: 'retry', says: 'Run it again from here', when: () => lastTask && ['held', 'failed', 'cancelled', 'no_changes'].includes(lastTask.status), run: () => act(open, 'retry') },
     { name: 'new', also: ['clear'], says: 'Start a new task', takes: 'request', run: (text) => { location.hash = '#new'; fill('new', [$('task').value.trim(), text].filter(Boolean).join('\n\n')); } },
     { name: 'rename', says: 'Name this task', takes: 'name', must: true, run: (title) => tact(open, 'rename', { title }) },
-    { name: 'copy', says: 'Copy the conversation', run: async () => { try { copySay(await tokenFetch(`/api/tasks/${open}/export`).then((r) => r.text()), 'Conversation copied'); } catch (e) { oops(e); } } },
+    { name: 'copy', says: 'Copy the conversation', run: async () => { try { const all = await tokenFetch(`/api/tasks/${open}/export`).then((r) => r.text()); toast((await copyRich(all, all)) ? 'Conversation copied' : 'Couldn\'t copy'); } catch (e) { oops(e); } } },
     { name: 'archive', says: 'Put it away, or back in the list', run: () => { const on = !lastTask.archived; tact(open, 'archive', { on }); toast(on ? 'Archived' : 'Back in the list'); } },
     ...PANES,
   ];

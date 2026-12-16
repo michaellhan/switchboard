@@ -171,9 +171,8 @@
   /* The answer: plain text on the page, and under it one quiet line with what became of the work and Copy. */
   .ans > .foot { display: flex; align-items: center; gap: 8px; min-height: 22px; margin-top: 8px; font-size: 13px; line-height: 18px; color: var(--muted); }
   .ans > .foot > span:not(.wt) { min-width: 0; overflow-wrap: anywhere; }
-  .ans > .foot .lamp, .ans > .foot .cp { flex: none; }
-  .ans > .foot .cp:first-child { margin-left: -6px; }
-  .ans:hover > .foot .cp { opacity: 1; }
+  .ans > .foot .lamp { flex: none; }
+  .ans > .foot .cps:first-child { margin-left: -6px; }
   .log > .turn:not(:first-child) { padding-top: 12px; }
   .log > .in { animation: rise 0.24s cubic-bezier(0.2, 0.8, 0.2, 1); }
   @keyframes rise { from { opacity: 0; transform: translateY(5px); } }
@@ -193,14 +192,17 @@
   .msg ul, .msg ol { margin: 0 0 10px; padding-left: 22px; }
   .msg li { margin: 3px 0; } .msg li::marker { color: var(--muted); }
   .msg .path { font-weight: 500; }
-  .msg a { text-decoration-color: color-mix(in srgb, var(--text) 35%, transparent); text-underline-offset: 3px; }
+  .msg a, .you a { text-decoration-color: color-mix(in srgb, var(--text) 35%, transparent); text-underline-offset: 3px; }
   .msg code { font-size: 0.86em; padding: 1px 5px; border-radius: 5px; background: color-mix(in srgb, var(--text) 7%, transparent); }
-  .msg pre { margin: 0 0 10px; padding: 10px 12px; border: 1px solid var(--rule); border-radius: 10px; background: var(--surface); overflow: auto; font: 12.5px/1.55 var(--mono); }
+  .msg pre { margin: 0; tab-size: 4; padding: 10px 40px 10px 12px; border: 1px solid var(--rule); border-radius: 10px; background: var(--surface); overflow: auto; font: 12.5px/1.55 var(--mono); }
   .msg pre code { padding: 0; background: none; font-size: inherit; }
-  .msg .tbl { overflow-x: auto; margin: 0 0 10px; }
+  .msg .tbl { width: fit-content; max-width: 100%; overflow-x: auto; border: 1px solid var(--rule); border-radius: 10px; background: var(--surface); }
+  .msg .box:has(> .tbl) { width: fit-content; max-width: 100%; }
   .msg table { border-collapse: collapse; font-size: 13.5px; font-variant-numeric: tabular-nums; }
-  .msg th, .msg td { text-align: left; padding: 5px 14px 5px 0; border-bottom: 1px solid var(--rule); vertical-align: top; }
-  .msg th { font-weight: 600; }
+  .msg th, .msg td { text-align: left; padding: 7px 12px; min-width: 64px; border-top: 1px solid var(--rule); vertical-align: top; }
+  .msg tr:first-child > * { border-top: 0; } .msg th { font-weight: 600; background: var(--inset); } .msg th:last-child { padding-right: 42px; }
+  .msg blockquote { margin: 0 0 10px; padding: 8px 14px; border-left: 3px solid var(--muted); border-radius: 4px 9px 9px 4px; background: var(--inset); }
+  .msg li > ul, .msg li > ol { margin: 3px 0; }
 
   /* What it did: one line, opened to see each step hanging off a rail. */
   .work summary { list-style: none; display: inline-flex; align-items: center; gap: 6px; max-width: 100%; font-size: 13px; line-height: 16px; color: var(--muted); cursor: pointer; padding: 6px 0; margin: -6px 0; border-radius: 6px; }
@@ -326,15 +328,23 @@
   .lightbox[hidden] { display: none; }
   .lightbox img { max-width: 94vw; max-height: 94vh; border-radius: 8px; }
 
-  /* Copy buttons: under an agent's message and on a code block, shown on hover. */
-  .cp { border: 0; background: none; color: var(--muted); font-size: 12px; font-weight: 500; padding: 2px 6px; border-radius: 6px; display: inline-flex; align-items: center; gap: 5px; opacity: 0; transition: opacity 0.12s; }
+  /* Copy buttons: on code and tables always, under an answer and beside your own message on hover. */
+  .cp { border: 0; background: none; color: var(--muted); font-size: 12px; font-weight: 500; padding: 2px 6px; border-radius: 6px; display: inline-flex; align-items: center; gap: 5px; opacity: 0; transition: opacity 0.12s; -webkit-user-select: none; user-select: none; }
   .cp:hover { color: var(--text); background: color-mix(in srgb, var(--text) 7%, transparent); }
-  .log > div:hover > .cp, .thread > div:hover > .cp, .cp:focus-visible { opacity: 1; }
-  .log > .msg > .cp, .thread .cp { margin: 4px 0 -6px -6px; }
-  .msg pre { position: relative; }
-  .msg pre .cp { position: absolute; top: 5px; right: 5px; background: var(--surface); }
-  .msg pre:hover .cp { opacity: 1; }
-  @media (hover: none) { .cp { opacity: 0.75; } }
+  .cp.done { color: var(--text); opacity: 1 !important; }
+  .cps { display: inline-flex; flex: none; } .cp.how { padding: 2px 4px; margin-left: -2px; } .cp.how .ic { width: 11px; height: 11px; }
+  .log > div:hover .cps .cp, .thread > div:hover .cps .cp, .mine:hover > .cp, .cp:focus-visible { opacity: 1; }
+  .thread .cps { margin: 4px 0 -6px -6px; }
+  .mine { display: flex; justify-content: flex-end; align-items: flex-start; gap: 4px; }
+  .mine > .you { margin-left: 0; min-width: 0; } .mine > .cp { flex: none; padding: 6px; margin-top: 6px; }
+  .box { position: relative; margin: 0 0 10px; }
+  .box > .cp { position: absolute; z-index: 1; top: 5px; right: 5px; padding: 6px; opacity: 1; background: var(--surface); }
+  .box > .cp:hover { background: color-mix(in srgb, var(--text) 9%, var(--surface)); }
+  @media (hover: none) {
+    .cp { opacity: 1; }
+    .mine > .cp { display: none; } /* a long press selects the message itself */
+    .box > .cp { padding: 9px; top: 2px; right: 2px; }
+  }
 
   /* The agent's own checklist, above the reply box. */
   .todo { margin: 0 12px; border: 1px solid var(--rule); border-bottom: 0; border-radius: 12px 12px 0 0; background: var(--surface); font-size: 13px; }
@@ -546,6 +556,8 @@
 <script src="/web/pick.js"></script>
 <script src="/web/guess.js"></script>
 <script src="/web/turns.js"></script>
+<script src="/web/markdown.js"></script>
+<script src="/web/copy.js"></script>
 <script>
 const NAMES = { claude: 'Claude', codex: 'Codex', agy: 'Antigravity', switchboard: 'Switchboard' };
 const $ = (id) => document.getElementById(id);
@@ -1011,51 +1023,9 @@ const dur = (s) => s < 60 ? `${Math.max(0, Math.round(s))}s` : s < 3600 ? `${Mat
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 const FINE = matchMedia('(pointer: fine)');
 
-// The markdown agents write: fenced code, lists, headings, tables, bold, italics, inline code and links. Everything is
-// escaped first, so nothing an agent prints can become markup.
-function inline(s) {
-  return s.split('`').map((p, i) => i % 2 ? `<code>${esc(p)}</code>` : esc(p)
-    .replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>')
-    .replace(/(^|[^*\w])\*([^*\s](?:[^*\n]*[^*\s])?)\*(?![*\w])/g, '$1<em>$2</em>')
-    .replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>')
-    // A link to a file on the Mac it ran on can't open here: its words, with the path as a tooltip.
-    .replace(/\[([^\]\n]+)\]\(((?:~|\.{0,2}\/|file:)[^)\n]*|[\w.-]+\/[^)\s]*)\)/g, '<span class="path" title="$2">$1</span>')).join('');
-}
-function prose(src) {
-  const out = [], lines = src.split('\n');
-  let para = [], list = null, table = null;
-  const end = () => {
-    if (para.length) { out.push(`<p>${para.map(inline).join('<br>')}</p>`); para = []; }
-    if (list) { out.push(`<${list.tag}>${list.items.map((i) => `<li>${inline(i)}</li>`).join('')}</${list.tag}>`); list = null; }
-    if (table) {
-      const rows = table.filter((r) => !/^[\s|:-]+$/.test(r)).map((r) => r.trim().replace(/^\||\|$/g, '').split('|').map((c) => inline(c.trim())));
-      out.push(`<div class="tbl"><table>${rows.map((r, i) => `<tr>${r.map((c) => i ? `<td>${c}</td>` : `<th>${c}</th>`).join('')}</tr>`).join('')}</table></div>`);
-      table = null;
-    }
-  };
-  for (const line of lines) {
-    let m;
-    if (!line.trim()) end();
-    else if ((m = line.match(/^(#{1,6})\s+(.*)$/))) { end(); out.push(`<h${m[1].length < 3 ? 3 : 4}>${inline(m[2])}</h${m[1].length < 3 ? 3 : 4}>`); }
-    else if ((m = line.match(/^\s*(?:[-*•]|(\d+)[.)])\s+(.*)$/))) {
-      const tag = m[1] ? 'ol' : 'ul';
-      if (!list || list.tag !== tag) { end(); list = { tag, items: [] }; }
-      list.items.push(m[2]);
-    }
-    else if (/^\s*\|.*\|\s*$/.test(line)) { if (!table) { end(); table = []; } table.push(line); }
-    else if (list && /^\s{2,}\S/.test(line)) list.items[list.items.length - 1] += ' ' + line.trim();
-    else { if (list || table) end(); para.push(line); }
-  }
-  end();
-  return out.join('');
-}
-function md(src) {
-  return String(src).split('```').map((p, i) => {
-    if (!(i % 2)) return prose(p);
-    const nl = p.indexOf('\n');
-    return `<pre><button type="button" class="cp" data-cp="code">${ICON('copy')}Copy</button><code>${esc((nl >= 0 && !/\s/.test(p.slice(0, nl).trim()) ? p.slice(nl + 1) : p).replace(/\n$/, ''))}</code></pre>`;
-  }).join('');
-}
+// The markdown agents write (web/markdown.js), with a copy button on each block of code and each table.
+const inline = markdown.inline;
+const md = (src) => markdown.md(src, (what) => `<button type="button" class="cp" data-cp="${what}" aria-label="Copy the ${what}" title="Copy">${ICON('copy')}</button>`);
 
 // One thing the agent did, on one line: "$ npm test", "Edit src/a.ts", "Gmail · search_threads in:inbox".
 function step(e) {
@@ -1098,10 +1068,11 @@ function work(rows) {
   return { k, cls: '', html: `<details class="work" data-w="${k}"${openWork.has(k) ? ' open' : ''}><summary><span>${label}</span>${took >= 2 ? `<span class="wt">${dur(took)}</span>` : ''}${ICON('chev').replace('"ic"', '"ic chev"')}</summary><div class="steps">${steps.map((s) => s.html).join('')}</div></details>` };
 }
 const NOW_DOING = { queued: 'Waiting for a free Mac', running: 'Working', testing: 'Running the tests', reviewing: 'Getting a second opinion', merging: 'Merging', deploying: 'Deploying' };
+// What you said, with Copy beside it under the pointer.
+const mine = (k, text, shut = false) => (raw.set(k, text), `<div class="mine"><button type="button" class="cp" data-cp="${k}" data-as-is aria-label="Copy this message" title="Copy">${ICON('copy')}</button><div class="you${shut ? ' clip' : ''}">${markdown.typed(text)}</div></div>`);
 function bubble(k, text, atts) {
   const long = text.length > 900 || text.split('\n').length > 9, shut = long && !unclipped.has(k);
-  raw.set(k, text);
-  return { k, cls: 'turn', html: `${sentFiles(atts)}<div class="you${shut ? ' clip' : ''}">${esc(text)}</div>${long ? `<button type="button" class="more" onclick="unclip('${k}')">${shut ? 'Show more' : 'Show less'}</button>` : ''}` };
+  return { k, cls: 'turn', html: `${sentFiles(atts)}${mine(k, text, shut)}${long ? `<button type="button" class="more" onclick="unclip('${k}')">${shut ? 'Show more' : 'Show less'}</button>` : ''}` };
 }
 // Where a message is that the agent doesn't have yet, in a few words.
 function whereIs(t, m) {
@@ -1117,7 +1088,6 @@ function waitingBubble(t, m) {
   const k = m.id ? 'q' + m.id : m.key, b = bubble(k, m.text, m.attachments), held = !m.key && !m.delivering, ended = !LIVE.includes(t.status);
   const at = held && (ended ? 'Send' : t.status === 'running' && m.kind !== 'now' ? 'Send now' : '');
   b.html += `<div class="wacts"><span>${whereIs(t, m)}</span>
-    <button type="button" class="ghost sq" aria-label="Copy this message" title="Copy" onclick="copySay(raw.get('${k}'))">${ICON('copy')}</button>
     ${held ? `<button type="button" class="ghost sq" aria-label="Take it back to edit" title="Take it back to edit" onclick="takeBack(${t.id},${m.id})">${ICON('x')}</button>` : ''}
     ${at ? `<button type="button" class="ghost" title="${ended ? 'Start the task again with this message' : "Cut off what it's doing and send this now"}" onclick="sendNow(${t.id},${m.id})">${at}</button>` : ''}</div>`;
   return b;
@@ -1205,17 +1175,37 @@ function blocks(t, live, approvals) {
   for (const m of unsent(t.id)) out.push(waitingBubble(t, m));
   return out;
 }
+// New content for a message, leaving the parts of it that stay the same: what is selected in an answer stays selected
+// while the rest is being written.
+function mend(n, html) {
+  const t = document.createElement('template');
+  t.innerHTML = html;
+  (function into(old, now) {
+    const a = [...old.childNodes], b = [...now.childNodes];
+    b.forEach((x, i) => {
+      const y = a[i];
+      if (!y) old.append(x);
+      else if (y.isEqualNode(x)) return;
+      else if (y.nodeType === 1 && x.nodeType === 1 && /^(DIV|OL|UL|LI)$/.test(x.tagName) && y.cloneNode(false).isEqualNode(x.cloneNode(false))) into(y, x);
+      else y.replaceWith(x);
+    });
+    for (const x of a.slice(b.length)) x.remove();
+  })(n, t.content);
+}
 // Keyed redraw: only blocks that changed are touched, so selections, open steps and scroll survive the polling.
 function drawLog(list) {
   const log = $('t-log'), have = new Map([...log.children].map((n) => [n.dataset.k, n]));
   let at = log.firstChild;
   for (const b of list) {
-    let n = have.get(b.k);
-    if (n) have.delete(b.k);
+    let n = have.get(b.k), from = b.k;
+    // A message that has just been finished is the one that was being written.
+    if (!n && have.has('partial') && !list.some((x) => x.k === 'partial') && /class="msg"/.test(b.html)) { n = have.get(from = 'partial'); n.dataset.k = b.k; }
+    if (n) have.delete(from);
     else { n = document.createElement('div'); n.dataset.k = b.k; if (logReady) n.classList.add('in'); }
     if (n._h !== b.html) {
       const held = document.activeElement?.matches('.proc') && n.contains(document.activeElement);
-      n.innerHTML = b.html; n._h = b.html;
+      if (n._h && (b.cls === 'msg' || b.html.includes('class="msg"'))) mend(n, b.html); else n.innerHTML = b.html;
+      n._h = b.html;
       if (held) n.querySelector('.proc')?.focus({ preventScroll: true });
     }
     for (const c of ['turn', 'msg', 'err', 'next', 'one']) n.classList.toggle(c, b.cls === c);
@@ -1432,7 +1422,7 @@ function toggleSide(on = !sideOpen) {
 function drawSide(messages) {
   if (!sideOpen) return;
   const log = $('s-log'), side = messages.filter((m) => m.kind === 'side'), stick = log.scrollTop + log.clientHeight >= log.scrollHeight - 60;
-  setHTML(log, side.length ? side.map((m) => `<div><div class="you">${esc(m.text)}</div></div><div>${m.answer == null
+  setHTML(log, side.length ? side.map((m) => `<div>${mine('sq' + m.id, m.text)}</div><div>${m.answer == null
     ? (m.state === 'dropped' ? `<div class="working">No answer came back. Ask again.</div>`
       : `<div class="working"><span class="shim">Thinking</span><span class="wt" data-since="${m.at}"></span></div>`)
     : `<div class="msg">${md(m.answer)}</div>${(raw.set('s' + m.id, m.answer), copyBtn('s' + m.id))}`}</div>`).join('')
@@ -1474,26 +1464,36 @@ function toast(text) {
   t.textContent = text; t.classList.add('show');
   clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('show'), 1600);
 }
-// The dashboard is usually opened over plain http on the tailnet, where the clipboard API is off: fall back to
-// the old copy command, which works anywhere.
-function copyText(text) {
-  if (navigator.clipboard && isSecureContext) return navigator.clipboard.writeText(text).then(() => true, () => oldCopy(text));
-  return Promise.resolve(oldCopy(text));
-}
-function oldCopy(text) {
-  const ta = document.createElement('textarea');
-  ta.value = text; ta.style.cssText = 'position:fixed;top:0;left:0;opacity:0';
-  document.body.append(ta); ta.select();
-  let ok = false;
-  try { ok = document.execCommand('copy'); } catch {}
-  ta.remove();
-  return ok;
-}
+// Copying itself is in web/copy.js: copyText as it is, copyRich formatted, copyPlain without the markdown.
 async function copySay(text, what = 'Copied') { toast((await copyText(text)) ? what : 'Couldn\'t copy'); }
-const copyBtn = (k) => `<button type="button" class="cp" data-cp="${k}">${ICON('copy')}Copy</button>`;
+async function copied(going, b) {
+  if (!(await going)) return toast('Couldn\'t copy');
+  const use = b.querySelector('use');
+  use.setAttribute('href', '#i-check'); b.classList.add('done');
+  clearTimeout(b._t); b._t = setTimeout(() => { use.setAttribute('href', '#i-copy'); b.classList.remove('done'); }, 1400);
+}
+// Under an answer: Copy puts it on the clipboard formatted, and the arrow beside it offers the other ways.
+const copyBtn = (k) => `<span class="cps"><button type="button" class="cp" data-cp="${k}">${ICON('copy')}Copy</button><button type="button" class="cp how" data-how="${k}" aria-label="Other ways to copy" title="Other ways to copy">${ICON('chev')}</button></span>`;
+function copyMenu(b) {
+  if (!$('menu').hidden && $('menu')._for === b) return hideMenu();
+  const text = raw.get(b.dataset.how) || '', say = async (going, what) => toast((await going) ? what : 'Couldn\'t copy');
+  showMenu(b, [
+    { label: 'Copy', icon: 'copy', run: () => say(copyRich(text), 'Copied') },
+    { label: 'Copy as Markdown', icon: 'copy', run: () => say(copyText(text), 'Copied as Markdown') },
+    { label: 'Copy as plain text', icon: 'copy', run: () => say(copyPlain(text), 'Copied as plain text') },
+  ]);
+}
 for (const id of ['t-log', 's-log']) $(id).addEventListener('click', (e) => {
   const b = e.target.closest('.cp');
-  if (b) { e.preventDefault(); copySay(b.dataset.cp === 'code' ? b.parentNode.querySelector('code').textContent : raw.get(b.dataset.cp) || ''); return; }
+  if (b) {
+    e.preventDefault();
+    const { cp, how } = b.dataset;
+    if (how) copyMenu(b);
+    else if (cp === 'code') copied(copyText(b.parentNode.querySelector('code').textContent), b);
+    else if (cp === 'table') copied(copyNode(b.parentNode.querySelector('table')), b);
+    else copied(b.hasAttribute('data-as-is') ? copyText(raw.get(cp) || '') : copyRich(raw.get(cp) || ''), b);
+    return;
+  }
   const img = e.target.closest('.sent img');
   if (img && img.src) { $('lightbox').firstChild.src = img.src; $('lightbox').hidden = false; return; }
   const f = e.target.closest('.filec');
@@ -1744,7 +1744,7 @@ function taskMenu(e, id) {
     { label: 'Run again as a new task', icon: 'retry', run: async () => { try { const n = await api(`/api/tasks/${id}/fork`, { method: 'POST', body: '{}' }); await loadTasks(); location.hash = `#task/${n.id}`; } catch (err) { oops(err); } } },
     { label: 'Edit as a new task', icon: 'note', run: () => editAsNew(t) },
     null,
-    { label: 'Copy the conversation', icon: 'copy', run: async () => { try { copySay(menuExport ?? await text, 'Conversation copied'); } catch (err) { oops(err); } } },
+    { label: 'Copy the conversation', icon: 'copy', run: async () => { try { const all = menuExport ?? await text; toast((await copyRich(all, all)) ? 'Conversation copied' : 'Couldn\'t copy'); } catch (err) { oops(err); } } },
     { label: 'Download as Markdown', icon: 'down', run: async () => {
       try {
         const a = document.createElement('a');

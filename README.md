@@ -235,7 +235,10 @@ The dashboard and the apps share one set of features:
 - Changes shows the task's diff, file by file, and stays after the task is merged.
 - The agent's to-do list sits above the reply box while it works. A finished task shows its time and tokens.
 - Search the task list, pin, rename, archive, delete, run again, or edit and run as a new task (the ⋯ menu).
-- Copy any answer, or copy or download the whole conversation as Markdown.
+- Copying: select across paragraphs, lists, tables and code as one text, or use the Copy button on an answer, a code
+  block or a table. It pastes formatted into docs and mail (no colours or fonts of ours) and as clean text into a
+  terminal or chat; the arrow next to Copy has Markdown and plain text. The whole conversation copies or downloads as
+  Markdown.
 - An unsent message is kept as a draft.
 - A message sent while the agent works goes in after its current step, without stopping it (Antigravity takes it when
   its turn ends). It is in the conversation from the moment you send it, with a line that says where it is ("Queued for
@@ -284,6 +287,8 @@ The dashboard and the apps share one set of features:
 - Memory: agents start a task knowing what earlier tasks learned about the project and how you like things done.
   When a task finishes, its agent may leave up to three short notes. Read, edit, pin, turn off, delete or add notes
   from the project's name in a task's header, or from Memory (the sidebar on the dashboard, Settings in the apps).
+- Mac app: double-click the top of the window to fill the screen, and again to go back. ⌘ or ⌃ with `+`, `−` and `0`
+  changes the text size. ⌘, opens Settings.
 - Dashboard keys: ⌘K or `/` search, `c` new task, `j`/`k` next and previous task. Esc closes what is open; in a
   message box it first leaves the box, so that the other keys work.
 - **Race** (a switch on a new task that changes a project): two agents on different plans each try it in their own
