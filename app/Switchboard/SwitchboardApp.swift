@@ -41,6 +41,7 @@ struct SwitchboardApp: App {
         Surfaces.shared.start(Store.shared)
         #if os(macOS)
         MenuBar.poll()
+        ZoomKeys.start()
         #endif
     }
 
@@ -58,6 +59,9 @@ struct SwitchboardApp: App {
         #if os(macOS)
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1040, height: 720)
+        // Zooming the window fills the screen.
+        .windowIdealSize(.maximum)
+        .commands { ZoomCommands() }
         #endif
         #if os(macOS)
         MenuBarItem(store: store)
@@ -90,13 +94,18 @@ struct RootView: View {
                 }
             } else {
                 HStack(spacing: 0) {
-                    Sidebar(current: route, go: go).frame(width: 288)
+                    Sidebar(current: route, go: go).frame(width: Zoom.fit(288))
                     Rectangle().fill(Theme.rule).frame(width: 1).ignoresSafeArea()
                     pane(route).frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
         }
         .background(Theme.bg)
+        #if os(macOS)
+        // The strip above the headers, where the window's buttons are.
+        .overlay(alignment: .top) { Color.clear.frame(height: 28).actsAsTitleBar().ignoresSafeArea() }
+        .font(.ui(.body))
+        #endif
         .tint(Theme.text)
         .environment(\.openRoute, OpenRoute(go: go))
         .onAppear { if !store.configured { go(.settings) } }

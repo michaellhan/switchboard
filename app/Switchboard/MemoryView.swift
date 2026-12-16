@@ -30,7 +30,7 @@ struct MemoryView: View {
             VStack(alignment: .leading, spacing: 24) {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 10) {
-                        Text(current ?? "Memory").font(.title2.weight(.semibold)).lineLimit(1).truncationMode(.middle)
+                        Text(current ?? "Memory").font(.ui(.title2).weight(.semibold)).lineLimit(1).truncationMode(.middle)
                         Spacer(minLength: 8)
                         if current != nil {
                             Button("All memory") { show(nil) }.buttonStyle(QuietButton())
@@ -40,12 +40,12 @@ struct MemoryView: View {
                         }
                     }
                     Text("Short notes that agents are given when a task starts, so they already know what earlier tasks learned. When an agent finishes a task it may add up to three. They are background for the agent, not orders: what you ask for in the task always wins.")
-                        .font(.caption)
+                        .font(.ui(.caption))
                         .foregroundStyle(Theme.muted)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if let problem {
-                    Text(problem).font(.callout).foregroundStyle(Theme.bad).fixedSize(horizontal: false, vertical: true)
+                    Text(problem).font(.ui(.callout)).foregroundStyle(Theme.bad).fixedSize(horizontal: false, vertical: true)
                 }
                 if let m = data {
                     if let repo = current { project(repo, m) } else { overview(m) }
@@ -92,10 +92,10 @@ struct MemoryView: View {
                         if i > 0 { Rectangle().fill(Theme.rule).frame(height: 1) }
                         Button { show(repo) } label: {
                             HStack(spacing: 8) {
-                                Text(repo).font(.callout.weight(.medium)).foregroundStyle(Theme.text).lineLimit(1).truncationMode(.middle)
+                                Text(repo).font(.ui(.callout).weight(.medium)).foregroundStyle(Theme.text).lineLimit(1).truncationMode(.middle)
                                 Spacer(minLength: 8)
-                                Text(count(have[repo])).font(.caption).foregroundStyle(Theme.muted)
-                                Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(Theme.faint)
+                                Text(count(have[repo])).font(.ui(.caption)).foregroundStyle(Theme.muted)
+                                Image(systemName: "chevron.right").font(.ui(10, weight: .semibold)).foregroundStyle(Theme.faint)
                             }
                             .padding(.horizontal, 14)
                             .padding(.vertical, 11)
@@ -138,7 +138,7 @@ struct MemoryView: View {
     }
 
     private func quiet(_ text: String) -> some View {
-        Text(text).font(.callout).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true).padding(.horizontal, 2)
+        Text(text).font(.ui(.callout)).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true).padding(.horizontal, 2)
     }
 
     // MARK: Notes
@@ -181,14 +181,14 @@ struct MemoryView: View {
             HStack(alignment: .top, spacing: 6) {
                 VStack(alignment: .leading, spacing: 5) {
                     Text(n.text)
-                        .font(.callout)
+                        .font(.ui(.callout))
                         .foregroundStyle(n.disabled ? Theme.faint : Theme.text)
                         .fixedSize(horizontal: false, vertical: true)
                         .textSelection(.enabled)
                     HStack(spacing: 6) {
                         if n.pinned {
                             Text("PINNED")
-                                .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                                .font(.ui(9.5, weight: .semibold, design: .monospaced))
                                 .tracking(0.6)
                                 .foregroundStyle(Theme.muted)
                                 .padding(.horizontal, 4)
@@ -200,7 +200,7 @@ struct MemoryView: View {
                             .lineLimit(1)
                             .layoutPriority(1)
                     }
-                    .font(.caption)
+                    .font(.ui(.caption))
                     .foregroundStyle(Theme.muted)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -288,7 +288,7 @@ private struct AddNote: View {
                 .lineLimit(2...5)
                 .noteField()
             HStack(spacing: 10) {
-                Toggle(isOn: $pin) { Text("Pin it").font(.callout) }
+                Toggle(isOn: $pin) { Text("Pin it").font(.ui(.callout)) }
                     #if os(macOS)
                     .toggleStyle(.checkbox)
                     #else
@@ -301,7 +301,7 @@ private struct AddNote: View {
                     .disabled(clean.isEmpty || busy)
             }
             Text(say ?? "Pinned notes are told first and never drop off.")
-                .font(.caption)
+                .font(.ui(.caption))
                 .foregroundStyle(Theme.muted)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -328,7 +328,7 @@ private struct AddNote: View {
 private extension View {
     func noteField() -> some View {
         self.textFieldStyle(.plain)
-            .font(.callout)
+            .font(.ui(.callout))
             .padding(.horizontal, 10)
             .padding(.vertical, 9)
             .background(Theme.inset, in: RoundedRectangle(cornerRadius: 8, style: .continuous))

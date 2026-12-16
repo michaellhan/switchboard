@@ -11,7 +11,10 @@ struct Bubble: View {
     var files: [Attachment] = []
     /// nil when it is short enough to show whole; otherwise whether it is cut short for now.
     var shut: Bool? = nil
+    /// It has a Copy button of its own already.
+    var copies = false
     var toggle: () -> Void = {}
+    @State private var over = false
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 4) {
@@ -21,31 +24,31 @@ struct Bubble: View {
                     .padding(.bottom, text.isEmpty ? 0 : 2)
             }
             if !text.isEmpty {
-                Text(text)
-                    .font(Theme.prose)
-                    .lineSpacing(3)
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 13)
-                    .padding(.vertical, 8)
-                    .frame(maxHeight: shut == true ? 190 : nil, alignment: .top)
-                    .background(Theme.text.opacity(0.07))
-                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    .mask {
-                        VStack(spacing: 0) {
-                            Rectangle()
-                            if shut == true {
-                                LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: 48)
+                HStack(alignment: .top, spacing: 4) {
+                    #if os(macOS)
+                    if !copies { CopyMark(what: "Copy message") { Clipboard.copy(text) }.opacity(over ? 1 : 0).padding(.top, 5) }
+                    #endif
+                    words
+                        .padding(.horizontal, 13)
+                        .padding(.vertical, 8)
+                        .frame(maxHeight: shut == true ? 190 : nil, alignment: .top)
+                        .background(Theme.text.opacity(0.07))
+                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .mask {
+                            VStack(spacing: 0) {
+                                Rectangle()
+                                if shut == true {
+                                    LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: 48)
+                                }
                             }
                         }
-                    }
-                    .contextMenu { CopyButton(text: text) }
-                    .frame(maxWidth: width, alignment: .trailing)
+                }
+                .frame(maxWidth: width + (copies ? 0 : CopyMark.room), alignment: .trailing)
             }
             if let shut {
                 Button(action: toggle) {
                     Text(shut ? "Show more" : "Show less")
-                        .font(.system(size: 13, weight: .medium))
+                        .font(.ui(13, weight: .medium))
                         .foregroundStyle(Theme.muted)
                         .padding(.horizontal, 4)
                         .padding(.vertical, 2)
@@ -55,6 +58,20 @@ struct Bubble: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
+        .onPointer { over = $0 }
+    }
+
+    /// Cut short it is only a glimpse; whole, any of it can be selected.
+    @ViewBuilder private var words: some View {
+        if shut == true {
+            Text(text)
+                .font(Theme.prose)
+                .lineSpacing(5 * Zoom.shared.scale)
+                .fixedSize(horizontal: false, vertical: true)
+                .contextMenu { CopyButton(text: text) }
+        } else {
+            Markdown(text: text, typed: true).equatable()
+        }
     }
 }
 
@@ -64,122 +81,6 @@ struct CopyButton: View {
 
     var body: some View {
         Button { Clipboard.copy(text) } label: { Label("Copy", systemImage: "doc.on.doc") }
-    }
-}
-
-/// The markdown agents write, drawn natively: fenced code, headings, lists, tables, and bold, code and links
-/// inside a line. Equatable, so a refresh that changes nothing doesn't parse it again.
-struct Markdown: View, Equatable {
-    let text: String
-    /// Something said along the way: smaller and muted, so the answer stands out.
-    var quiet = false
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: quiet ? 9 : 14) {
-            ForEach(Array(MD.parse(text).enumerated()), id: \.offset) { i, piece in
-                switch piece {
-                case .code(let code):
-                    ScrollView(.horizontal) {
-                        Text(code)
-                            .font(.system(size: 12.5, design: .monospaced))
-                            .lineSpacing(3)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 10)
-                    }
-                    .background(Theme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.rule, lineWidth: 1))
-                case .para(let s):
-                    line(s)
-                case .quote(let s):
-                    line(s)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.vertical, 12)
-                        .padding(.leading, 16)
-                        .padding(.trailing, 12)
-                        .background(Theme.inset, in: RoundedRectangle(cornerRadius: 9))
-                        .overlay(alignment: .leading) {
-                            Capsule().fill(Theme.muted).frame(width: 3).padding(.vertical, 9)
-                        }
-                case .heading(let s, let big):
-                    line(s)
-                        .font(big ? Theme.heading : Theme.prose.weight(.semibold))
-                        .accessibilityAddTraits(.isHeader)
-                        .padding(.top, i == 0 ? 0 : 12)
-                case .list(let items):
-                    VStack(alignment: .leading, spacing: quiet ? 5 : 9) {
-                        ForEach(Array(items.enumerated()), id: \.offset) { _, item in
-                            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                                Text(item.marker).foregroundStyle(Theme.muted).monospacedDigit().frame(minWidth: 16, alignment: .trailing)
-                                line(item.text)
-                            }
-                        }
-                    }
-                case .table(let rows):
-                    ViewThatFits(in: .horizontal) {
-                        table(rows)
-                        VStack(alignment: .leading, spacing: 5) {
-                            ScrollView(.horizontal) { table(rows) }
-                            Label("Scroll for more columns", systemImage: "arrow.left.and.right")
-                                .font(.caption)
-                                .foregroundStyle(Theme.muted)
-                        }
-                    }
-                }
-            }
-        }
-        .font(quiet ? .system(size: 13.5) : Theme.prose)
-        .foregroundStyle(quiet ? Theme.muted : Theme.text)
-        .textSelection(.enabled)
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func line(_ s: String) -> some View {
-        Text(Self.inline(s)).lineSpacing(5).fixedSize(horizontal: false, vertical: true)
-    }
-
-    private func table(_ rows: [[String]]) -> some View {
-        Grid(alignment: .topLeading, horizontalSpacing: 0, verticalSpacing: 0) {
-            ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
-                GridRow {
-                    ForEach(Array(row.enumerated()), id: \.offset) { _, cell in
-                        Text(Self.inline(cell))
-                            .fontWeight(index == 0 ? .semibold : .regular)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .frame(minWidth: 64, maxWidth: 194, alignment: .topLeading)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 8)
-                    }
-                }
-                .background(index == 0 ? Theme.inset : Theme.surface)
-                if index < rows.count - 1 {
-                    Rectangle().fill(Theme.rule).frame(height: 1).gridCellUnsizedAxes(.horizontal)
-                }
-            }
-        }
-        .font(Theme.fine)
-        .monospacedDigit()
-        .fixedSize(horizontal: true, vertical: false)
-        .clipShape(RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.rule, lineWidth: 1))
-    }
-
-    /// Bold, inline code and links. A link keeps the text's colour and is underlined instead, and only web
-    /// links open: an agent's "[a.ts](src/a.ts)" stays plain text.
-    private static func inline(_ s: String) -> AttributedString {
-        var out = (try? AttributedString(markdown: s, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(s)
-        for run in out.runs {
-            if run.inlinePresentationIntent?.contains(.code) == true {
-                out[run.range].swiftUI.backgroundColor = Theme.text.opacity(0.07)
-            }
-            guard let link = run.link else { continue }
-            if ["http", "https"].contains(link.scheme?.lowercased() ?? "") {
-                out[run.range].swiftUI.foregroundColor = Theme.text
-                out[run.range].swiftUI.underlineStyle = Text.LineStyle(color: Theme.text.opacity(0.35))
-            } else {
-                out[run.range].link = nil
-            }
-        }
-        return out
     }
 }
 
@@ -197,7 +98,7 @@ struct DoingLabel: View {
                 Elapsed(since: now.since)
             }
         }
-        .font(.system(size: 13))
+        .font(.ui(13))
         .fixedSize()
     }
 }
@@ -220,7 +121,7 @@ struct ProcessRow<Parts: View>: View {
                     HStack(spacing: 6) {
                         line
                         Image(systemName: "chevron.right")
-                            .font(.system(size: 9, weight: .semibold))
+                            .font(.ui(9, weight: .semibold))
                             .rotationEffect(.degrees(open ? 90 : 0))
                             .opacity(open || over ? 1 : 0.45)
                     }
@@ -251,17 +152,17 @@ struct ProcessRow<Parts: View>: View {
                 // Why it is waiting is worth reading whole; the agent's words along the way are only a glimpse.
                 if !now.line.isEmpty { Text("· " + now.line).lineLimit(now.word.hasPrefix("Waiting") ? 3 : 1).truncationMode(.tail).multilineTextAlignment(.leading) }
             }
-            .font(.system(size: 13))
+            .font(.ui(13))
             .foregroundStyle(Theme.muted)
         } else {
-            Text(label).font(.system(size: 13)).lineLimit(1).truncationMode(.tail)
+            Text(label).font(.ui(13)).lineLimit(1).truncationMode(.tail)
         }
     }
 
     private var label: AttributedString {
         var strong = AttributedString(process.strong)
         strong.swiftUI.foregroundColor = Theme.text
-        strong.swiftUI.font = .system(size: 13, weight: .medium)
+        strong.swiftUI.font = .ui(13, weight: .medium)
         return AttributedString(process.lead) + strong + AttributedString(process.trail)
     }
 }
@@ -281,44 +182,66 @@ struct AnswerView: View {
                     if answer.title != "Plan" { Lamp(color: outcome) }
                     Text(answer.title)
                 }
-                .font(.system(size: 12.5, weight: .semibold))
+                .font(.ui(12.5, weight: .semibold))
             }
             Markdown(text: answer.text).equatable()
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
+            HStack(alignment: .center, spacing: 8) {
                 if let now = answer.now {
                     DoingLabel(now: now)
                 } else if !answer.foot.isEmpty {
-                    Lamp(color: outcome, size: 7)
-                    Text(answer.foot).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Lamp(color: outcome, size: 7)
+                        Text(answer.foot).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                    }
                 }
                 copy
             }
-            .font(.system(size: 13))
+            .font(.ui(13))
             .foregroundStyle(Theme.muted)
             .padding(.top, 2)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .contextMenu { CopyButton(text: answer.text) }
     }
 
+    /// Copies it formatted; the arrow beside it has the markdown.
     private var copy: some View {
-        Button {
-            Clipboard.copy(answer.text)
-            copied = true
-            Task {
-                try? await Task.sleep(for: .seconds(1.4))
-                copied = false
+        HStack(spacing: 0) {
+            Button {
+                Clipboard.copy(markdown: answer.text)
+                copied = true
+                Task {
+                    try? await Task.sleep(for: .seconds(1.4))
+                    copied = false
+                }
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: copied ? "checkmark" : "doc.on.doc").font(.ui(11, weight: .medium)).frame(width: 14)
+                    Text(copied ? "Copied" : "Copy")
+                }
             }
-        } label: {
-            Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(Theme.muted)
-                .frame(width: 16, height: 18)
-                .roomToTap()
+            .buttonStyle(GhostButton(height: 26))
+            .help("Copy this answer, formatted")
+            Menu {
+                Button("Copy") { Clipboard.copy(markdown: answer.text) }
+                Button("Copy as Markdown") { Clipboard.copy(answer.text) }
+                Button("Copy as Plain Text") { Clipboard.copy(Copied(parts: Part.parse(answer.text)).plain) }
+            } label: {
+                Image(systemName: "chevron.down")
+                    .font(.ui(9, weight: .semibold))
+                    .foregroundStyle(Theme.muted)
+                    .frame(width: 20, height: 26)
+                    #if os(iOS)
+                    .frame(width: 36, height: 44)
+                    #endif
+                    .contentShape(Rectangle())
+            }
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .accessibilityLabel("More ways to copy")
         }
-        .buttonStyle(.plain)
-        .help("Copy")
-        .accessibilityLabel(copied ? "Copied" : "Copy")
+        .padding(.leading, answer.now == nil && answer.foot.isEmpty ? -9 : 0)
     }
 }
 
@@ -338,14 +261,14 @@ struct WorkRow: View {
                     HStack(spacing: 6) {
                         Text(label).lineLimit(1).truncationMode(.tail)
                         if work.took >= 2 {
-                            Text(When.took(work.took)).font(.system(size: 12)).monospacedDigit().fixedSize()
+                            Text(When.took(work.took)).font(.ui(12)).monospacedDigit().fixedSize()
                         }
                         Image(systemName: "chevron.right")
-                            .font(.system(size: 9, weight: .semibold))
+                            .font(.ui(9, weight: .semibold))
                             .rotationEffect(.degrees(open ? 90 : 0))
                             .opacity(open || over ? 1 : 0.45)
                     }
-                    .font(.system(size: 13))
+                    .font(.ui(13))
                     .foregroundStyle(over ? Theme.text : Theme.muted)
                     .roomToTap()
                 }
@@ -369,7 +292,7 @@ struct WorkRow: View {
     private var label: AttributedString {
         var strong = AttributedString(work.strong)
         strong.swiftUI.foregroundColor = Theme.text
-        strong.swiftUI.font = .system(size: 13, weight: .medium)
+        strong.swiftUI.font = .ui(13, weight: .medium)
         return AttributedString(work.lead) + strong + AttributedString(work.trail)
     }
 }
@@ -382,33 +305,34 @@ struct StepRow: View {
         switch step.kind {
         case .note:
             Text(note)
-                .font(.system(size: 13))
+                .font(.ui(13))
                 .foregroundStyle(Theme.muted)
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
         case .ask:
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Image(systemName: "exclamationmark.triangle").font(.system(size: 11)).frame(width: 14)
+                Image(systemName: "exclamationmark.triangle").font(.ui(11)).frame(width: 14)
                 Text(step.text).fixedSize(horizontal: false, vertical: true)
             }
-            .font(.system(size: 13))
+            .font(.ui(13))
             .foregroundStyle(Theme.warn)
         case .think:
             ThoughtRow(step: step)
         default:
             HStack(spacing: 8) {
-                Image(systemName: symbol).font(.system(size: step.icon == .dot ? 4 : 11)).frame(width: 14, height: 14)
+                Image(systemName: symbol).font(.ui(step.icon == .dot ? 4 : 11)).frame(width: 14, height: 14)
                 if !step.who.isEmpty {
                     Text(step.who).fontWeight(.medium).foregroundStyle(Theme.text).lineLimit(1).layoutPriority(1)
                 }
-                Text(step.text).font(.system(size: 12, design: .monospaced)).lineLimit(1).truncationMode(.tail)
+                Text(step.text).font(.ui(12, design: .monospaced)).lineLimit(1).truncationMode(.tail)
                 if !step.bad.isEmpty {
-                    Text(step.bad).font(.system(size: 12)).foregroundStyle(Theme.bad).fixedSize()
+                    Text(step.bad).font(.ui(12)).foregroundStyle(Theme.bad).fixedSize()
                 }
             }
-            .font(.system(size: 13))
+            .font(.ui(13))
             .foregroundStyle(Theme.muted)
             .help(step.full)
+            .contextMenu { CopyButton(text: step.full) }
         }
     }
 
@@ -426,7 +350,7 @@ struct StepRow: View {
     private var note: AttributedString {
         guard let at = step.at else { return AttributedString(step.text) }
         var time = AttributedString("  " + When.clock(at))
-        time.swiftUI.font = .system(size: 12).monospacedDigit()
+        time.swiftUI.font = .ui(12).monospacedDigit()
         time.swiftUI.foregroundColor = Theme.muted.opacity(0.8)
         return AttributedString(step.text) + time
     }
@@ -440,7 +364,7 @@ struct Elapsed: View {
         TimelineView(.periodic(from: .now, by: 1)) { time in
             Text(When.took(time.date.timeIntervalSince1970 - since))
         }
-        .font(.system(size: 12))
+        .font(.ui(12))
         .monospacedDigit()
         .foregroundStyle(Theme.muted)
     }
@@ -470,7 +394,7 @@ struct WaitingBubble<Content: View>: View {
         VStack(alignment: .trailing, spacing: 4) {
             bubble()
             HStack(spacing: 2) {
-                Text(message.place(in: task)).font(.system(size: 13)).foregroundStyle(Theme.muted).padding(.horizontal, 8)
+                Text(message.place(in: task)).font(.ui(13)).foregroundStyle(Theme.muted).padding(.horizontal, 8)
                 icon("doc.on.doc", "Copy", action: copy)
                 if held {
                     icon("xmark", "Take it back to edit") { act(takeBack) }
@@ -491,7 +415,7 @@ struct WaitingBubble<Content: View>: View {
     }
 
     private func icon(_ name: String, _ label: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) { Image(systemName: name).font(.system(size: 12, weight: .medium)).frame(width: 14) }
+        Button(action: action) { Image(systemName: name).font(.ui(12, weight: .medium)).frame(width: 14) }
             .buttonStyle(GhostButton(height: height))
             .help(label)
             .accessibilityLabel(label)
@@ -610,7 +534,7 @@ struct ReplyBox: View {
             #endif
             if let (text, tint) = footnote {
                 Text(text)
-                    .font(.system(size: 12))
+                    .font(.ui(12))
                     .foregroundStyle(tint)
                     .lineLimit(2)
                     .frame(minHeight: 18, alignment: .leading)
@@ -618,7 +542,7 @@ struct ReplyBox: View {
                     .padding(.top, 8)
             }
         }
-        .frame(maxWidth: 744)
+        .frame(maxWidth: Theme.column)
         .padding(.horizontal, sizeClass == .compact ? 16 : 24)
         .padding(.top, collapsed ? 8 : 22)
         .padding(.bottom, collapsed ? 6 : 12)
@@ -651,7 +575,7 @@ struct ReplyBox: View {
     private var replyToolsButton: some View {
         Button { replyToolsOpen.toggle() } label: {
             Image(systemName: replyToolsOpen ? "xmark" : mode == "bypass" ? "exclamationmark.shield" : "slider.horizontal.3")
-                .font(.callout)
+                .font(.ui(.callout))
                 .foregroundStyle(mode == "bypass" && !replyToolsOpen ? Theme.warn : Theme.muted)
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
@@ -844,8 +768,8 @@ struct SideChat: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                Text("Side chat").font(.system(size: 15, weight: .semibold)).frame(maxWidth: .infinity, alignment: .leading)
-                Button(action: close) { Image(systemName: "xmark").font(.system(size: 11, weight: .semibold)) }
+                Text("Side chat").font(.ui(15, weight: .semibold)).frame(maxWidth: .infinity, alignment: .leading)
+                Button(action: close) { Image(systemName: "xmark").font(.ui(11, weight: .semibold)) }
                     .buttonStyle(GhostButton())
                     .accessibilityLabel("Close side chat")
             }
@@ -854,7 +778,7 @@ struct SideChat: View {
             .padding(.top, 12)
             .padding(.bottom, 10)
             Text("Answered from a copy of this session. The task doesn't see it, and nothing gets changed.")
-                .font(.system(size: 12.5))
+                .font(.ui(12.5))
                 .foregroundStyle(Theme.muted)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -891,7 +815,7 @@ struct SideChat: View {
                                 .lineSpacing(3)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
-                        .font(.system(size: 13.5))
+                        .font(.ui(13.5))
                         .foregroundStyle(Theme.muted)
                     }
                     ForEach(messages) { m in
@@ -899,13 +823,13 @@ struct SideChat: View {
                         if let answer = m.answer {
                             Markdown(text: answer).equatable()
                         } else if m.state == "dropped" {
-                            Text("No answer came back. Ask again.").font(.system(size: 13)).foregroundStyle(Theme.muted)
+                            Text("No answer came back. Ask again.").font(.ui(13)).foregroundStyle(Theme.muted)
                         } else {
                             HStack(spacing: 8) {
                                 Shimmer("Thinking")
                                 Elapsed(since: m.at)
                             }
-                            .font(.system(size: 13))
+                            .font(.ui(13))
                         }
                     }
                     Color.clear.frame(height: 1).id("end")
@@ -947,7 +871,7 @@ struct SideChat: View {
             .padding(.vertical, 10)
             .composerBox(focused: typing)
             if let problem {
-                Text(problem).font(.system(size: 12)).foregroundStyle(Theme.bad).padding(.horizontal, 4)
+                Text(problem).font(.ui(12)).foregroundStyle(Theme.bad).padding(.horizontal, 4)
             }
         }
         .padding(.horizontal, 12)

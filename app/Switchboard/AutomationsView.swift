@@ -58,15 +58,15 @@ struct AutomationsView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Automations").font(.title2.weight(.semibold))
+                    Text("Automations").font(.ui(.title2).weight(.semibold))
                     Text("Tasks that start by themselves. They are routed by quota and reviewed like any task.\(auto.list.map { " Times are the switchboard Mac's: \($0.tzLabel)." } ?? "")")
-                        .font(.callout)
+                        .font(.ui(.callout))
                         .foregroundStyle(Theme.muted)
                         .fixedSize(horizontal: false, vertical: true)
                     if let note {
                         HStack(spacing: 7) {
                             Lamp(color: Theme.ok)
-                            Text(note).font(.callout).foregroundStyle(Theme.text)
+                            Text(note).font(.ui(.callout)).foregroundStyle(Theme.text)
                         }
                         .padding(.top, 4)
                         .accessibilityElement(children: .combine)
@@ -76,7 +76,7 @@ struct AutomationsView: View {
                     sections(l)
                 } else if let p = auto.problem {
                     Text("Automations couldn't be read. \(AutoText.sentence(p)) The switchboard server may need updating.")
-                        .font(.callout)
+                        .font(.ui(.callout))
                         .foregroundStyle(Theme.bad)
                         .fixedSize(horizontal: false, vertical: true)
                 } else {
@@ -150,7 +150,7 @@ struct AutomationsView: View {
         }
         group("Chains", add: "New chain", new: { sheet = .template(nil, steps: nil) }) {
             Text("When one step finishes, the next starts with its result. To add a step after a task, use Then… in the task's menu.")
-                .font(.caption)
+                .font(.ui(.caption))
                 .foregroundStyle(Theme.muted)
                 .fixedSize(horizontal: false, vertical: true)
             if chains.isEmpty {
@@ -194,7 +194,7 @@ struct AutomationsView: View {
 
     private func empty(_ text: String) -> some View {
         Text(text)
-            .font(.callout)
+            .font(.ui(.callout))
             .foregroundStyle(Theme.muted)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -222,7 +222,7 @@ struct AutomationsView: View {
             HStack(alignment: .top, spacing: 10) {
                 Lamp(color: lamp, live: live).padding(.top, 6)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(name).font(.callout.weight(.semibold)).foregroundStyle(Theme.text).lineLimit(2)
+                    Text(name).font(.ui(.callout).weight(.semibold)).foregroundStyle(Theme.text).lineLimit(2)
                     lines()
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -233,7 +233,7 @@ struct AutomationsView: View {
     }
 
     private func line(_ text: String) -> some View {
-        Text(text).font(.caption).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
+        Text(text).font(.ui(.caption)).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
     }
 
     private func more<Items: View>(_ name: String, @ViewBuilder items: @escaping () -> Items) -> some View {
@@ -316,8 +316,8 @@ struct AutomationsView: View {
         let state = s.taskId == nil ? (s.state == "dropped" ? "not run" : s.state == "stopped" ? "not started" : "waiting") : AutoText.status(s.status)
         let label = HStack(spacing: 6) {
             Lamp(color: s.taskId == nil || gone ? Theme.faint : AutoText.lamp(s.status), live: !gone && AutoText.live(s.status), size: 6)
-            Text("\(s.n). \(AutoText.firstLine(s.prompt))").font(.caption).foregroundStyle(now ? Theme.text : Theme.muted).lineLimit(1)
-            Text(s.taskId.map { "#\($0) · \(state)" } ?? state).font(.caption).foregroundStyle(Theme.faint).lineLimit(1).layoutPriority(1)
+            Text("\(s.n). \(AutoText.firstLine(s.prompt))").font(.ui(.caption)).foregroundStyle(now ? Theme.text : Theme.muted).lineLimit(1)
+            Text(s.taskId.map { "#\($0) · \(state)" } ?? state).font(.ui(.caption)).foregroundStyle(Theme.faint).lineLimit(1).layoutPriority(1)
         }
         if let id = s.taskId, !gone {
             Button { go(.task(id)) } label: { label.roomToTap() }.buttonStyle(.plain)
@@ -370,7 +370,7 @@ struct AutomationsView: View {
             Button { go(.task(id)) } label: {
                 HStack(spacing: 6) {
                     Lamp(color: AutoText.lamp(r.status), live: AutoText.live(r.status), size: 6)
-                    Text("#\(id) \(AutoText.status(r.status)) · \(r.when)").font(.caption).foregroundStyle(Theme.muted).lineLimit(1)
+                    Text("#\(id) \(AutoText.status(r.status)) · \(r.when)").font(.ui(.caption)).foregroundStyle(Theme.muted).lineLimit(1)
                 }
                 .roomToTap()
             }
@@ -382,7 +382,7 @@ struct AutomationsView: View {
             HStack(alignment: .top, spacing: 6) {
                 Lamp(color: chain ? AutoText.lamp(r.status) : Theme.faint, live: chain && AutoText.live(r.status), size: 6).padding(.top, 5)
                 Text(text)
-                    .font(.caption)
+                    .font(.ui(.caption))
                     .foregroundStyle(Theme.muted)
                     .lineLimit(2)
             }

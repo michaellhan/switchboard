@@ -307,7 +307,7 @@ struct InsightSharedMark: View {
         if let s = panel.shared {
             Button { panel.sharing = true } label: {
                 Text(s.test ? "Shared (test)" : "Shared")
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(.ui(11, weight: .semibold))
                     .foregroundStyle(Theme.text)
                     .padding(.horizontal, 7)
                     .padding(.vertical, 2)
@@ -396,7 +396,7 @@ struct InsightSettings: View {
         VStack(alignment: .leading, spacing: 10) {
             SectionLabel("Memory")
             Text("Short notes that agents are given when a task starts, so they already know what earlier tasks learned about a project and how you like things done. You can read, change and add to them.")
-                .font(.caption)
+                .font(.ui(.caption))
                 .foregroundStyle(Theme.muted)
                 .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 10) {
@@ -413,12 +413,12 @@ struct InsightSettings: View {
             Text(test
                 ? "Sharing is in test mode: a page is written to a folder on the Mac that runs switchboard, and nothing is put on the web."
                 : "Conversations that have a public, read-only page. Anyone with a page's link can read it. Unshare takes it down.")
-                .font(.caption)
+                .font(.ui(.caption))
                 .foregroundStyle(Theme.muted)
                 .fixedSize(horizontal: false, vertical: true)
             if shares.isEmpty {
                 Text(loaded ? "Nothing is shared. In a task's menu, \u{201C}Share a public link…\u{201D} makes a page of that one conversation." : "Loading…")
-                    .font(.callout)
+                    .font(.ui(.callout))
                     .foregroundStyle(Theme.muted)
                     .fixedSize(horizontal: false, vertical: true)
             } else {
@@ -429,7 +429,7 @@ struct InsightSettings: View {
                     }
                 }
             }
-            if let problem { Text(problem).font(.caption).foregroundStyle(Theme.bad).fixedSize(horizontal: false, vertical: true) }
+            if let problem { Text(problem).font(.ui(.caption)).foregroundStyle(Theme.bad).fixedSize(horizontal: false, vertical: true) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .card()
@@ -446,16 +446,16 @@ struct InsightSettings: View {
         HStack(alignment: .center, spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
                 if let id = s.task {
-                    RouteLink(route: .task(id)) { Text(s.title ?? "Task #\(id)").font(.callout.weight(.medium)).foregroundStyle(Theme.text).lineLimit(1) }
+                    RouteLink(route: .task(id)) { Text(s.title ?? "Task #\(id)").font(.ui(.callout).weight(.medium)).foregroundStyle(Theme.text).lineLimit(1) }
                         .buttonStyle(.plain)
                 } else {
-                    Text(s.title ?? "A deleted task").font(.callout.weight(.medium)).lineLimit(1)
+                    Text(s.title ?? "A deleted task").font(.ui(.callout).weight(.medium)).lineLimit(1)
                 }
-                Text(line(s)).font(.caption).foregroundStyle(Theme.muted).lineLimit(1).truncationMode(.middle)
+                Text(line(s)).font(.ui(.caption)).foregroundStyle(Theme.muted).lineLimit(1).truncationMode(.middle)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             if let link = s.link {
-                Button { Clipboard.copy(link.absoluteString) } label: { Image(systemName: "doc.on.doc").font(.system(size: 11, weight: .medium)) }
+                Button { Clipboard.copy(link.absoluteString) } label: { Image(systemName: "doc.on.doc").font(.ui(11, weight: .medium)) }
                     .buttonStyle(GhostButton())
                     .accessibilityLabel("Copy the link")
                     .help("Copy the link")

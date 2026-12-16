@@ -72,7 +72,7 @@ struct DoorRow: View {
             Text(store.doorOpen
                 ? "Works on any connection, with Tailscale off. Every request is signed by a key that can't leave this phone, and Face ID is only asked for to save a command that runs on your Mac or sign a Mac in to another account."
                 : "Turn Tailscale on once and open this app: after that it works without it.")
-                .font(.caption)
+                .font(.ui(.caption))
                 .foregroundStyle(Theme.muted)
                 .fixedSize(horizontal: false, vertical: true)
             if store.doorOpen {
@@ -83,7 +83,7 @@ struct DoorRow: View {
                 .buttonStyle(QuietButton())
                 .disabled(busy)
             }
-            if let note { Text(note).font(.caption).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true) }
+            if let note { Text(note).font(.ui(.caption)).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true) }
         }
     }
 }
@@ -103,13 +103,13 @@ struct DoorDevices: View {
                     Text(door.devices.isEmpty
                         ? "None yet. Open Switchboard on the iPhone once with Tailscale on."
                         : "Each signs its requests with a key of its own. Lost one? Remove it here, and in Tailscale's list of machines too.")
-                        .font(.caption)
+                        .font(.ui(.caption))
                         .foregroundStyle(Theme.muted)
                         .fixedSize(horizontal: false, vertical: true)
                     ForEach(door.devices) { d in
                         HStack(alignment: .firstTextBaseline, spacing: 10) {
-                            Text(d.name).font(.callout.weight(.medium)).lineLimit(1)
-                            Text(Self.seen(d)).font(.callout).foregroundStyle(Theme.muted).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                            Text(d.name).font(.ui(.callout).weight(.medium)).lineLimit(1)
+                            Text(Self.seen(d)).font(.ui(.callout)).foregroundStyle(Theme.muted).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
                             if asking == d.id {
                                 Button("Keep") { asking = nil }.buttonStyle(QuietButton())
                                 Button("Remove it") { remove(d) }.buttonStyle(InkButton())
@@ -118,7 +118,7 @@ struct DoorDevices: View {
                             }
                         }
                     }
-                    if let problem { Text(problem).font(.caption).foregroundStyle(Theme.bad) }
+                    if let problem { Text(problem).font(.ui(.caption)).foregroundStyle(Theme.bad) }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .card()

@@ -248,7 +248,7 @@ struct AutomationsRow: View {
                 Text("Automations")
                 Spacer()
             }
-            .font(.callout.weight(.medium))
+            .font(.ui(.callout).weight(.medium))
             .padding(.horizontal, 9)
             .padding(.vertical, 7)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -273,7 +273,7 @@ struct AutomationBadge: View {
     var body: some View {
         if let o = auto.origin(of: task) {
             Image(systemName: AutoText.icon)
-                .font(.system(size: 10, weight: .medium))
+                .font(.ui(10, weight: .medium))
                 .foregroundStyle(Theme.faint)
                 .padding(.top, 4)
                 .help(o.label ?? "Started by \(o.kind): \(o.name)")
@@ -299,7 +299,7 @@ struct AutomationMark: View {
     private func bit(_ icon: String, _ text: String, _ help: String) -> some View {
         HStack(spacing: 4) {
             Text("·").foregroundStyle(Theme.muted.opacity(0.5))
-            Image(systemName: icon).font(.system(size: 10, weight: .medium))
+            Image(systemName: icon).font(.ui(10, weight: .medium))
             Text(text).lineLimit(1)
         }
         .fixedSize()

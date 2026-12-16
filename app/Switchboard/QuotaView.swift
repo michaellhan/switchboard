@@ -11,7 +11,7 @@ struct QuotaView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
                 HStack {
-                    Text("Quota and routing").font(.title2.weight(.semibold))
+                    Text("Quota and routing").font(.ui(.title2).weight(.semibold))
                     Spacer()
                     Button {
                         Task { refreshing = true; await store.refreshQuota(); await store.refresh(); refreshing = false }
@@ -31,13 +31,13 @@ struct QuotaView: View {
                     if let warn = s.modelWarnings, !warn.isEmpty {
                         VStack(alignment: .leading, spacing: 6) {
                             ForEach(warn, id: \.self) {
-                                Label($0, systemImage: "exclamationmark.triangle.fill").font(.callout).foregroundStyle(Theme.warn)
+                                Label($0, systemImage: "exclamationmark.triangle.fill").font(.ui(.callout)).foregroundStyle(Theme.warn)
                             }
                         }
                     }
                     group("Who gets each kind of task now") {
                         rows(s.routes.keys.sorted()) { cls in
-                            Text(cls.replacingOccurrences(of: "_", with: " ")).font(.callout)
+                            Text(cls.replacingOccurrences(of: "_", with: " ")).font(.ui(.callout))
                             PatchLine(pick: s.routes[cls]?.pick, reviewer: s.routes[cls]?.reviewer)
                         }
                     }
@@ -46,9 +46,9 @@ struct QuotaView: View {
                             rows(extra.keys.sorted()) { id in
                                 HStack(spacing: 7) {
                                     Lamp(color: Tint.vendor(id))
-                                    Text(extra[id]?.name ?? id).font(.callout.weight(.medium))
+                                    Text(extra[id]?.name ?? id).font(.ui(.callout).weight(.medium))
                                 }
-                                Text(extra[id].map(extraLine) ?? "").font(.caption).foregroundStyle(Theme.muted)
+                                Text(extra[id].map(extraLine) ?? "").font(.ui(.caption)).foregroundStyle(Theme.muted)
                             }
                         }
                     }
@@ -59,16 +59,16 @@ struct QuotaView: View {
                                 let online = w.map { (store.tasks?.now ?? s.now) - $0.seenAt < 120 } ?? false
                                 HStack(spacing: 7) {
                                     Lamp(color: online ? Theme.ok : Theme.faint)
-                                    Text(host).font(.callout.weight(.medium))
+                                    Text(host).font(.ui(.callout).weight(.medium))
                                 }
                                 Text(w.map { workerLine($0, now: store.tasks?.now ?? s.now, s) } ?? "")
-                                    .font(.caption)
+                                    .font(.ui(.caption))
                                     .foregroundStyle(Theme.muted)
                             }
                         }
                     }
                 } else if let e = store.error {
-                    Text(e).font(.callout).foregroundStyle(Theme.bad)
+                    Text(e).font(.ui(.callout)).foregroundStyle(Theme.bad)
                 } else {
                     ProgressView()
                 }
@@ -134,10 +134,10 @@ struct VendorCard: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
                 Lamp(color: Tint.vendor(verdict.vendor), size: 10)
-                Text(Names.vendors[verdict.vendor] ?? verdict.vendor).font(.headline)
+                Text(Names.vendors[verdict.vendor] ?? verdict.vendor).font(.ui(.headline))
                 Spacer()
                 Text(Tint.quotaWord(verdict.state))
-                    .font(.caption.weight(.semibold))
+                    .font(.ui(.caption).weight(.semibold))
                     .foregroundStyle(Tint.quota(verdict.state))
             }
             if let accounts = verdict.accounts, accounts.count > 1 {
@@ -145,12 +145,12 @@ struct VendorCard: View {
                 ForEach(Array(accounts.enumerated()), id: \.element.id) { i, a in
                     Rectangle().fill(Theme.rule).frame(height: 1)
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(a.account).font(.callout.weight(.semibold))
+                        Text(a.account).font(.ui(.callout).weight(.semibold))
                         if i == 0 && a.state != "red" {
-                            Text("next task").font(.caption2.weight(.semibold)).foregroundStyle(Theme.muted)
+                            Text("next task").font(.ui(.caption2).weight(.semibold)).foregroundStyle(Theme.muted)
                         }
                         Spacer()
-                        Text(Tint.quotaWord(a.state)).font(.caption2.weight(.semibold)).foregroundStyle(Tint.quota(a.state))
+                        Text(Tint.quotaWord(a.state)).font(.ui(.caption2).weight(.semibold)).foregroundStyle(Tint.quota(a.state))
                     }
                     meters(a.windows)
                 }
@@ -167,18 +167,18 @@ struct VendorCard: View {
         ForEach(windows) { w in
             VStack(alignment: .leading, spacing: 5) {
                 HStack(alignment: .firstTextBaseline) {
-                    Text(w.key.hasSuffix(".limit_hit") ? "Limit reached" : w.label.capitalized).font(.caption).foregroundStyle(Theme.muted)
+                    Text(w.key.hasSuffix(".limit_hit") ? "Limit reached" : w.label.capitalized).font(.ui(.caption)).foregroundStyle(Theme.muted)
                     Spacer()
                     if let used = w.usedPct {
-                        Text("\(Int(used.rounded()))%").font(.callout.monospaced().weight(.medium))
+                        Text("\(Int(used.rounded()))%").font(.ui(.callout).monospaced().weight(.medium))
                     }
                 }
                 Meter(value: (w.usedPct ?? 0) / 100, color: Tint.quota(w.state))
-                Text(resetLine(w)).font(.caption2).foregroundStyle(Theme.muted)
+                Text(resetLine(w)).font(.ui(.caption2)).foregroundStyle(Theme.muted)
             }
         }
         if windows.isEmpty {
-            Text("No reading yet.").font(.callout).foregroundStyle(Theme.muted)
+            Text("No reading yet.").font(.ui(.callout)).foregroundStyle(Theme.muted)
         }
     }
 

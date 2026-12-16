@@ -92,7 +92,7 @@ struct ThoughtRow: View {
 
     var body: some View {
         if step.text.isEmpty {
-            Text(label).font(.system(size: 13)).foregroundStyle(Theme.muted)
+            Text(label).font(.ui(13)).foregroundStyle(Theme.muted)
         } else {
             VStack(alignment: .leading, spacing: 0) {
                 Button {
@@ -101,11 +101,11 @@ struct ThoughtRow: View {
                     HStack(spacing: 6) {
                         Text(label).lineLimit(1)
                         Image(systemName: "chevron.right")
-                            .font(.system(size: 9, weight: .semibold))
+                            .font(.ui(9, weight: .semibold))
                             .rotationEffect(.degrees(open ? 90 : 0))
                             .opacity(open || over ? 1 : 0.45)
                     }
-                    .font(.system(size: 13))
+                    .font(.ui(13))
                     .foregroundStyle(over ? Theme.text : Theme.muted)
                     .roomToTap()
                 }
@@ -114,7 +114,7 @@ struct ThoughtRow: View {
                 .accessibilityValue(open ? "Open" : "Closed")
                 if open {
                     Text(step.text)
-                        .font(.system(size: 13))
+                        .font(.ui(13))
                         .lineSpacing(2)
                         .foregroundStyle(Theme.muted)
                         .textSelection(.enabled)
@@ -133,7 +133,7 @@ struct ThoughtRow: View {
         guard step.secs >= 1 else { return AttributedString("Thought for a moment") }
         var strong = AttributedString(When.took(step.secs))
         strong.swiftUI.foregroundColor = Theme.text
-        strong.swiftUI.font = .system(size: 13, weight: .medium)
+        strong.swiftUI.font = .ui(13, weight: .medium)
         return AttributedString("Thought for ") + strong
     }
 }

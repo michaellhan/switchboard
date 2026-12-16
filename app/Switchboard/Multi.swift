@@ -297,7 +297,7 @@ private struct MultiSwitch: View {
                     .frame(width: 8, height: 8)
                 Text(text)
             }
-            .font(.callout)
+            .font(.ui(.callout))
             .foregroundStyle(on ? Theme.bg : Theme.text)
             .padding(.horizontal, 8)
             .padding(.vertical, Theme.tap)
@@ -330,7 +330,7 @@ struct MultiHint: View {
             } else if let s = suggested, s.prompt == prompt {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Lamp(color: Theme.faint)
-                    Text("This reads like several separate jobs (\(s.why)).").font(.callout).foregroundStyle(Theme.muted)
+                    Text("This reads like several separate jobs (\(s.why)).").font(.ui(.callout)).foregroundStyle(Theme.muted)
                     Button("Split it") { pick = "split" }.buttonStyle(GhostButton(height: 26))
                 }
             }
@@ -349,7 +349,7 @@ struct MultiHint: View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Lamp(color: Theme.faint)
             (Text(lead).fontWeight(.semibold).foregroundStyle(Theme.text) + Text(rest))
-                .font(.callout)
+                .font(.ui(.callout))
                 .foregroundStyle(Theme.muted)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -373,7 +373,7 @@ struct MultiChevron: View {
                 Task { await multi.pull(task.id, store: store) }
             } label: {
                 Image(systemName: "chevron.down")
-                    .font(.system(size: 9, weight: .semibold))
+                    .font(.ui(9, weight: .semibold))
                     .rotationEffect(.degrees(open ? 180 : 0))
                     .foregroundStyle(Theme.muted)
                     .frame(width: 26, height: 26)
@@ -407,9 +407,9 @@ struct MultiSubRows: View {
                         HStack(alignment: .top, spacing: 9) {
                             Lamp(color: Multi.lamp(step.row), live: Multi.isWorking(step.row)).padding(.top, 5)
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(step.label).font(.callout).foregroundStyle(Theme.text).lineLimit(1)
+                                Text(step.label).font(.ui(.callout)).foregroundStyle(Theme.text).lineLimit(1)
                                 Text([step.row.vendor.map { Names.vendor($0, store.state) }, Multi.state(step.row, chosen: v.chosen != nil && step.row.slot == v.chosen)].compactMap { $0 }.joined(separator: " \u{00B7} "))
-                                    .font(.caption)
+                                    .font(.ui(.caption))
                                     .foregroundStyle(Theme.muted)
                                     .lineLimit(1)
                             }
@@ -449,13 +449,13 @@ struct MultiChildNote: View {
                 if let c = multi.views[task.id]?.child {
                     HStack(alignment: .firstTextBaseline, spacing: 12) {
                         Text("\(role(c)): \(c.title)")
-                            .font(.system(size: 13.5))
+                            .font(.ui(13.5))
                             .foregroundStyle(Theme.muted)
                             .lineLimit(2)
                             .frame(maxWidth: .infinity, alignment: .leading)
                         Button { go(.task(c.parent)) } label: {
                             HStack(spacing: 6) {
-                                Image(systemName: "chevron.left").font(.system(size: 10, weight: .semibold))
+                                Image(systemName: "chevron.left").font(.ui(10, weight: .semibold))
                                 Text(c.kind == "split" ? "All the parts" : "Both attempts")
                             }
                         }
@@ -516,7 +516,7 @@ struct MultiCard: View {
                     VStack(alignment: .leading, spacing: 12) {
                         if v.kind == "race" { race(v) } else { split(v) }
                         if let problem {
-                            Text(problem).font(.system(size: 13)).foregroundStyle(Theme.bad).fixedSize(horizontal: false, vertical: true)
+                            Text(problem).font(.ui(13)).foregroundStyle(Theme.bad).fixedSize(horizontal: false, vertical: true)
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -578,7 +578,7 @@ struct MultiCard: View {
             verdict(v)
         }
         if !tail.isEmpty, tail != head {
-            Text(tail).font(.system(size: 12.5)).foregroundStyle(Theme.muted).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            Text(tail).font(.ui(12.5)).foregroundStyle(Theme.muted).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
         }
         let canDrop = ["racing", "judging", "verdict", "held"].contains(v.phase ?? "")
         if canDrop || !(v.windowNote ?? "").isEmpty {
@@ -599,20 +599,20 @@ struct MultiCard: View {
         return VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Lamp(color: Multi.lamp(c), live: Multi.isWorking(c))
-                Text(name(c.vendor)).font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.text).lineLimit(1)
-                if let m = c.model { Text(m).font(.caption.monospaced()).foregroundStyle(Theme.muted).lineLimit(1) }
+                Text(name(c.vendor)).font(.ui(14, weight: .semibold)).foregroundStyle(Theme.text).lineLimit(1)
+                if let m = c.model { Text(m).font(.ui(.caption).monospaced()).foregroundStyle(Theme.muted).lineLimit(1) }
                 Spacer(minLength: 4)
                 SectionLabel("\(tag)Attempt \(slot)").foregroundStyle(mine || picked ? Theme.text : Theme.muted).lineLimit(1).fixedSize()
             }
             Flow(spacing: 10, lineSpacing: 4) {
-                Text(Multi.state(c, chosen: mine)).font(.system(size: 13)).foregroundStyle(Theme.muted).help(c.why)
+                Text(Multi.state(c, chosen: mine)).font(.ui(13)).foregroundStyle(Theme.muted).help(c.why)
                 if let d = c.diffStat { DiffCount(adds: d.adds, dels: d.dels, size: 11.5) }
                 tests(c.tests)
             }
             if !c.summary.isEmpty {
-                Text(c.summary).font(.system(size: 13.5)).foregroundStyle(Theme.text).lineSpacing(3).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                Text(c.summary).font(.ui(13.5)).foregroundStyle(Theme.text).lineSpacing(3).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             } else if !c.why.isEmpty {
-                Text(c.why.prefix(1).uppercased() + c.why.dropFirst() + ".").font(.system(size: 13.5)).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
+                Text(c.why.prefix(1).uppercased() + c.why.dropFirst() + ".").font(.ui(13.5)).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)
             Flow(spacing: 2, lineSpacing: 4) {
@@ -655,9 +655,9 @@ struct MultiCard: View {
 
     @ViewBuilder private func tests(_ x: String?) -> some View {
         switch x {
-        case "passed": HStack(spacing: 5) { Lamp(color: Theme.ok); Text("Tests passed") }.font(.system(size: 13)).foregroundStyle(Theme.muted)
-        case "failed": HStack(spacing: 5) { Lamp(color: Theme.bad); Text("Tests failed") }.font(.system(size: 13)).foregroundStyle(Theme.muted)
-        case "none": Text("No tests in this project").font(.system(size: 13)).foregroundStyle(Theme.muted)
+        case "passed": HStack(spacing: 5) { Lamp(color: Theme.ok); Text("Tests passed") }.font(.ui(13)).foregroundStyle(Theme.muted)
+        case "failed": HStack(spacing: 5) { Lamp(color: Theme.bad); Text("Tests failed") }.font(.ui(13)).foregroundStyle(Theme.muted)
+        case "none": Text("No tests in this project").font(.ui(13)).foregroundStyle(Theme.muted)
         default: EmptyView()
         }
     }
@@ -667,9 +667,9 @@ struct MultiCard: View {
             if let j = v.judge {
                 HStack(spacing: 7) {
                     Lamp(color: j.vendor.map(Tint.vendor) ?? Theme.faint, live: j.state == "working")
-                    Text("The judge").font(.system(size: 13, weight: .semibold))
-                    Text(name(j.vendor)).font(.system(size: 13)).foregroundStyle(Theme.muted).lineLimit(1)
-                    if let m = j.model { Text(m).font(.caption.monospaced()).foregroundStyle(Theme.muted).lineLimit(1) }
+                    Text("The judge").font(.ui(13, weight: .semibold))
+                    Text(name(j.vendor)).font(.ui(13)).foregroundStyle(Theme.muted).lineLimit(1)
+                    if let m = j.model { Text(m).font(.ui(.caption).monospaced()).foregroundStyle(Theme.muted).lineLimit(1) }
                     Spacer(minLength: 4)
                     if let id = j.task {
                         Button { go(.task(id)) } label: { ghost("bubble.left", "Conversation") }.buttonStyle(GhostButton())
@@ -682,12 +682,12 @@ struct MultiCard: View {
                 said(vd.winner == "neither" ? "Neither is good enough." : "Its pick: attempt \(vd.winner).", vd.why)
                 if !vd.risk.isEmpty { said("Worth knowing.", vd.risk) }
             } else if let j = v.judge, j.state == "working" {
-                Shimmer("Reading both results").font(.system(size: 13.5))
+                Shimmer("Reading both results").font(.ui(13.5))
             } else if let j = v.judge, j.state == "gone" {
-                Text("The judge did not finish\(j.why.isEmpty ? "" : ": \(j.why)").").font(.system(size: 13.5)).foregroundStyle(Theme.muted)
+                Text("The judge did not finish\(j.why.isEmpty ? "" : ": \(j.why)").").font(.ui(13.5)).foregroundStyle(Theme.muted)
             }
             if let n = v.note, !n.isEmpty {
-                Text(n).font(.system(size: 14)).foregroundStyle(Theme.text).fixedSize(horizontal: false, vertical: true)
+                Text(n).font(.ui(14)).foregroundStyle(Theme.text).fixedSize(horizontal: false, vertical: true)
             }
         }
     }
@@ -695,7 +695,7 @@ struct MultiCard: View {
     /// "Attempt A. What it did, in plain words."
     private func said(_ lead: String, _ text: String) -> some View {
         (Text(lead + " ").fontWeight(.semibold) + Text(text))
-            .font(.system(size: 14))
+            .font(.ui(14))
             .foregroundStyle(Theme.text)
             .lineSpacing(3)
             .textSelection(.enabled)
@@ -730,7 +730,7 @@ struct MultiCard: View {
         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.rule, lineWidth: 1))
         if !tail.isEmpty, tail != head {
-            Text(tail).font(.system(size: 12.5)).foregroundStyle(Theme.muted).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            Text(tail).font(.ui(12.5)).foregroundStyle(Theme.muted).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
         }
         if ["planning", "parts", "integrating", "held"].contains(v.phase ?? ""), !(it?.task != nil && ["merging", "deploying"].contains(it?.status ?? "")) {
             rule
@@ -753,8 +753,8 @@ struct MultiCard: View {
                 HStack(spacing: 10) {
                     Lamp(color: Multi.lamp(r), live: Multi.isWorking(r))
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(title).font(.system(size: 14, weight: .medium)).foregroundStyle(Theme.text).lineLimit(2)
-                        Text(sub).font(.system(size: 12.5)).foregroundStyle(Theme.muted).lineLimit(3).fixedSize(horizontal: false, vertical: true)
+                        Text(title).font(.ui(14, weight: .medium)).foregroundStyle(Theme.text).lineLimit(2)
+                        Text(sub).font(.ui(12.5)).foregroundStyle(Theme.muted).lineLimit(3).fixedSize(horizontal: false, vertical: true)
                     }
                     .multilineTextAlignment(.leading)
                     Spacer(minLength: 4)
@@ -786,7 +786,7 @@ struct MultiCard: View {
 
     private func ghost(_ icon: String, _ text: String) -> some View {
         HStack(spacing: 6) {
-            Image(systemName: icon).font(.system(size: 11, weight: .medium))
+            Image(systemName: icon).font(.ui(11, weight: .medium))
             Text(text)
         }
     }
@@ -794,7 +794,7 @@ struct MultiCard: View {
     /// The card's last line: until when the choice can change, and the way to drop everything.
     private func end(_ note: String, drop: String?, ask: @escaping () -> Void) -> some View {
         HStack(alignment: .center, spacing: 12) {
-            Text(note).font(.system(size: 12.5)).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
+            Text(note).font(.ui(12.5)).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
             if let drop {
                 Button(drop, action: ask).buttonStyle(QuietButton(tint: Theme.bad))
             }

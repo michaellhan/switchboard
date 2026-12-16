@@ -128,9 +128,9 @@ struct MenuBarPanel: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
                 Mark(size: 16)
-                Text("Switchboard").font(.callout.weight(.semibold))
+                Text("Switchboard").font(.ui(.callout).weight(.semibold))
                 Spacer()
-                Text(summary).font(.caption).foregroundStyle(Theme.muted)
+                Text(summary).font(.ui(.caption)).foregroundStyle(Theme.muted)
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 11)
@@ -151,19 +151,19 @@ struct MenuBarPanel: View {
                     }
                     label("Running")
                     if running.isEmpty {
-                        Text("Nothing is running.").font(.callout).foregroundStyle(Theme.muted)
+                        Text("Nothing is running.").font(.ui(.callout)).foregroundStyle(Theme.muted)
                             .padding(.horizontal, 14).padding(.bottom, 6)
                     }
                     ForEach(running.prefix(8)) { t in
                         MenuRow { go(.task(t.id)) } label: {
                             Lamp(color: Tint.task(t), live: t.status != "queued")
-                            Text(t.title).font(.callout).foregroundStyle(Theme.text).lineLimit(1)
+                            Text(t.title).font(.ui(.callout)).foregroundStyle(Theme.text).lineLimit(1)
                             Spacer(minLength: 8)
-                            Text(who(t)).font(.caption).foregroundStyle(Theme.muted).lineLimit(1).layoutPriority(1)
+                            Text(who(t)).font(.ui(.caption)).foregroundStyle(Theme.muted).lineLimit(1).layoutPriority(1)
                         }
                     }
                     if running.count > 8 {
-                        Text("and \(running.count - 8) more").font(.caption).foregroundStyle(Theme.muted)
+                        Text("and \(running.count - 8) more").font(.ui(.caption)).foregroundStyle(Theme.muted)
                             .padding(.horizontal, 14).padding(.vertical, 4)
                     }
                 }
@@ -201,7 +201,7 @@ struct MenuBarPanel: View {
                     Spacer()
                 }
             }
-            .font(.callout)
+            .font(.ui(.callout))
             .padding(.vertical, 5)
         }
         .frame(width: 330)
@@ -225,7 +225,7 @@ struct MenuBarPanel: View {
     }
 
     private func note(_ text: String) -> some View {
-        Text(text).font(.callout).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
+        Text(text).font(.ui(.callout)).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, 14).padding(.top, 10)
     }
 
@@ -276,11 +276,11 @@ private struct MenuQuota: View {
         let used = verdict?.windows.compactMap(\.usedPct).max()
         HStack(spacing: 8) {
             Lamp(color: Tint.vendor(id))
-            Text(Names.vendors[id] ?? id).font(.caption.weight(.medium)).foregroundStyle(Theme.text)
+            Text(Names.vendors[id] ?? id).font(.ui(.caption).weight(.medium)).foregroundStyle(Theme.text)
                 .frame(width: 76, alignment: .leading)
             Meter(value: (used ?? 0) / 100, color: Tint.quota(verdict?.state ?? "unknown"))
             Text(used.map { "\(Int($0.rounded()))%" } ?? "–")
-                .font(.caption2.monospaced())
+                .font(.ui(.caption2).monospaced())
                 .foregroundStyle(Theme.muted)
                 .frame(width: 34, alignment: .trailing)
         }
@@ -305,12 +305,12 @@ private struct MenuAsk: View {
             HStack(spacing: 7) {
                 Lamp(color: Theme.warn, live: true)
                 Text("\(Names.vendor(approval.vendor, store.state)) asks · #\(approval.task_id)")
-                    .font(.caption.weight(.medium))
+                    .font(.ui(.caption).weight(.medium))
                     .foregroundStyle(Theme.muted)
             }
-            Text(approval.summary).font(.callout.weight(.medium)).lineLimit(3).fixedSize(horizontal: false, vertical: true)
+            Text(approval.summary).font(.ui(.callout).weight(.medium)).lineLimit(3).fixedSize(horizontal: false, vertical: true)
             if let d = approval.detail, !d.isEmpty {
-                Text(d).font(.caption.monospaced()).foregroundStyle(Theme.muted).lineLimit(2)
+                Text(d).font(.ui(.caption).monospaced()).foregroundStyle(Theme.muted).lineLimit(2)
             }
             HStack(spacing: 8) {
                 if simple {
@@ -345,13 +345,13 @@ struct MenuBarSetting: View {
         VStack(alignment: .leading, spacing: 10) {
             SectionLabel("Menu bar")
             Toggle(isOn: $shown) {
-                Text("Show in menu bar").font(.callout)
+                Text("Show in menu bar").font(.ui(.callout))
             }
             .tint(Theme.text)
             .toggleStyle(.switch)
             .controlSize(.small)
             Text("What is running and what needs you, a click away. Switchboard keeps checking with its window closed; quit it from the menu bar item, or with ⌘Q while it is in front.")
-                .font(.caption)
+                .font(.ui(.caption))
                 .foregroundStyle(Theme.muted)
                 .fixedSize(horizontal: false, vertical: true)
         }

@@ -51,16 +51,22 @@ enum Theme {
 
     /// The size a conversation is read and written at: the web dashboard's 15px on a Mac, where the system's
     /// body text is too small for a column this wide, and Dynamic Type's body on an iPhone.
-    /// `heading` is a step up from it and `fine`, for tables, a step down.
+    /// `heading` is a step up from it and `fine`, for tables, a step down. The same sizes for text drawn outside
+    /// SwiftUI are in `Print` (RichText.swift).
     #if os(macOS)
-    static let prose = Font.system(size: 15)
-    static let heading = Font.system(size: 16, weight: .semibold)
-    static let fine = Font.system(size: 13.5)
+    static var prose: Font { .ui(15) }
+    static var heading: Font { .ui(16, weight: .semibold) }
+    static var fine: Font { .ui(13.5) }
     #else
     static let prose = Font.body
     static let heading = Font.title3.weight(.semibold)
     static let fine = Font.callout
     #endif
+}
+
+/// The widest a conversation's column gets.
+extension Theme {
+    static var column: CGFloat { Zoom.fit(744) }
 }
 
 enum Tint {
@@ -168,7 +174,7 @@ struct PatchLine: View {
                 }
             } else {
                 Lamp(color: Theme.faint)
-                Text(waiting).font(.callout).foregroundStyle(Theme.muted)
+                Text(waiting).font(.ui(.callout)).foregroundStyle(Theme.muted)
             }
         }
         .lineLimit(1)
@@ -177,8 +183,8 @@ struct PatchLine: View {
     private func jack(_ p: Pick, note: String? = nil) -> some View {
         HStack(spacing: 5) {
             Lamp(color: Tint.vendor(p.vendor))
-            Text(Names.vendor(p.vendor, store.state)).font(.callout.weight(.medium)).foregroundStyle(Theme.text)
-            Text(note ?? p.model).font(.caption.monospaced()).foregroundStyle(Theme.muted)
+            Text(Names.vendor(p.vendor, store.state)).font(.ui(.callout).weight(.medium)).foregroundStyle(Theme.text)
+            Text(note ?? p.model).font(.ui(.caption).monospaced()).foregroundStyle(Theme.muted)
         }
     }
 }
@@ -205,7 +211,7 @@ struct SectionLabel: View {
 
     var body: some View {
         Text(text.uppercased())
-            .font(.caption2.weight(.semibold).monospaced())
+            .font(.ui(.caption2).weight(.semibold).monospaced())
             .tracking(0.9)
             .foregroundStyle(Theme.muted)
     }
@@ -265,11 +271,11 @@ struct Chip: View {
 
     var body: some View {
         HStack(spacing: 5) {
-            Image(systemName: icon).font(.caption)
+            Image(systemName: icon).font(.ui(.caption))
             Text(text).lineLimit(1)
-            Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold)).foregroundStyle(Theme.faint)
+            Image(systemName: "chevron.down").font(.ui(8, weight: .bold)).foregroundStyle(Theme.faint)
         }
-        .font(.callout)
+        .font(.ui(.callout))
         .foregroundStyle(tint)
         .padding(.horizontal, 8)
         .padding(.vertical, Theme.tap)
@@ -285,7 +291,7 @@ struct OptionsToggle: View {
     var body: some View {
         Button { withAnimation(.easeOut(duration: 0.15)) { on.toggle() } } label: {
             Image(systemName: "slider.horizontal.3")
-                .font(.callout)
+                .font(.ui(.callout))
                 .foregroundStyle(on ? Theme.text : Theme.muted)
                 .padding(.horizontal, 9)
                 .padding(.vertical, Theme.tap)
@@ -353,7 +359,7 @@ struct SendFace: View {
             } else if stop {
                 RoundedRectangle(cornerRadius: 2.5, style: .continuous).frame(width: 11, height: 11)
             } else {
-                Image(systemName: "arrow.up").font(.system(size: dictating ? 19 : 13, weight: dictating ? .medium : .bold))
+                Image(systemName: "arrow.up").font(.ui(dictating ? 19 : 13, weight: dictating ? .medium : .bold))
             }
         }
         .foregroundStyle(Theme.bg)
@@ -404,7 +410,7 @@ struct InkButton: ButtonStyle {
 
         var body: some View {
             configuration.label
-                .font(.callout.weight(.semibold))
+                .font(.ui(.callout).weight(.semibold))
                 .foregroundStyle(Theme.bg)
                 .padding(.horizontal, 14)
                 .padding(.vertical, Theme.tap)
@@ -420,7 +426,7 @@ struct QuietButton: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.callout.weight(.medium))
+            .font(.ui(.callout).weight(.medium))
             .foregroundStyle(tint)
             .padding(.horizontal, 14)
             .padding(.vertical, Theme.tap)
@@ -448,7 +454,7 @@ struct GhostButton: ButtonStyle {
         var body: some View {
             let lit = on || over || configuration.isPressed
             configuration.label
-                .font(.system(size: 13, weight: .medium))
+                .font(.ui(13, weight: .medium))
                 .foregroundStyle(lit ? Theme.text : Theme.muted)
                 .padding(.horizontal, 9)
                 .frame(minWidth: height, minHeight: height)

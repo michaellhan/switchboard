@@ -53,7 +53,7 @@ struct AddAccountSheet: View {
     var body: some View {
         VStack(spacing: 0) {
             Text(job.map { "\(brand) “\($0.name)”" + ($0.shared == true ? "" : " on \($0.host)") } ?? "Add a \(brand) account")
-                .font(.headline)
+                .font(.ui(.headline))
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 20).padding(.top, 18).padding(.bottom, 12)
             Rectangle().fill(Theme.rule).frame(height: 1)
@@ -65,7 +65,7 @@ struct AddAccountSheet: View {
             Rectangle().fill(Theme.rule).frame(height: 1)
             HStack(spacing: 10) {
                 if let problem {
-                    Text(problem).font(.caption).foregroundStyle(Theme.bad).fixedSize(horizontal: false, vertical: true)
+                    Text(problem).font(.ui(.caption)).foregroundStyle(Theme.bad).fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 8)
                 foot
@@ -98,27 +98,27 @@ struct AddAccountSheet: View {
         case "waiting": waiting("Starting the sign-in on \(job?.host ?? ""). This takes a few seconds.")
         case "checking": waiting("Checking the code…")
         case "done":
-            Text("Signed in. \(brand) tasks on \(list(job?.reach ?? [job?.host ?? ""])) now go to whichever account has the most room.").font(.callout)
+            Text("Signed in. \(brand) tasks on \(list(job?.reach ?? [job?.host ?? ""])) now go to whichever account has the most room.").font(.ui(.callout))
             if job?.shared == true {
                 Text("The other machines get it within a minute. It lasts a year.").autoHint()
             } else if let also = job?.also, !also.isEmpty {
                 Text("To use it for tasks on \(also.joined(separator: " and ")) too, sign it in there as well.").autoHint()
             }
-        case "failed": Text(AutoText.sentence(job?.message ?? "The sign-in failed")).font(.callout)
+        case "failed": Text(AutoText.sentence(job?.message ?? "The sign-in failed")).font(.ui(.callout))
         default: if vendor == "codex" { codexSteps } else { claudeSteps }
         }
     }
 
     @ViewBuilder private var ask: some View {
         if macs.isEmpty {
-            Text("No Mac with \(brand) is online right now.").font(.callout)
+            Text("No Mac with \(brand) is online right now.").font(.ui(.callout))
         } else {
             if !everywhere { AutoGroup("Mac") {
                 HStack(spacing: 4) {
                     ForEach(macs, id: \.self) { m in
                         Button { host = m } label: {
                             Text(online(m) ? m : "\(m) (offline)")
-                                .font(.callout.weight(host == m ? .medium : .regular))
+                                .font(.ui(.callout).weight(host == m ? .medium : .regular))
                                 .foregroundStyle(host == m ? Theme.text : Theme.muted)
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, Theme.tap)
@@ -170,7 +170,7 @@ struct AddAccountSheet: View {
     @ViewBuilder private var codexSteps: some View {
         AutoGroup("1. Copy this code") {
             HStack(spacing: 12) {
-                Text(job?.userCode ?? "").font(.title2.monospaced().weight(.semibold)).textSelection(.enabled)
+                Text(job?.userCode ?? "").font(.ui(.title2).monospaced().weight(.semibold)).textSelection(.enabled)
                 Button(copied == "code" ? "Copied" : "Copy code") { copy(job?.userCode, "code") }.buttonStyle(QuietButton())
             }
         }
@@ -193,7 +193,7 @@ struct AddAccountSheet: View {
     private func waiting(_ text: String) -> some View {
         HStack(spacing: 10) {
             ProgressView().controlSize(.small)
-            Text(text).font(.callout).fixedSize(horizontal: false, vertical: true)
+            Text(text).font(.ui(.callout)).fixedSize(horizontal: false, vertical: true)
         }
     }
 

@@ -13,7 +13,7 @@ struct SettingsView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
-                Text("Settings").font(.title2.weight(.semibold))
+                Text("Settings").font(.ui(.title2).weight(.semibold))
 
                 VStack(alignment: .leading, spacing: 10) {
                     SectionLabel("Server")
@@ -30,12 +30,12 @@ struct SettingsView: View {
                             .buttonStyle(InkButton())
                             .disabled(URL(string: server.trimmingCharacters(in: .whitespaces))?.host == nil)
                         Lamp(color: statusColor, live: store.configured && store.state == nil && store.error == nil)
-                        Text(status).font(.callout).foregroundStyle(Theme.muted).lineLimit(2)
+                        Text(status).font(.ui(.callout)).foregroundStyle(Theme.muted).lineLimit(2)
                     }
                     Text(store.fromThisMac
                         ? "Using this Mac's switchboard settings (~/.switchboard/client.json)."
                         : "The address of the Mac that runs the switchboard daemon, and the token from its ~/.switchboard/daemon.env. Both devices need to be on the same Tailscale network\(Self.once).")
-                        .font(.caption)
+                        .font(.ui(.caption))
                         .foregroundStyle(Theme.muted)
                         .fixedSize(horizontal: false, vertical: true)
                     #if os(iOS)
@@ -48,7 +48,7 @@ struct SettingsView: View {
                 VStack(alignment: .leading, spacing: 10) {
                     SectionLabel("Notifications")
                     Toggle(isOn: Binding(get: { notifier.on }, set: { on in Task { await notifier.set(on) } })) {
-                        Text("Notify me when a task finishes or needs approval").font(.callout)
+                        Text("Notify me when a task finishes or needs approval").font(.ui(.callout))
                     }
                     .tint(Theme.text)
                     #if os(macOS)
@@ -59,7 +59,7 @@ struct SettingsView: View {
                         ? "Notifications are turned off for Switchboard. Allow them in the system's Settings, under Notifications, then switch this on."
                         : push.phase == .on ? "Sent to this device even when Switchboard is closed. A request for an OK can be allowed or denied from the notification."
                         : "Only while Switchboard is open and another app is in front. Nothing is sent when it is closed.")
-                        .font(.caption)
+                        .font(.ui(.caption))
                         .foregroundStyle(Theme.muted)
                         .fixedSize(horizontal: false, vertical: true)
                     if notifier.on { PushRow() }
@@ -76,20 +76,20 @@ struct SettingsView: View {
                     VStack(alignment: .leading, spacing: 10) {
                         SectionLabel("Saved prompts")
                         Text("In a composer, the / button puts one in. Save a new one there with \u{201C}Save current as…\u{201D}.")
-                            .font(.caption)
+                            .font(.ui(.caption))
                             .foregroundStyle(Theme.muted)
                             .fixedSize(horizontal: false, vertical: true)
                         VStack(spacing: 0) {
                             ForEach(store.prompts) { p in
                                 HStack(alignment: .firstTextBaseline, spacing: 10) {
-                                    Text("/" + p.name).font(.callout.weight(.medium)).lineLimit(1).layoutPriority(1)
-                                    Text(p.text).font(.callout).foregroundStyle(Theme.muted).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                                    Text("/" + p.name).font(.ui(.callout).weight(.medium)).lineLimit(1).layoutPriority(1)
+                                    Text(p.text).font(.ui(.callout)).foregroundStyle(Theme.muted).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
                                     Button {
                                         Task {
                                             do { try await store.deletePrompt(p.id); promptProblem = nil } catch { promptProblem = error.localizedDescription }
                                         }
                                     } label: {
-                                        Image(systemName: "trash").font(.system(size: 11, weight: .medium))
+                                        Image(systemName: "trash").font(.ui(11, weight: .medium))
                                     }
                                     .buttonStyle(GhostButton())
                                     .accessibilityLabel("Delete the saved prompt \(p.name)")
@@ -99,7 +99,7 @@ struct SettingsView: View {
                             }
                         }
                         if let promptProblem {
-                            Text(promptProblem).font(.caption).foregroundStyle(Theme.bad)
+                            Text(promptProblem).font(.ui(.caption)).foregroundStyle(Theme.bad)
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -116,7 +116,7 @@ struct SettingsView: View {
                     VStack(alignment: .leading, spacing: 10) {
                         SectionLabel("Set up another device")
                         Text("Point the other device's camera at the code and open the link in Switchboard. The code contains your token, so only show it to your own devices.")
-                            .font(.caption)
+                            .font(.ui(.caption))
                             .foregroundStyle(Theme.muted)
                             .fixedSize(horizontal: false, vertical: true)
                         Button(showPair ? "Hide the code" : "Show a pairing code") { showPair.toggle() }
@@ -204,7 +204,7 @@ struct UncensoredSettings: View {
         VStack(alignment: .leading, spacing: 10) {
             SectionLabel("Uncensored models")
             Text("What the Uncensored switch runs on when its model is set to Auto by kind. Pick a smarter model for the kinds of task that need one.")
-                .font(.caption)
+                .font(.ui(.caption))
                 .foregroundStyle(Theme.muted)
                 .fixedSize(horizontal: false, vertical: true)
             row("Default", selection: def, none: nil) { save(default: $0, byKind: u.byKind ?? [:]) }
@@ -216,7 +216,7 @@ struct UncensoredSettings: View {
                     save(default: u.chosen, byKind: by)
                 }
             }
-            if let problem { Text(problem).font(.caption).foregroundStyle(Theme.bad) }
+            if let problem { Text(problem).font(.ui(.caption)).foregroundStyle(Theme.bad) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .card()
@@ -224,7 +224,7 @@ struct UncensoredSettings: View {
 
     private func row(_ title: String, selection: String, none: String?, set: @escaping (String) -> Void) -> some View {
         HStack {
-            Text(title).font(.callout)
+            Text(title).font(.ui(.callout))
             Spacer(minLength: 12)
             Picker(title, selection: Binding(get: { selection }, set: set)) {
                 if let none { Text(none).tag("") }

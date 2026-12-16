@@ -329,7 +329,7 @@ struct AttachmentTray: View {
                     .scrollIndicators(.hidden)
                 }
                 if let note = uploads.note {
-                    Text(note).font(.system(size: 12)).foregroundStyle(Theme.muted).padding(.horizontal, 4)
+                    Text(note).font(.ui(12)).foregroundStyle(Theme.muted).padding(.horizontal, 4)
                 }
             }
         }
@@ -351,10 +351,10 @@ private struct PendingChip: View {
                 Image(decorative: thumb, scale: 1).resizable().scaledToFill().frame(width: 56, height: 56)
             } else {
                 HStack(spacing: 8) {
-                    Image(systemName: item.isImage ? "photo" : "doc").font(.system(size: 15)).foregroundStyle(Theme.muted)
+                    Image(systemName: item.isImage ? "photo" : "doc").font(.ui(15)).foregroundStyle(Theme.muted)
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(item.name).font(.system(size: 12.5, weight: .medium)).lineLimit(1).truncationMode(.middle)
-                        Text(failure ?? (sent == nil ? "Ready" : "Uploading…")).font(.system(size: 11)).foregroundStyle(failure == nil ? Theme.muted : Theme.bad).lineLimit(1)
+                        Text(item.name).font(.ui(12.5, weight: .medium)).lineLimit(1).truncationMode(.middle)
+                        Text(failure ?? (sent == nil ? "Ready" : "Uploading…")).font(.ui(11)).foregroundStyle(failure == nil ? Theme.muted : Theme.bad).lineLimit(1)
                     }
                 }
                 .padding(.horizontal, 10)
@@ -371,7 +371,7 @@ private struct PendingChip: View {
             } else if failure != nil, item.thumb != nil {
                 ZStack {
                     Theme.surface.opacity(0.7)
-                    Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 15)).foregroundStyle(Theme.bad)
+                    Image(systemName: "exclamationmark.triangle.fill").font(.ui(15)).foregroundStyle(Theme.bad)
                 }
             }
         }
@@ -386,7 +386,7 @@ private struct PendingChip: View {
         .overlay(alignment: .topTrailing) {
             Button { remove(item.id) } label: {
                 Image(systemName: "xmark")
-                    .font(.system(size: 8, weight: .bold))
+                    .font(.ui(8, weight: .bold))
                     .foregroundStyle(Theme.bg)
                     .frame(width: 18, height: 18)
                     .background(Theme.text, in: Circle())
@@ -434,7 +434,7 @@ struct AttachButton: View {
 
     private var face: some View {
         Image(systemName: "paperclip")
-            .font(.callout)
+            .font(.ui(.callout))
             .foregroundStyle(Theme.text)
             .padding(.horizontal, 8)
             .padding(.vertical, Theme.tap)
@@ -617,7 +617,7 @@ struct AttachmentStrip: View {
                 }
             }
             if let problem {
-                Text(problem).font(.system(size: 12)).foregroundStyle(Theme.bad)
+                Text(problem).font(.ui(12)).foregroundStyle(Theme.bad)
             }
         }
         .quickLookPreview($preview)
@@ -660,7 +660,7 @@ private struct RemoteThumb: View {
                 ZStack {
                     Theme.inset
                     if failed {
-                        Image(systemName: "photo").font(.system(size: 18)).foregroundStyle(Theme.faint)
+                        Image(systemName: "photo").font(.ui(18)).foregroundStyle(Theme.faint)
                     } else {
                         ProgressView().controlSize(.small)
                     }
@@ -690,10 +690,10 @@ private struct FileChip: View {
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
         HStack(spacing: 9) {
-            Image(systemName: "doc").font(.system(size: 15)).foregroundStyle(Theme.muted)
+            Image(systemName: "doc").font(.ui(15)).foregroundStyle(Theme.muted)
             VStack(alignment: .leading, spacing: 1) {
-                Text(file.name).font(.system(size: 13, weight: .medium)).foregroundStyle(Theme.text).lineLimit(1).truncationMode(.middle)
-                Text(file.sizeText).font(.system(size: 11.5)).foregroundStyle(Theme.muted)
+                Text(file.name).font(.ui(13, weight: .medium)).foregroundStyle(Theme.text).lineLimit(1).truncationMode(.middle)
+                Text(file.sizeText).font(.ui(11.5)).foregroundStyle(Theme.muted)
             }
         }
         .padding(.horizontal, 11)

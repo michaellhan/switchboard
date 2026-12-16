@@ -101,11 +101,11 @@ private struct LinkChip: View {
         if let url = URL(string: link.url) {
             Link(destination: url) {
                 HStack(spacing: 9) {
-                    Image(systemName: link.icon).font(.system(size: 15)).foregroundStyle(Theme.muted)
+                    Image(systemName: link.icon).font(.ui(15)).foregroundStyle(Theme.muted)
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(link.name).font(.system(size: 13, weight: .medium)).foregroundStyle(Theme.text).lineLimit(1).truncationMode(.tail)
+                        Text(link.name).font(.ui(13, weight: .medium)).foregroundStyle(Theme.text).lineLimit(1).truncationMode(.tail)
                         if let from = link.from {
-                            Text(from).font(.system(size: 11.5)).foregroundStyle(Theme.muted).lineLimit(1)
+                            Text(from).font(.ui(11.5)).foregroundStyle(Theme.muted).lineLimit(1)
                         }
                     }
                 }

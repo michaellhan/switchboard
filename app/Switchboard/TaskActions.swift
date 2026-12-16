@@ -4,17 +4,6 @@ import UniformTypeIdentifiers
 // What can be done to a task from its row in the list or from its header: pin, rename, run again, archive,
 // delete; and its transcript as markdown, to copy or share.
 
-enum Clipboard {
-    static func copy(_ text: String) {
-        #if os(macOS)
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
-        #else
-        UIPasteboard.general.string = text
-        #endif
-    }
-}
-
 /// Runs a task's actions and holds what their dialogs need. One per list or header.
 @MainActor
 final class TaskActions: ObservableObject {
@@ -200,7 +189,7 @@ struct GhostMenu<Items: View>: View {
             items()
         } label: {
             Image(systemName: icon)
-                .font(.system(size: 13, weight: .medium))
+                .font(.ui(13, weight: .medium))
                 .foregroundStyle(over ? Theme.text : Theme.muted)
                 .frame(minWidth: 30, minHeight: 30)
                 #if os(iOS)

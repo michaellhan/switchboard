@@ -21,7 +21,7 @@ struct AutoSheetFrame<Content: View>: View {
     var body: some View {
         VStack(spacing: 0) {
             Text(title)
-                .font(.headline)
+                .font(.ui(.headline))
                 .lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 20)
@@ -39,7 +39,7 @@ struct AutoSheetFrame<Content: View>: View {
             Rectangle().fill(Theme.rule).frame(height: 1)
             HStack(spacing: 10) {
                 if let problem {
-                    Text(problem).font(.caption).foregroundStyle(Theme.bad).fixedSize(horizontal: false, vertical: true)
+                    Text(problem).font(.ui(.caption)).foregroundStyle(Theme.bad).fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 8)
                 Button(ok == nil ? "Close" : "Cancel") { dismiss() }
@@ -113,7 +113,7 @@ extension View {
 
     /// The small print under a part of a form.
     func autoHint() -> some View {
-        self.font(.caption).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
+        self.font(.ui(.caption)).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -126,7 +126,7 @@ struct NumField: View {
     var body: some View {
         TextField("", text: $text)
             .multilineTextAlignment(.center)
-            .font(.callout.monospacedDigit())
+            .font(.ui(.callout).monospacedDigit())
             #if os(iOS)
             .keyboardType(.numberPad)
             #endif
@@ -138,7 +138,7 @@ struct NumField: View {
 
 /// A word in a sentence that has fields in it.
 @MainActor private func word(_ s: String) -> some View {
-    Text(s).font(.callout).foregroundStyle(Theme.text)
+    Text(s).font(.ui(.callout)).foregroundStyle(Theme.text)
 }
 
 private struct PausedToggle: View {
@@ -147,7 +147,7 @@ private struct PausedToggle: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Toggle(isOn: $on) { Text("Paused").font(.callout) }
+            Toggle(isOn: $on) { Text("Paused").font(.ui(.callout)) }
                 .tint(Theme.text)
                 #if os(macOS)
                 .toggleStyle(.switch)
@@ -234,7 +234,7 @@ struct JobEditor: View {
         VStack(alignment: .leading, spacing: 4) {
             TextField(placeholder, text: $job.prompt, axis: .vertical)
                 .lineLimit(3...10)
-                .font(.callout)
+                .font(.ui(.callout))
                 .autoField()
                 .accessibilityLabel(placeholder)
             Flow(spacing: 2, lineSpacing: 2) {
@@ -289,7 +289,7 @@ private struct BlankFields: View {
                 SectionLabel(name)
                 TextField(name, text: Binding(get: { values[name] ?? "" }, set: { values[name] = $0 }), axis: .vertical)
                     .lineLimit(1...4)
-                    .font(.callout)
+                    .font(.ui(.callout))
                     .autoField()
                     .accessibilityLabel(name)
             }
@@ -391,7 +391,7 @@ struct ScheduleForm: View {
     var body: some View {
         AutoSheetFrame(title: editing == nil ? "New schedule" : "Edit schedule", ok: editing == nil ? "Create schedule" : "Save", act: save) {
             AutoGroup("Name") {
-                TextField("Nightly cleanup", text: $name).font(.callout).autoField()
+                TextField("Nightly cleanup", text: $name).font(.ui(.callout)).autoField()
             }
             AutoGroup("When") {
                 Flow(spacing: 8, lineSpacing: 8) {
@@ -516,14 +516,14 @@ struct TemplateForm: View {
     var body: some View {
         AutoSheetFrame(title: editing == nil ? "New chain" : "Edit chain", ok: editing == nil ? "Save chain" : "Save", act: save) {
             AutoGroup("Name") {
-                TextField("Fix, then write it up", text: $name).font(.callout).autoField()
+                TextField("Fix, then write it up", text: $name).font(.ui(.callout)).autoField()
             }
             Text("Each step starts when the one before it ends well, and stops the chain if it fails. Write {{previous}} where the result of the step before should go (it is added at the end otherwise), and {{any name}} for a blank you fill in each time you run it.")
                 .autoHint()
             ForEach(Array(steps.enumerated()), id: \.element.id) { i, s in
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 2) {
-                        Text("Step \(i + 1)").font(.callout.weight(.semibold))
+                        Text("Step \(i + 1)").font(.ui(.callout).weight(.semibold))
                         Spacer()
                         if i > 0 {
                             Button("Move up") { move(s.id) }.buttonStyle(GhostButton())
@@ -642,7 +642,7 @@ struct WatcherForm: View {
     var body: some View {
         AutoSheetFrame(title: editing == nil ? "New watcher" : "Edit watcher", ok: editing == nil ? "Create watcher" : "Save", act: save) {
             AutoGroup("Name") {
-                TextField("Website is up", text: $name).font(.callout).autoField()
+                TextField("Website is up", text: $name).font(.ui(.callout)).autoField()
             }
             AutoGroup("What it checks") {
                 ChipMenu(icon: kind == "url" ? "globe" : "terminal", text: kind == "url" ? "A web address" : "A command in a project", selection: $kind) {
@@ -670,7 +670,7 @@ struct WatcherForm: View {
 
     @ViewBuilder private var urlFields: some View {
         TextField("https://example.com/", text: $url)
-            .font(.callout)
+            .font(.ui(.callout))
             .autocorrectionDisabled()
             #if os(iOS)
             .textInputAutocapitalization(.never)
@@ -698,7 +698,7 @@ struct WatcherForm: View {
         VStack(alignment: .leading, spacing: 6) {
             word("or when the page doesn't contain")
             TextField("(optional) some text", text: $contains)
-                .font(.callout)
+                .font(.ui(.callout))
                 .autocorrectionDisabled()
                 #if os(iOS)
                 .textInputAutocapitalization(.never)
@@ -721,7 +721,7 @@ struct WatcherForm: View {
             }
         }
         TextField("Leave empty to run the project's tests", text: $command)
-            .font(.callout.monospaced())
+            .font(.ui(.callout).monospaced())
             .autocorrectionDisabled()
             #if os(iOS)
             .textInputAutocapitalization(.never)
@@ -779,7 +779,7 @@ struct HistorySheet: View {
         AutoSheetFrame(title: "\(name): history") {
             if let runs {
                 if runs.isEmpty {
-                    Text("Nothing has run yet.").font(.callout).foregroundStyle(Theme.muted)
+                    Text("Nothing has run yet.").font(.ui(.callout)).foregroundStyle(Theme.muted)
                 } else {
                     VStack(alignment: .leading, spacing: 0) {
                         ForEach(Array(runs.enumerated()), id: \.element.id) { i, r in
@@ -790,7 +790,7 @@ struct HistorySheet: View {
                     .card(padding: 0)
                 }
             } else if let problem {
-                Text(problem).font(.callout).foregroundStyle(Theme.bad)
+                Text(problem).font(.ui(.callout)).foregroundStyle(Theme.bad)
             } else {
                 ProgressView()
             }
@@ -807,10 +807,10 @@ struct HistorySheet: View {
 
     @ViewBuilder private func row(_ r: AutoRun) -> some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text(r.when).font(.caption.monospacedDigit()).foregroundStyle(Theme.muted)
+            Text(r.when).font(.ui(.caption).monospacedDigit()).foregroundStyle(Theme.muted)
             if let task = r.taskId {
                 if r.status == "deleted" {
-                    Text("Task #\(task) (deleted)").font(.callout).foregroundStyle(Theme.muted)
+                    Text("Task #\(task) (deleted)").font(.ui(.callout)).foregroundStyle(Theme.muted)
                 } else {
                     Button {
                         dismiss()
@@ -818,18 +818,18 @@ struct HistorySheet: View {
                     } label: {
                         HStack(spacing: 7) {
                             Lamp(color: AutoText.lamp(r.status), live: AutoText.live(r.status))
-                            Text("#\(task) \(AutoText.status(r.status))").font(.callout.weight(.medium)).foregroundStyle(Theme.text)
-                            Text(AutoText.firstLine(r.title ?? "", 70)).font(.callout).foregroundStyle(Theme.muted).lineLimit(1)
+                            Text("#\(task) \(AutoText.status(r.status))").font(.ui(.callout).weight(.medium)).foregroundStyle(Theme.text)
+                            Text(AutoText.firstLine(r.title ?? "", 70)).font(.ui(.callout)).foregroundStyle(Theme.muted).lineLimit(1)
                         }
                         .roomToTap()
                     }
                     .buttonStyle(.plain)
                 }
             } else if r.chainId != nil {
-                Text("\(AutoText.status(r.status)): \(r.title ?? "")").font(.callout).foregroundStyle(Theme.text).lineLimit(2)
+                Text("\(AutoText.status(r.status)): \(r.title ?? "")").font(.ui(.callout)).foregroundStyle(Theme.text).lineLimit(2)
             }
             if !r.note.isEmpty {
-                Text(r.note).font(.caption).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
+                Text(r.note).font(.ui(.caption)).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

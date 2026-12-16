@@ -393,10 +393,14 @@ enum MD {
         /// "•" or the number as written, "3."
         let marker: String
         var text: String
+        /// How many lists it is inside of, from 0.
+        var depth = 0
+        var numbered: Bool { marker != "•" }
     }
 
     enum Piece: Equatable {
-        case code(String)
+        /// `lang` is the fence's tag, "swift", or "".
+        case code(String, lang: String)
         case para(String)
         case quote(String)
         /// `big` for # and ##; deeper ones are the text's size.
@@ -408,28 +412,43 @@ enum MD {
 
     private static let heading = #/(\#{1,6})\s+(.*)/#
     private static let quote = #/\s{0,3}> ?(.*)/#
-    private static let item = #/\s*(?:[-*•]|(\d+)[.)])\s+(.*)/#
+    private static let item = #/(\s*)(?:[-*•]|(\d+)[.)])\s+(.*)/#
     private static let row = #/\s*\|.*\|\s*/#
     private static let divider = #/[\s|:-]+/#
     private static let continued = #/\s{2,}\S/#
 
     static func parse(_ src: String) -> [Piece] {
-        var out: [Piece] = []
+        var out: [Piece] = [], indent = 0
         for (i, part) in src.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "```").enumerated() {
-            guard i % 2 == 1 else { prose(part, into: &out); continue }
-            var code = part
+            guard i % 2 == 1 else {
+                prose(part, into: &out)
+                // A fence inside a list is indented, and so is its code.
+                indent = part.reversed().prefix { $0 == " " }.count
+                continue
+            }
+            var code = part, lang = ""
             // A first line with no space in it is the fence's language tag.
-            if let nl = part.firstIndex(of: "\n"), !part[..<nl].trimmingCharacters(in: .whitespaces).contains(where: \.isWhitespace) {
-                code = String(part[part.index(after: nl)...])
+            if let nl = part.firstIndex(of: "\n") {
+                let first = part[..<nl].trimmingCharacters(in: .whitespaces)
+                if !first.contains(where: \.isWhitespace) {
+                    lang = first
+                    code = String(part[part.index(after: nl)...])
+                }
+            }
+            if indent > 0 {
+                code = code.split(separator: "\n", omittingEmptySubsequences: false).map { $0.dropFirst(min(indent, $0.prefix { $0 == " " }.count)) }.joined(separator: "\n")
             }
             if code.hasSuffix("\n") { code.removeLast() }
-            out.append(.code(code))
+            out.append(.code(code, lang: lang))
         }
         return out
     }
 
     private static func prose(_ src: String, into out: inout [Piece]) {
-        var para: [String] = [], quoted: [String] = [], items: [Item] = [], ordered = false, table: [String] = []
+        var para: [String] = [], quoted: [String] = [], items: [Item] = [], table: [String] = []
+        // Where the lists that are open start, and whether a blank line came after the last item: the list goes on if
+        // another item or an indented line follows.
+        var indents: [Int] = [], gap = false
         func end() {
             if !para.isEmpty { out.append(.para(para.joined(separator: "\n"))) }
             if !quoted.isEmpty { out.append(.quote(quoted.joined(separator: "\n"))) }
@@ -440,6 +459,8 @@ enum MD {
             quoted = []
             items = []
             table = []
+            indents = []
+            gap = false
         }
         for line in src.split(separator: "\n", omittingEmptySubsequences: false) {
             if let m = line.wholeMatch(of: quote) {
@@ -449,22 +470,31 @@ enum MD {
             }
             if !quoted.isEmpty { end() }
             if line.allSatisfy(\.isWhitespace) {
-                end()
+                if items.isEmpty { end() } else { gap = true }
             } else if let m = line.wholeMatch(of: heading) {
                 end()
                 out.append(.heading(String(m.2), big: m.1.count < 3))
             } else if let m = line.wholeMatch(of: item) {
-                if items.isEmpty || ordered != (m.1 != nil) { end() }
-                ordered = m.1 != nil
-                items.append(Item(marker: m.1.map { "\($0)." } ?? "•", text: String(m.2)))
+                let indent = m.1.reduce(0) { $0 + ($1 == "\t" ? 4 : 1) }, marker = m.2.map { "\($0)." } ?? "•"
+                while indents.count > 1, indent < indents.last! { indents.removeLast() }
+                if let last = indents.last, indent >= last + 2 { indents.append(indent) }
+                // Bullets after numbers are a new list, unless they are inside one.
+                if indents.count < 2, let first = items.last(where: { $0.depth == 0 }), first.numbered != (m.2 != nil) { end() }
+                if items.isEmpty {
+                    end()
+                    indents = [indent]
+                }
+                gap = false
+                items.append(Item(marker: marker, text: String(m.3), depth: indents.count - 1))
             } else if line.wholeMatch(of: row) != nil {
                 if table.isEmpty { end() }
                 table.append(String(line))
             } else if !items.isEmpty, line.prefixMatch(of: continued) != nil {
-                items[items.count - 1].text += " " + line.trimmingCharacters(in: .whitespaces)
+                items[items.count - 1].text += (gap ? "\n" : " ") + line.trimmingCharacters(in: .whitespaces)
+                gap = false
             } else {
                 if !items.isEmpty || !table.isEmpty { end() }
-                para.append(String(line))
+                para.append(line.trimmingCharacters(in: .whitespaces))
             }
         }
         end()
@@ -474,6 +504,8 @@ enum MD {
         var s = Substring(line.trimmingCharacters(in: .whitespaces))
         if s.hasPrefix("|") { s = s.dropFirst() }
         if s.hasSuffix("|") { s = s.dropLast() }
-        return s.split(separator: "|", omittingEmptySubsequences: false).map { $0.trimmingCharacters(in: .whitespaces) }
+        // "\|" is a bar in the cell, not its end.
+        return s.replacingOccurrences(of: "\\|", with: "\u{1}").split(separator: "|", omittingEmptySubsequences: false)
+            .map { $0.replacingOccurrences(of: "\u{1}", with: "|").trimmingCharacters(in: .whitespaces) }
     }
 }

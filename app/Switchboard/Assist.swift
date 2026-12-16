@@ -216,14 +216,14 @@ struct SuggestionList: View {
                 Button { pick(item) } label: {
                     HStack(spacing: 8) {
                         Image(systemName: item.icon)
-                            .font(.system(size: 11))
+                            .font(.ui(11))
                             .foregroundStyle(Theme.muted)
                             .frame(width: 14)
                         if item.kind == .file {
-                            Text(item.title).font(.system(size: 12.5, design: .monospaced)).lineLimit(1).truncationMode(.head)
+                            Text(item.title).font(.ui(12.5, design: .monospaced)).lineLimit(1).truncationMode(.head)
                         } else {
                             name(item).lineLimit(1).layoutPriority(1)
-                            Text(item.detail).font(.system(size: 12.5)).foregroundStyle(Theme.muted).lineLimit(1)
+                            Text(item.detail).font(.ui(12.5)).foregroundStyle(Theme.muted).lineLimit(1)
                         }
                         Spacer(minLength: 0)
                     }
@@ -243,8 +243,8 @@ struct SuggestionList: View {
     private func name(_ item: Suggester.Item) -> Text {
         var slash = ""
         if case .prompt = item.kind { slash = "/" }
-        let title = Text(slash + item.title).font(.system(size: 13, weight: .medium))
-        return item.takes.isEmpty ? title : title + Text(" " + item.takes).font(.system(size: 13)).foregroundStyle(Theme.faint)
+        let title = Text(slash + item.title).font(.ui(13, weight: .medium))
+        return item.takes.isEmpty ? title : title + Text(" " + item.takes).font(.ui(13)).foregroundStyle(Theme.faint)
     }
 }
 
@@ -327,7 +327,7 @@ struct PromptsChip: View {
             }
         } label: {
             Text("/")
-                .font(.system(.callout, design: .monospaced).weight(.semibold))
+                .font(.ui(.callout).monospaced().weight(.semibold))
                 .foregroundStyle(Theme.text)
                 .padding(.horizontal, 10)
                 .padding(.vertical, Theme.tap)
@@ -411,18 +411,18 @@ struct TodoCard: View {
                 withAnimation(still ? nil : .easeOut(duration: 0.15)) { open.toggle() }
             } label: {
                 HStack(spacing: 8) {
-                    Image(systemName: "checklist").font(.system(size: 11, weight: .medium)).frame(width: 14)
+                    Image(systemName: "checklist").font(.ui(11, weight: .medium)).frame(width: 14)
                     Text(open ? "Checklist" : current?.text ?? "Checklist")
                         .lineLimit(1)
                         .truncationMode(.tail)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    Text("\(done) of \(todos.count)").font(.system(size: 12)).monospacedDigit().fixedSize()
+                    Text("\(done) of \(todos.count)").font(.ui(12)).monospacedDigit().fixedSize()
                     Image(systemName: "chevron.right")
-                        .font(.system(size: 9, weight: .semibold))
+                        .font(.ui(9, weight: .semibold))
                         .rotationEffect(.degrees(open ? 90 : 0))
                         .opacity(open || over ? 1 : 0.45)
                 }
-                .font(.system(size: 13))
+                .font(.ui(13))
                 .foregroundStyle(over ? Theme.text : Theme.muted)
                 .padding(.horizontal, 12)
                 .frame(minHeight: 34)
@@ -455,7 +455,7 @@ struct TodoCard: View {
                             Lamp(color: tint, live: true, size: 7)
                         } else {
                             Image(systemName: todo.done ? "checkmark" : "circle")
-                                .font(.system(size: todo.done ? 9 : 8, weight: .semibold))
+                                .font(.ui(todo.done ? 9 : 8, weight: .semibold))
                                 .foregroundStyle(Theme.faint)
                         }
                     }
@@ -466,7 +466,7 @@ struct TodoCard: View {
                         .foregroundStyle(todo.done ? Theme.faint : todo.doing ? Theme.text : Theme.muted)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                .font(.system(size: 13))
+                .font(.ui(13))
                 .accessibilityElement(children: .combine)
                 .accessibilityValue(todo.done ? "Done" : todo.doing ? "In progress" : "To do")
             }

@@ -24,13 +24,13 @@ struct ShareSheet: View {
             } else if let d = draft {
                 preview(d)
             } else {
-                Text("Share this conversation").font(.title3.weight(.semibold))
+                Text("Share this conversation").font(.ui(.title3).weight(.semibold))
                 if let problem {
-                    Text(problem).font(.callout).foregroundStyle(Theme.bad).fixedSize(horizontal: false, vertical: true)
+                    Text(problem).font(.ui(.callout)).foregroundStyle(Theme.bad).fixedSize(horizontal: false, vertical: true)
                 } else {
                     HStack(spacing: 8) {
                         ProgressView().controlSize(.small)
-                        Text("Making the page…").font(.callout).foregroundStyle(Theme.muted)
+                        Text("Making the page…").font(.ui(.callout)).foregroundStyle(Theme.muted)
                     }
                 }
                 Spacer(minLength: 0)
@@ -53,7 +53,7 @@ struct ShareSheet: View {
 
     @ViewBuilder private func preview(_ d: ShareDraft) -> some View {
         let was = d.shared
-        Text(was == nil ? "Share this conversation" : "Shared page").font(.title3.weight(.semibold))
+        Text(was == nil ? "Share this conversation" : "Shared page").font(.ui(.title3).weight(.semibold))
         if let was {
             link(was)
             note(d.same
@@ -67,7 +67,7 @@ struct ShareSheet: View {
                 ForEach(d.notes, id: \.self) { n in
                     HStack(alignment: .top, spacing: 8) {
                         Circle().fill(Theme.muted).frame(width: 4, height: 4).padding(.top, 7)
-                        Text(n).font(.callout).fixedSize(horizontal: false, vertical: true)
+                        Text(n).font(.ui(.callout)).fixedSize(horizontal: false, vertical: true)
                     }
                 }
             }
@@ -80,7 +80,7 @@ struct ShareSheet: View {
             .accessibilityLabel("Preview of the shared page")
         note(d.place)
         if let problem {
-            Text(problem).font(.callout).foregroundStyle(Theme.bad).fixedSize(horizontal: false, vertical: true)
+            Text(problem).font(.ui(.callout)).foregroundStyle(Theme.bad).fixedSize(horizontal: false, vertical: true)
         }
         HStack(spacing: 8) {
             if was != nil {
@@ -101,11 +101,11 @@ struct ShareSheet: View {
     // MARK: After
 
     @ViewBuilder private func published(_ s: SharedPage) -> some View {
-        Text(s.test ? "Written, not published" : "Shared").font(.title3.weight(.semibold))
+        Text(s.test ? "Written, not published" : "Shared").font(.ui(.title3).weight(.semibold))
         link(s)
         if let n = s.note, !n.isEmpty { note(n) }
         if let problem {
-            Text(problem).font(.callout).foregroundStyle(Theme.bad).fixedSize(horizontal: false, vertical: true)
+            Text(problem).font(.ui(.callout)).foregroundStyle(Theme.bad).fixedSize(horizontal: false, vertical: true)
         }
         Spacer(minLength: 0)
         HStack(spacing: 8) {
@@ -120,7 +120,7 @@ struct ShareSheet: View {
         if let url = s.link {
             VStack(alignment: .leading, spacing: 8) {
                 Text(url.absoluteString)
-                    .font(.system(size: 12.5, design: .monospaced))
+                    .font(.ui(12.5, design: .monospaced))
                     .textSelection(.enabled)
                     .lineLimit(2)
                     .truncationMode(.middle)
@@ -141,7 +141,7 @@ struct ShareSheet: View {
     }
 
     private func note(_ text: String) -> some View {
-        Text(text).font(.callout).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
+        Text(text).font(.ui(.callout)).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
     }
 
     private static func size(_ bytes: Double) -> String {

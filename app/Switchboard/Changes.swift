@@ -101,7 +101,7 @@ struct DiffCount: View {
             Text("+\(adds)").foregroundStyle(Theme.ok)
             Text("\u{2212}\(dels)").foregroundStyle(Theme.bad)
         }
-        .font(.system(size: size, weight: .medium, design: .monospaced))
+        .font(.ui(size, weight: .medium, design: .monospaced))
         .fixedSize()
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(adds) added, \(dels) removed")
@@ -135,7 +135,7 @@ struct ChangesPanel: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 4) {
-                Text("Changes").font(.system(size: 15, weight: .semibold)).frame(maxWidth: .infinity, alignment: .leading)
+                Text("Changes").font(.ui(15, weight: .semibold)).frame(maxWidth: .infinity, alignment: .leading)
                 if !files.isEmpty {
                     Button(allShut ? "Open all" : "Close all") {
                         withAnimation(still ? nil : .easeOut(duration: 0.15)) { shut = allShut ? [] : Set(files.map(\.path)) }
@@ -151,7 +151,7 @@ struct ChangesPanel: View {
                     }
                     .buttonStyle(GhostButton())
                 }
-                Button(action: close) { Image(systemName: "xmark").font(.system(size: 11, weight: .semibold)) }
+                Button(action: close) { Image(systemName: "xmark").font(.ui(11, weight: .semibold)) }
                     .buttonStyle(GhostButton())
                     .keyboardShortcut(.cancelAction)
                     .accessibilityLabel("Close changes")
@@ -170,7 +170,7 @@ struct ChangesPanel: View {
                 }
                 Spacer(minLength: 0)
             }
-            .font(.system(size: 12.5))
+            .font(.ui(12.5))
             .foregroundStyle(Theme.muted)
             .padding(.horizontal, 18)
             .padding(.bottom, 12)
@@ -178,14 +178,14 @@ struct ChangesPanel: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
                     if let problem {
-                        Text(problem).font(.system(size: 13)).foregroundStyle(Theme.bad).padding(18)
+                        Text(problem).font(.ui(13)).foregroundStyle(Theme.bad).padding(18)
                     }
                     ForEach(files) { file in
                         Section {
                             if !shut.contains(file.path) {
                                 if file.lines.isEmpty {
                                     Text(truncated ? "Not shown: the diff was cut short before this file." : "No lines to show.")
-                                        .font(.system(size: 12.5))
+                                        .font(.ui(12.5))
                                         .foregroundStyle(Theme.muted)
                                         .padding(.horizontal, 18)
                                         .padding(.vertical, 8)
@@ -198,7 +198,7 @@ struct ChangesPanel: View {
                     }
                     if truncated, !files.isEmpty {
                         Text("The diff is long and was cut short.")
-                            .font(.system(size: 12.5))
+                            .font(.ui(12.5))
                             .foregroundStyle(Theme.muted)
                             .padding(18)
                     }
@@ -219,13 +219,13 @@ struct ChangesPanel: View {
         } label: {
             HStack(spacing: 8) {
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 9, weight: .semibold))
+                    .font(.ui(9, weight: .semibold))
                     .rotationEffect(.degrees(open ? 90 : 0))
                     .foregroundStyle(Theme.muted)
                     .frame(width: 10)
-                Text(file.letter).font(.system(size: 11, weight: .semibold, design: .monospaced)).foregroundStyle(Theme.muted)
+                Text(file.letter).font(.ui(11, weight: .semibold, design: .monospaced)).foregroundStyle(Theme.muted)
                 Text(file.path)
-                    .font(.system(size: 12.5, weight: .medium, design: .monospaced))
+                    .font(.ui(12.5, weight: .medium, design: .monospaced))
                     .foregroundStyle(Theme.text)
                     .lineLimit(1)
                     .truncationMode(.head)
@@ -272,7 +272,7 @@ private struct DiffLineRow: View {
 
     var body: some View {
         Text(line.text.isEmpty ? " " : line.text)
-            .font(.system(size: 12, design: .monospaced))
+            .font(.ui(12, design: .monospaced))
             .foregroundStyle(line.kind == .hunk || line.kind == .note ? Theme.muted : Theme.text)
             .lineSpacing(1)
             .fixedSize(horizontal: false, vertical: true)

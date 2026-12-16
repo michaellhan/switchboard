@@ -325,7 +325,7 @@ struct PushRow: View {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 8) {
                     Lamp(color: color, live: push.phase == .asking)
-                    Text(title).font(.callout)
+                    Text(title).font(.ui(.callout))
                     Spacer(minLength: 8)
                     if push.phase == .on {
                         Button(push.testing ? "Sending…" : "Send a test") { Task { await push.test() } }
@@ -334,7 +334,7 @@ struct PushRow: View {
                     }
                 }
                 if let note {
-                    Text(note).font(.caption).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
+                    Text(note).font(.ui(.caption)).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
                 }
             }
             .accessibilityElement(children: .contain)

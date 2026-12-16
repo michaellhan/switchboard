@@ -23,7 +23,7 @@ struct UsageView: View {
                 if let u = data, u.days == days {
                     if u.totals.tasks == 0, u.vendors.isEmpty { empty(u) } else { filled(u) }
                 } else if let problem {
-                    Text(problem).font(.callout).foregroundStyle(Theme.bad)
+                    Text(problem).font(.ui(.callout)).foregroundStyle(Theme.bad)
                 } else {
                     ProgressView()
                 }
@@ -41,7 +41,7 @@ struct UsageView: View {
         .task(id: days) { await load() }
     }
 
-    private var title: some View { Text("Usage").font(.title2.weight(.semibold)) }
+    private var title: some View { Text("Usage").font(.ui(.title2).weight(.semibold)) }
 
     private var switches: some View {
         HStack(spacing: 10) {
@@ -69,9 +69,9 @@ struct UsageView: View {
 
     private func empty(_ u: UsageResp) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("Nothing to show yet").font(.callout.weight(.semibold))
+            Text("Nothing to show yet").font(.ui(.callout).weight(.semibold))
             Text("No tasks in the last \(u.days) days. Once some have run, this page shows how many there were, how long they took, what they cost, and which agent does best at what.")
-                .font(.callout)
+                .font(.ui(.callout))
                 .foregroundStyle(Theme.muted)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -115,7 +115,7 @@ struct UsageView: View {
                         ForEach(u.takeaways) { x in
                             HStack(alignment: .top, spacing: 8) {
                                 Circle().fill(Theme.muted).frame(width: 5, height: 5).padding(.top, 7)
-                                Text(x.text).font(.callout).fixedSize(horizontal: false, vertical: true)
+                                Text(x.text).font(.ui(.callout)).fixedSize(horizontal: false, vertical: true)
                             }
                         }
                     }
@@ -177,8 +177,8 @@ struct UsageView: View {
 
     private func total(_ value: String, _ label: String) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(value).font(.system(size: 22, weight: .semibold)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
-            Text(label).font(.caption).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
+            Text(value).font(.ui(22, weight: .semibold)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
+            Text(label).font(.ui(.caption)).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .card(padding: 12)
@@ -193,7 +193,7 @@ struct UsageView: View {
     }
 
     private func fine(_ text: String) -> some View {
-        Text(text).font(.caption).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true).padding(.horizontal, 2)
+        Text(text).font(.ui(.caption)).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true).padding(.horizontal, 2)
     }
 
     private func cells(_ s: UsageSums) -> [String] {
@@ -278,7 +278,7 @@ private struct UsageChart: View {
         Group {
             if top <= 0 {
                 Text(time ? "No agent time recorded in these days." : "No tasks in these days.")
-                    .font(.callout)
+                    .font(.ui(.callout))
                     .foregroundStyle(Theme.muted)
                     .frame(maxWidth: .infinity, alignment: .leading)
             } else {
@@ -353,7 +353,7 @@ struct StatTable: View {
                 Text(first).frame(maxWidth: .infinity, alignment: .leading)
                 ForEach(columns, id: \.self) { Text($0) }
             }
-            .font(.caption)
+            .font(.ui(.caption))
             .foregroundStyle(Theme.muted)
             .padding(.vertical, 8)
             ForEach(rows) { r in
@@ -361,7 +361,7 @@ struct StatTable: View {
                 GridRow {
                     name(r).frame(maxWidth: .infinity, alignment: .leading)
                     ForEach(Array(r.cells.enumerated()), id: \.offset) { i, cell in
-                        Text(cell).font(.callout).monospacedDigit().lineLimit(1)
+                        Text(cell).font(.ui(.callout)).monospacedDigit().lineLimit(1)
                             .foregroundStyle(i < r.faint.count && r.faint[i] ? Theme.faint : Theme.text)
                     }
                 }
@@ -380,11 +380,11 @@ struct StatTable: View {
                     let pairs = zip(columns, r.cells).filter { !$0.1.isEmpty && $0.1 != "–" }
                     if lines {
                         ForEach(Array(pairs.enumerated()), id: \.offset) { _, p in
-                            Text("\(p.0): \(p.1)").font(.caption).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
+                            Text("\(p.0): \(p.1)").font(.ui(.caption)).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
                         }
                     } else {
                         Text(pairs.map { "\($0.0.lowercased()) \($0.1)" }.joined(separator: " · "))
-                            .font(.caption)
+                            .font(.ui(.caption))
                             .foregroundStyle(Theme.muted)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -399,8 +399,8 @@ struct StatTable: View {
     @ViewBuilder private func name(_ r: StatRow) -> some View {
         let label = HStack(spacing: 7) {
             if let lamp = r.lamp { Lamp(color: lamp) }
-            Text(r.title).font(.callout.weight(.medium)).foregroundStyle(Theme.text).lineLimit(1)
-            if let note = r.note { Text(note).font(.caption).foregroundStyle(Theme.muted).lineLimit(1) }
+            Text(r.title).font(.ui(.callout).weight(.medium)).foregroundStyle(Theme.text).lineLimit(1)
+            if let note = r.note { Text(note).font(.ui(.caption)).foregroundStyle(Theme.muted).lineLimit(1) }
         }
         if let route = r.route {
             RouteLink(route: route) { label }.buttonStyle(.plain).help("What agents are told about this project")

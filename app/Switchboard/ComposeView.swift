@@ -126,20 +126,20 @@ struct ComposeView: View {
             VStack(alignment: .leading, spacing: 16) {
                 HStack(spacing: 10) {
                     Mark(size: 28)
-                    Text("What should get done?").font(.title.weight(.semibold))
+                    Text("What should get done?").font(.ui(.title).weight(.semibold))
                 }
                 composer
                 whereLine.padding(.horizontal, 4)
                 if multiOk { MultiHint(pick: $multi, ask: raceAsk, prompt: trimmed).padding(.horizontal, 4) }
                 route.padding(.horizontal, 4)
                 if let note = modeNote {
-                    Text(note).font(.caption).foregroundStyle(Theme.muted).padding(.horizontal, 4)
+                    Text(note).font(.ui(.caption)).foregroundStyle(Theme.muted).padding(.horizontal, 4)
                 }
                 if let problem {
-                    Text(problem).font(.callout).foregroundStyle(Theme.bad).padding(.horizontal, 4)
+                    Text(problem).font(.ui(.callout)).foregroundStyle(Theme.bad).padding(.horizontal, 4)
                 }
                 if uploads.failed {
-                    Text(Uploads.failedNote).font(.callout).foregroundStyle(Theme.bad).padding(.horizontal, 4)
+                    Text(Uploads.failedNote).font(.ui(.callout)).foregroundStyle(Theme.bad).padding(.horizontal, 4)
                 }
             }
             .frame(maxWidth: 700, alignment: .leading)
@@ -227,7 +227,7 @@ struct ComposeView: View {
                         if repo == "new" {
                             TextField("topic/name", text: $newName)
                                 .textFieldStyle(.plain)
-                                .font(.callout)
+                                .font(.ui(.callout))
                                 .autocorrectionDisabled()
                                 #if os(iOS)
                                 .textInputAutocapitalization(.never)
@@ -321,7 +321,7 @@ struct ComposeView: View {
                     .frame(width: 8, height: 8)
                 Text("Uncensored")
             }
-            .font(.callout)
+            .font(.ui(.callout))
             .foregroundStyle(uncOn ? Theme.bg : Theme.text)
             .padding(.horizontal, 8)
             .padding(.vertical, Theme.tap)
@@ -360,7 +360,7 @@ struct ComposeView: View {
         if let text {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Lamp(color: tint, live: live)
-                Text(text).font(.callout).foregroundStyle(Theme.muted)
+                Text(text).font(.ui(.callout)).foregroundStyle(Theme.muted)
             }
         }
     }
@@ -373,14 +373,14 @@ struct ComposeView: View {
                 Text((uncAuto ? "Uncensored model\(cls.isEmpty ? "" : " for \(Kinds.name(cls).lowercased()) tasks"), picked in Settings. " : uncOn ? "Uncensored model. " : "") + (extra.cap.map {
                     "Paid per token: \(extra.spent.formatted(.currency(code: "USD"))) of \($0.formatted(.currency(code: "USD"))) used this month. Reviewed before it merges."
                 } ?? "Runs on your own Mac, one task at a time. Reviewed before it merges."))
-                    .font(.caption)
+                    .font(.ui(.caption))
                     .foregroundStyle(Theme.muted)
             }
         } else if !uses.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
                 PatchLine(pick: Pick(vendor: "claude", model: "has your connectors", billing: nil))
                 Text("Uses \(uses.joined(separator: ", ")): runs on Claude. It can read without asking; sending or changing anything asks you first\(modeNow == "bypass" ? " (not in bypass mode)" : "").")
-                    .font(.caption)
+                    .font(.ui(.caption))
                     .foregroundStyle(Theme.muted)
             }
         } else if !vendor.isEmpty {
@@ -388,11 +388,11 @@ struct ComposeView: View {
         } else if let plan {
             VStack(alignment: .leading, spacing: 6) {
                 PatchLine(pick: plan.pick, reviewer: plan.reviewer)
-                ForEach(plan.reasons, id: \.self) { Text($0).font(.caption).foregroundStyle(Theme.muted) }
+                ForEach(plan.reasons, id: \.self) { Text($0).font(.ui(.caption)).foregroundStyle(Theme.muted) }
             }
         } else {
             Text("Switchboard gives it to whichever plan has quota to spare, and a second vendor reviews the work.")
-                .font(.callout)
+                .font(.ui(.callout))
                 .foregroundStyle(Theme.muted)
         }
     }

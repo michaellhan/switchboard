@@ -242,12 +242,12 @@ struct QuestionCard: View {
             HStack(spacing: 7) {
                 Lamp(color: Theme.warn, live: true)
                 Text("\(ask.vendor.isEmpty ? "The agent" : Names.vendor(ask.vendor, store.state)) asks · #\(ask.task_id)")
-                    .font(.caption.weight(.medium))
+                    .font(.ui(.caption).weight(.medium))
                     .foregroundStyle(Theme.muted)
                 if ask.questions.count > 1 {
                     Spacer(minLength: 8)
                     Text("\(at + 1) of \(ask.questions.count)")
-                        .font(.caption.weight(.medium).monospacedDigit())
+                        .font(.ui(.caption).weight(.medium).monospacedDigit())
                         .foregroundStyle(Theme.muted)
                         .accessibilityLabel("Question \(at + 1) of \(ask.questions.count)")
                 }
@@ -268,7 +268,7 @@ struct QuestionCard: View {
                 }
             }
             if let problem {
-                Text(problem).font(.caption).foregroundStyle(Theme.bad).fixedSize(horizontal: false, vertical: true)
+                Text(problem).font(.ui(.caption)).foregroundStyle(Theme.bad).fixedSize(horizontal: false, vertical: true)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -284,9 +284,9 @@ struct QuestionCard: View {
 
     @ViewBuilder private func part(_ i: Int, _ part: AskPart) -> some View {
         if !part.header.isEmpty { SectionLabel(part.header) }
-        Text(part.question).font(.callout.weight(.medium)).fixedSize(horizontal: false, vertical: true)
+        Text(part.question).font(.ui(.callout).weight(.medium)).fixedSize(horizontal: false, vertical: true)
         if part.multi {
-            Text("Pick any that apply.").font(.caption).foregroundStyle(Theme.muted)
+            Text("Pick any that apply.").font(.ui(.caption)).foregroundStyle(Theme.muted)
         }
         VStack(spacing: 6) {
             ForEach(part.options, id: \.label) { o in
@@ -306,14 +306,14 @@ struct QuestionCard: View {
                           if !part.multi && !v.trimmingCharacters(in: .whitespaces).isEmpty { picked[i] = [] }
                       }))
                 .textFieldStyle(.plain)
-                .font(.callout)
+                .font(.ui(.callout))
                 .focused($typing)
                 .onSubmit { if has { next() } }
                 .accessibilityLabel(part.options.isEmpty ? "Your answer" : "Something else")
             if !part.multi && has {
                 Button(action: next) {
                     Image(systemName: "arrow.up")
-                        .font(.system(size: 12, weight: .bold))
+                        .font(.ui(12, weight: .bold))
                         .foregroundStyle(Theme.bg)
                         .frame(width: 26, height: 26)
                         .background(Theme.text, in: Circle())
@@ -333,15 +333,15 @@ struct QuestionCard: View {
         Button(action: tap) {
             HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(label).font(.callout.weight(.medium)).foregroundStyle(Theme.text)
+                    Text(label).font(.ui(.callout).weight(.medium)).foregroundStyle(Theme.text)
                     if !note.isEmpty {
-                        Text(note).font(.caption).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
+                        Text(note).font(.ui(.caption)).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 .multilineTextAlignment(.leading)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 if check {
-                    Image(systemName: "checkmark").font(.system(size: 11, weight: .semibold)).foregroundStyle(Theme.text).opacity(on ? 1 : 0)
+                    Image(systemName: "checkmark").font(.ui(11, weight: .semibold)).foregroundStyle(Theme.text).opacity(on ? 1 : 0)
                 }
             }
             .padding(.horizontal, 12)
@@ -413,7 +413,7 @@ struct QAPair: View {
                 }
             }
         }
-        .font(.system(size: 13.5))
+        .font(.ui(13.5))
         .textSelection(.enabled)
         .fixedSize(horizontal: false, vertical: true)
         .padding(.leading, 12)

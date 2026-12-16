@@ -17,19 +17,25 @@ struct Sidebar: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                Mark()
-                Text("Switchboard").font(.headline)
+                HStack(spacing: 8) {
+                    Mark()
+                    Text("Switchboard").font(.ui(.headline))
+                }
+                .titleBarWords()
                 Spacer()
                 Button { go(.settings) } label: {
-                    Image(systemName: "gearshape").font(.body).frame(width: 30, height: 30).contentShape(Rectangle())
+                    Image(systemName: "gearshape").font(.ui(.body)).frame(width: 30, height: 30).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(current == .settings ? Theme.text : Theme.muted)
+                .keyboardShortcut(",", modifiers: .command)
+                .help("Settings (⌘,)")
                 .accessibilityLabel("Settings")
             }
             .padding(.horizontal, 16)
             .padding(.top, 10)
             .padding(.bottom, 8)
+            .actsAsTitleBar()
 
             searchBar
             list
@@ -62,10 +68,10 @@ struct Sidebar: View {
     private var searchBar: some View {
         HStack(spacing: 4) {
             HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass").font(.system(size: 11, weight: .medium)).foregroundStyle(Theme.muted)
+                Image(systemName: "magnifyingglass").font(.ui(11, weight: .medium)).foregroundStyle(Theme.muted)
                 TextField("Search tasks", text: $search)
                     .textFieldStyle(.plain)
-                    .font(.callout)
+                    .font(.ui(.callout))
                     .focused($searching)
                     .autocorrectionDisabled()
                     #if os(iOS)
@@ -80,7 +86,7 @@ struct Sidebar: View {
                     .accessibilityLabel("Search tasks")
                 if !search.isEmpty {
                     Button { search = "" } label: {
-                        Image(systemName: "xmark.circle.fill").font(.system(size: 12)).foregroundStyle(Theme.faint).roomToTap()
+                        Image(systemName: "xmark.circle.fill").font(.ui(12)).foregroundStyle(Theme.faint).roomToTap()
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Clear the search")
@@ -94,7 +100,7 @@ struct Sidebar: View {
                 Toggle("Show archived", isOn: $archived)
             } label: {
                 Image(systemName: archived ? "archivebox.fill" : "line.3.horizontal.decrease")
-                    .font(.system(size: 12, weight: .medium))
+                    .font(.ui(12, weight: .medium))
                     .foregroundStyle(archived || overFilter ? Theme.text : Theme.muted)
                     .frame(width: 30, height: 30)
                     #if os(iOS)
@@ -164,7 +170,7 @@ struct Sidebar: View {
                 Text("New task")
                 Spacer()
             }
-            .font(.callout.weight(.medium))
+            .font(.ui(.callout).weight(.medium))
             .rowBackground(selected: current == .compose)
         }
         .buttonStyle(.plain)
@@ -173,7 +179,7 @@ struct Sidebar: View {
 
         if let e = store.error {
             Label(e, systemImage: "exclamationmark.triangle.fill")
-                .font(.caption)
+                .font(.ui(.caption))
                 .foregroundStyle(Theme.bad)
                 .padding(9)
         }
@@ -196,7 +202,7 @@ struct Sidebar: View {
                 section("Archived", put, now: d.now)
                 if all.isEmpty {
                     Text(store.query.isEmpty ? (store.showArchived ? "No tasks yet, archived or not." : "No tasks yet.") : "No task matches \u{201C}\(store.query)\u{201D}.")
-                        .font(.callout)
+                        .font(.ui(.callout))
                         .foregroundStyle(Theme.muted)
                         .padding(9)
                 }
@@ -216,7 +222,7 @@ struct Sidebar: View {
                 ProgressView().controlSize(.small).padding(9)
             }
         } else if !store.configured {
-            Text("Add your switchboard server in Settings.").font(.callout).foregroundStyle(Theme.muted).padding(9)
+            Text("Add your switchboard server in Settings.").font(.ui(.callout)).foregroundStyle(Theme.muted).padding(9)
         } else if store.error == nil {
             ProgressView().controlSize(.small).padding(9)
         }
@@ -239,9 +245,9 @@ struct Sidebar: View {
                 let needs = store.needsYou(t.id)
                 Lamp(color: needs ? Theme.warn : Tint.task(t), live: needs || (t.isLive && t.status != "queued")).padding(.top, 5)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(t.title).font(.callout).foregroundStyle(Theme.text).lineLimit(1)
+                    Text(t.title).font(.ui(.callout)).foregroundStyle(Theme.text).lineLimit(1)
                     Text("\(Multi.tag(t))\(needs ? "Needs you" : Names.status[t.status] ?? t.status) · \(t.place) · \(When.ago(t.updatedAt, now: now))")
-                        .font(.caption)
+                        .font(.ui(.caption))
                         .foregroundStyle(Theme.muted)
                         .lineLimit(1)
                 }
@@ -303,7 +309,7 @@ struct QuotaStrip: View {
                 HStack {
                     SectionLabel("Quota")
                     Spacer()
-                    Image(systemName: "chevron.right").font(.system(size: 9, weight: .bold)).foregroundStyle(Theme.faint)
+                    Image(systemName: "chevron.right").font(.ui(9, weight: .bold)).foregroundStyle(Theme.faint)
                 }
                 ForEach(["claude", "codex", "agy"], id: \.self) { id in
                     QuotaStripRow(id: id, verdict: store.state?.vendors[id])
@@ -328,11 +334,11 @@ private struct QuotaStripRow: View {
         let used = verdict?.windows.compactMap(\.usedPct).max()
         HStack(spacing: 8) {
             Lamp(color: Tint.vendor(id))
-            Text(Names.vendors[id] ?? id).font(.caption.weight(.medium)).foregroundStyle(Theme.text)
+            Text(Names.vendors[id] ?? id).font(.ui(.caption).weight(.medium)).foregroundStyle(Theme.text)
                 .frame(width: 76, alignment: .leading)
             Meter(value: (used ?? 0) / 100, color: Tint.quota(verdict?.state ?? "unknown"))
             Text(used.map { "\(Int($0.rounded()))%" } ?? "–")
-                .font(.caption2.monospaced())
+                .font(.ui(.caption2).monospaced())
                 .foregroundStyle(Theme.muted)
                 .frame(width: 34, alignment: .trailing)
         }
@@ -349,12 +355,12 @@ struct ApprovalCard: View {
             HStack(spacing: 7) {
                 Lamp(color: Theme.warn, live: true)
                 Text("\(Names.vendor(approval.vendor, store.state)) asks · #\(approval.task_id)")
-                    .font(.caption.weight(.medium))
+                    .font(.ui(.caption).weight(.medium))
                     .foregroundStyle(Theme.muted)
             }
-            Text(approval.summary).font(.callout.weight(.medium)).fixedSize(horizontal: false, vertical: true)
+            Text(approval.summary).font(.ui(.callout).weight(.medium)).fixedSize(horizontal: false, vertical: true)
             if let d = approval.detail, !d.isEmpty {
-                Text(d).font(.caption.monospaced()).foregroundStyle(Theme.muted).lineLimit(6).textSelection(.enabled)
+                Text(d).font(.ui(.caption).monospaced()).foregroundStyle(Theme.muted).lineLimit(6).textSelection(.enabled)
             }
             HStack(spacing: 8) {
                 Button("Allow") { Task { await store.decide(approval.id, allow: true) } }.buttonStyle(InkButton())
@@ -475,7 +481,7 @@ struct TaskDetailView: View {
         .overlay(alignment: .top) {
             if let flash {
                 Text(flash)
-                    .font(.system(size: 12.5, weight: .medium))
+                    .font(.ui(12.5, weight: .medium))
                     .foregroundStyle(Theme.bg)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 6)
@@ -521,7 +527,7 @@ struct TaskDetailView: View {
                     Button { toggle(.side) } label: {
                         HStack(spacing: 3) {
                             Image(systemName: sideOpen ? "bubble.left.fill" : "bubble.left")
-                            if !side.isEmpty { Text("\(side.count)").font(.caption.weight(.semibold).monospacedDigit()) }
+                            if !side.isEmpty { Text("\(side.count)").font(.ui(.caption).weight(.semibold).monospacedDigit()) }
                         }
                     }
                     .accessibilityLabel(side.isEmpty ? "Side chat" : "Side chat, \(side.count) asked")
@@ -619,7 +625,7 @@ struct TaskDetailView: View {
     private func copyTranscript() {
         Task {
             guard let text = try? await transcript() else { return }
-            Clipboard.copy(text)
+            Clipboard.copy(transcript: text)
             note("Transcript copied")
         }
     }
@@ -657,7 +663,7 @@ struct TaskDetailView: View {
                         ProgressView().frame(maxWidth: .infinity).padding(.top, 60)
                     }
                 }
-                .frame(maxWidth: 744, alignment: .leading)
+                .frame(maxWidth: Theme.column, alignment: .leading)
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { column = $0 }
                 .padding(.horizontal, gutter)
                 .padding(.top, 18)
@@ -702,15 +708,15 @@ struct TaskDetailView: View {
         HStack(alignment: .top, spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
                 if !compact {
-                    Text(t.title).font(.system(size: 15, weight: .semibold)).lineLimit(1).truncationMode(.tail).help(t.title)
+                    Text(t.title).font(.ui(15, weight: .semibold)).lineLimit(1).truncationMode(.tail).titleBarWords().help(t.title)
                 }
                 HStack(spacing: 6) {
                     Lamp(color: Tint.task(t), live: t.isLive && t.status != "queued")
-                    Text(sub(t)).lineLimit(1).truncationMode(.tail)
+                    Text(sub(t)).lineLimit(1).truncationMode(.tail).titleBarWords()
                     AutomationMark(task: t.id)
                     InsightSharedMark(panel: insight)
                 }
-                .font(.system(size: 12.5))
+                .font(.ui(12.5))
                 .foregroundStyle(Theme.muted)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -739,7 +745,7 @@ struct TaskDetailView: View {
                             ghost("bubble.left", "Side chat")
                             if !side.isEmpty {
                                 Text("\(side.count)")
-                                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                                    .font(.ui(11, weight: .semibold, design: .monospaced))
                                     .foregroundStyle(Theme.text)
                                     .padding(.horizontal, 4)
                                     .frame(minWidth: 16, minHeight: 16)
@@ -753,11 +759,12 @@ struct TaskDetailView: View {
                 }
             }
         }
-        .frame(maxWidth: 744)
+        .frame(maxWidth: Theme.column)
         .padding(.horizontal, gutter)
         .padding(.top, compact ? 6 : 14)
         .padding(.bottom, compact ? 6 : 10)
         .frame(maxWidth: .infinity)
+        .actsAsTitleBar()
         .background(Theme.bg)
         // The transcript slips under the header through a short fade.
         .overlay(alignment: .bottom) {
@@ -770,7 +777,7 @@ struct TaskDetailView: View {
 
     private func ghost(_ icon: String, _ text: String) -> some View {
         HStack(spacing: 6) {
-            Image(systemName: icon).font(.system(size: 11, weight: .medium))
+            Image(systemName: icon).font(.ui(11, weight: .medium))
             Text(text)
         }
     }
@@ -779,12 +786,12 @@ struct TaskDetailView: View {
     private func sub(_ t: TaskItem) -> AttributedString {
         var out = AttributedString(Names.status[t.status] ?? t.status)
         out.swiftUI.foregroundColor = Theme.text
-        out.swiftUI.font = .system(size: 12.5, weight: .medium)
+        out.swiftUI.font = .ui(12.5, weight: .medium)
         var dot = AttributedString(" · ")
         dot.swiftUI.foregroundColor = Theme.muted.opacity(0.5)
         if let v = t.vendor {
             var model = AttributedString(t.model.map { " " + $0 } ?? "")
-            model.swiftUI.font = .system(size: 11.5, design: .monospaced)
+            model.swiftUI.font = .ui(11.5, design: .monospaced)
             out += dot + AttributedString(Names.vendor(v, store.state)) + model
         }
         // What it has used so far: "12m · 48k tokens · $0.12".
@@ -815,7 +822,7 @@ struct TaskDetailView: View {
             await say { ok = try await store.hurry(task: id, message: m.id) }
             if !ok { note("The agent already has it") }
         }) {
-            Bubble(text: m.text, width: column * 0.82, files: m.attachments, shut: long ? !opened.contains(key) : nil) { flip(key) }
+            Bubble(text: m.text, width: column * 0.82, files: m.attachments, shut: long ? !opened.contains(key) : nil, copies: true) { flip(key) }
         }
         .padding(.top, 12)
     }
@@ -841,7 +848,7 @@ struct TaskDetailView: View {
         case .next:
             HStack(spacing: 12) {
                 Text("That's the plan. Nothing has been changed yet.")
-                    .font(.system(size: 13.5))
+                    .font(.ui(13.5))
                     .foregroundStyle(Theme.muted)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 // The same session carries the plan out, in the default mode.
@@ -858,16 +865,15 @@ struct TaskDetailView: View {
             WorkRow(work: work, open: opened.contains(b.id)) { flip(b.id) }
         case .said(let text, let title):
             VStack(alignment: .leading, spacing: 4) {
-                if !title.isEmpty { Text(title).font(.system(size: 13, weight: .medium)) }
+                if !title.isEmpty { Text(title).font(.ui(13, weight: .medium)) }
                 Markdown(text: text, quiet: true).equatable()
             }
-            .contextMenu { CopyButton(text: text) }
         case .problem(let text):
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Image(systemName: "exclamationmark.triangle").font(.system(size: 12))
+                Image(systemName: "exclamationmark.triangle").font(.ui(12))
                 Text(text).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             }
-            .font(.system(size: 14))
+            .font(.ui(14))
             .foregroundStyle(Theme.bad)
         case .asked(let text):
             QAPair(text: text)
@@ -880,7 +886,7 @@ struct TaskDetailView: View {
     private var jump: some View {
         Button { chase += 1 } label: {
             Image(systemName: "arrow.down")
-                .font(.system(size: 11, weight: .semibold))
+                .font(.ui(11, weight: .semibold))
                 .foregroundStyle(Theme.muted)
                 .frame(width: 32, height: 28)
                 .background {
