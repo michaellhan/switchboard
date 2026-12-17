@@ -110,9 +110,15 @@ export function recapOf(prompt: string, talk: { who: 'user' | 'agent'; text: str
 export function opening(t: { prompt: string; attempts: number; sessionId: string | null; result: string | null }, plan: { followup?: string[]; sameSession?: boolean; recap?: string }): { ask: string; prompt: string; session: string | null } {
   const sent = (plan.followup ?? []).join('\n\n');
   const session = plan.sameSession === false ? null : t.sessionId;
-  if (!sent || !(t.attempts > 0)) return { ask: [t.prompt, sent].filter(Boolean).join('\n\n'), prompt: [t.prompt, sent].filter(Boolean).join('\n\n'), session };
+  if (!(t.attempts > 0)) return { ask: [t.prompt, sent].filter(Boolean).join('\n\n'), prompt: [t.prompt, sent].filter(Boolean).join('\n\n'), session };
+  if (!sent && !plan.recap) return { ask: t.prompt, prompt: t.prompt, session };
   if (session) return { ask: sent, prompt: sent, session };
-  if (plan.recap) return { ask: sent, session: null, prompt: `You are taking over this conversation from another agent. So far:\n\n<conversation>\n${plan.recap}\n</conversation>\n\nNow the user says:\n${sent}\n\nIf that only asks for you, or for another account, do what they last asked for in the conversation. What the other agent couldn't do may work for you: check before you repeat its answer.` };
+  if (plan.recap) {
+    const next = sent
+      ? `Now the user says:\n${sent}\n\nIf that only asks for you, or for another account, do what they last asked for in the conversation. What the other agent couldn't do may work for you: check before you repeat its answer.`
+      : 'Continue from where the other agent left off.';
+    return { ask: sent || t.prompt, session: null, prompt: `You are taking over this conversation from another agent. So far:\n\n<conversation>\n${plan.recap}\n</conversation>\n\n${next}` };
+  }
   const recap = `Earlier in this task the user asked:\n${t.prompt}${t.result ? `\n\nIt ended with:\n${t.result.slice(0, 3000)}` : ''}\n\nNow the user says:\n${sent}`;
   return { ask: sent, prompt: recap, session: null };
 }

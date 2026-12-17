@@ -19,6 +19,7 @@ test('switch: a plain instruction names the agent', () => {
     'switch to claude, then look again', 'that was wrong. switch to claude', 'i want to switch to claude now', 'switch back to claude', 'switch to claude so it can see my sessions']) assert.deepEqual(on(s), { vendor: 'claude' }, s);
   assert.deepEqual(on('use codex for this', 'claude'), { vendor: 'codex' });
   assert.deepEqual(on('try it again with gemini'), { vendor: 'agy' });
+  assert.deepEqual(on('switch to antigrav'), { vendor: 'agy' });
   assert.deepEqual(on('switch to chatgpt', 'claude'), { vendor: 'codex' });
 });
 
@@ -60,6 +61,9 @@ test('a run that takes over a conversation is told all of it', () => {
   const o = opening({ prompt: 'hello', attempts: 2, sessionId: 'codex-1', result: null }, { followup: ['switch to claude'], sameSession: false, recap });
   assert.equal(o.session, null); assert.equal(o.ask, 'switch to claude');
   assert.match(o.prompt, /restart my sessions[\s\S]*I found 58\.[\s\S]*Now the user says:\nswitch to claude/);
+  const retry = opening({ prompt: 'hello', attempts: 2, sessionId: 'codex-1', result: null }, { sameSession: false, recap });
+  assert.equal(retry.session, null);
+  assert.match(retry.prompt, /restart my sessions[\s\S]*Continue from where the other agent left off/);
   // Too long: the first prompt and the latest messages stay.
   const long = recapOf('first', Array.from({ length: 40 }, (_, i) => ({ who: 'user' as const, text: `${i} ${'x'.repeat(900)}` })));
   assert.ok(long.length < 16000); assert.match(long, /^User: first\n\n\[… earlier/); assert.match(long, /User: 39 x/); assert.doesNotMatch(long, /User: 3 x/);
@@ -168,23 +172,74 @@ test('daemon: /api/models lists the logins an agent has', async () => {
   assert.deepEqual(vendors.find((v: any) => v.id === 'claude').accounts, ['main', 'harvard']);
 });
 
-test('daemon: agent choices follow the Mac holding the unfinished worktree', async () => {
+test('daemon: antigravity can pick up a pushed unfinished session from another Mac, but unpushed work stays put', async () => {
   await cloud({ ...full, vendors: ['agy', 'claude', 'codex'] });
   await macbook();
   const t = await call('POST', '/api/tasks', { repo: 'sites/website', prompt: 'update the website', vendor: 'codex' });
   assert.equal((await macbook()).task.id, t.id);
-  await call('POST', `/api/tasks/${t.id}/update`, { status: 'held', branch: `sb/${t.id}` });
+  await end(t.id, 'codex-s1', 'Started on macbook.');
 
+  // Unpushed unfinished work stays on macbook (e.g. a repo with no origin or failed push).
+  await call('POST', `/api/tasks/${t.id}/update`, { status: 'held', branch: `sb/task-${t.id}`, branchPushed: false });
+  assert.ok(!(await task(t.id)).workHostAgents.includes('agy'));
+  const blocked = await call('POST', `/api/tasks/${t.id}/model`, { vendor: 'agy', account: 'auto' });
+  assert.match(blocked.error, /unfinished work on macbook.*Antigravity is unavailable/);
+
+  // Once the branch is pushed to origin, Antigravity on cloud can pick it up (with movedHost set).
+  await call('POST', `/api/tasks/${t.id}/update`, { branchPushed: true });
   const choices = (await task(t.id)).workHostAgents;
   assert.ok(choices.includes('codex'));
   assert.ok(choices.includes('claude/harvard'));
-  assert.ok(!choices.includes('agy'));
-  const blocked = await call('POST', `/api/tasks/${t.id}/model`, { vendor: 'agy', account: 'auto' });
-  assert.match(blocked.error, /unfinished work on macbook.*Antigravity is unavailable/);
-  assert.equal((await task(t.id)).vendorPin, 'codex');
-
-  await macbook({ ...full, vendors: ['agy', 'claude', 'codex'] });
-  assert.ok((await task(t.id)).workHostAgents.includes('agy'));
+  assert.ok(choices.includes('agy'));
   await call('POST', `/api/tasks/${t.id}/model`, { vendor: 'agy', account: 'auto' });
   assert.equal((await task(t.id)).vendorPin, 'agy');
+  assert.ok((await notes(t.id)).some((x: string) => x.includes('from here on: Antigravity, on cloud')));
+
+  await say(t.id, 'finish the rest with antigrav');
+  assert.equal((await macbook()).task, undefined); // macbook doesn't have agy
+  const picked = await cloud({ room: true, busy: undefined, vendors: ['agy', 'claude', 'codex'] });
+  assert.equal(picked.task.id, t.id);
+  assert.equal(picked.plan.vendor, 'agy');
+  assert.equal(picked.plan.sameSession, false);
+  assert.equal(picked.plan.movedHost, true);
+  assert.match(picked.plan.recap, /Started on macbook\./);
+  await end(t.id, 'agy-s1', 'Continued in Antigravity.', picked.plan.followup);
+
+  await say(t.id, 'switch back to codex');
+  const back = await cloud({ room: true, busy: undefined, vendors: ['agy', 'claude', 'codex'] });
+  assert.equal(back.task.id, t.id);
+  assert.equal(back.plan.vendor, 'codex');
+  assert.equal(back.plan.movedHost, false);
+  assert.match(back.plan.recap, /Continued in Antigravity\./);
+  await end(t.id, 'codex-s2', 'Back on Codex.', back.plan.followup);
+
+  // An agent no machine with the repo has is still unavailable.
+  const nope = await call('POST', `/api/tasks/${t.id}/model`, { vendor: 'claude', account: 'nonexistent' });
+  assert.match(nope.error, /no machine here has/);
+});
+
+test('daemon: cancelled task keeps branchPushed; unpushed mid-turn switch holds instead of stranding', async () => {
+  await cloud({ ...full, vendors: ['agy', 'claude', 'codex'] });
+  await macbook();
+
+  // 1. Cancel mid-turn, then worker reports branchPushed: true -> Antigravity can still pick it up.
+  const t1 = await call('POST', '/api/tasks', { repo: 'sites/website', prompt: 'edit site', vendor: 'codex' });
+  assert.equal((await macbook()).task.id, t1.id);
+  await call('POST', `/api/tasks/${t1.id}/update`, { branch: `sb/task-${t1.id}` });
+  await call('POST', `/api/tasks/${t1.id}/cancel`);
+  await call('POST', `/api/tasks/${t1.id}/update`, { branchPushed: true });
+  assert.equal((await task(t1.id)).branchPushed, true);
+  assert.ok((await task(t1.id)).workHostAgents.includes('agy'));
+
+  // 2. Switch mid-turn to agy (only on cloud), then macbook finishes with branchPushed: false -> held, not stranded.
+  const t2 = await call('POST', '/api/tasks', { repo: 'sites/website', prompt: 'local edit', vendor: 'codex' });
+  assert.equal((await macbook()).task.id, t2.id);
+  await call('POST', `/api/tasks/${t2.id}/update`, { branch: `sb/task-${t2.id}` });
+  await call('POST', `/api/tasks/${t2.id}/model`, { vendor: 'agy', account: 'auto' });
+  await say(t2.id, 'continue in antigrav');
+  await call('POST', `/api/tasks/${t2.id}/update`, { status: 'done_local', branchPushed: false, result: 'local only' });
+  const after = await task(t2.id);
+  assert.equal(after.status, 'held');
+  assert.equal(after.vendorPin, null);
+  assert.match(after.result, /couldn't hand off to Antigravity.*wasn't pushed/);
 });

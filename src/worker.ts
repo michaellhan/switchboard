@@ -610,7 +610,7 @@ const folderRules = (dir: string, inside: string[]) => [
   NAME_FILES,
 ].join('\n');
 
-type Plan = { vendor: string; account?: string; model: string; billing: string; reviewer?: any; budgetUsd: number; followup?: string[]; followupFiles?: Att[]; sameSession?: boolean;
+type Plan = { vendor: string; account?: string; model: string; billing: string; reviewer?: any; budgetUsd: number; followup?: string[]; followupFiles?: Att[]; sameSession?: boolean; movedHost?: boolean;
   /** The conversation so far, when this run can't carry on in the session that has it. */
   recap?: string;
   /** hold: stop once the work is committed and tested, before review and merge (a race's contender, a split's part).
@@ -843,14 +843,47 @@ async function runTask(t: Task, plan: Plan) {
     const origin = await G.hasOrigin(repo);
     const base = await G.baseBranch(repo, rule.base ?? null);
     const startRef = origin ? `origin/${base}` : base;
-    // Finishing a task that stopped before merging on the other Mac: its branch comes from the remote.
-    if (plan.finish && origin && !existsSync(join(wt, '.git'))) await G.git(repo, 'fetch', '-q', 'origin', `${branch}:${branch}`);
+    // A task that ran on another Mac (finishing, or handed off mid-session): bring its branch from origin.
+    // Never reset an existing local worktree when staying on the same Mac (e.g. a local finish after a failed hold push).
+    if (!origin && (plan.finish || (plan.movedHost && t.branch))) {
+      throw new Error(`cannot resume ${branch} on ${HOST}: repo has no origin`);
+    }
+    if (origin && (plan.movedHost || (plan.finish && !existsSync(join(wt, '.git'))))) {
+      const fetched = await G.git(repo, 'fetch', '-q', 'origin', `refs/heads/${branch}`);
+      if (fetched.code !== 0) {
+        if (plan.finish || (t.branch && !/couldn't find remote ref/i.test(fetched.err))) {
+          throw new Error(`couldn't fetch ${branch} from origin: ${fetched.err.trim() || fetched.out.trim() || `exit ${fetched.code}`}`);
+        }
+      } else {
+        const sync = existsSync(join(wt, '.git'))
+          ? await G.git(wt, 'reset', '--hard', 'FETCH_HEAD')
+          : await G.git(repo, 'branch', '-f', branch, 'FETCH_HEAD');
+        if (sync.code !== 0) {
+          throw new Error(`couldn't update ${branch}: ${sync.err.trim() || sync.out.trim() || `exit ${sync.code}`}`);
+        }
+      }
+    }
     await G.makeWorktree(repo, wt, branch, base, origin);
     await r.set({ branch });
     r.ev('info', `worktree ${wt} on ${branch} from ${startRef}; ${plan.vendor}/${plan.model} on ${HOST}`);
+    const pushWorktree = async (): Promise<boolean> => {
+      if (!existsSync(join(wt, '.git'))) return true;
+      const dirty = await G.changedFiles(wt);
+      if (!origin) return dirty.length === 0 && (await G.git(wt, 'rev-list', '--count', `${startRef}..HEAD`)).out.trim() === '0';
+      if (dirty.length) {
+        await G.diffText(wt, startRef, 1);
+        const c = await G.git(wt, '-c', 'commit.gpgsign=false', 'commit', '--no-verify', '-q', '-m', `WIP: switchboard task #${t.id} on ${HOST}`);
+        if (c.code !== 0) { r.ev('info', `couldn't commit ${branch} (it stays on ${HOST}): ${(c.err || c.out).trim().slice(0, 300)}`); return false; }
+      }
+      if ((await G.changedFiles(wt)).length > 0) return false;
+      if ((await G.git(wt, 'rev-list', '--count', `${startRef}..HEAD`)).out.trim() === '0') return true;
+      const push = await G.git(wt, 'push', '-q', '-u', 'origin', `HEAD:refs/heads/${branch}`, '--force');
+      if (push.code !== 0) { r.ev('info', `couldn't push ${branch} (it stays on ${HOST}): ${push.err.trim().slice(0, 300)}`); return false; }
+      return true;
+    };
     if (plan.merge?.length) {
       const stuck = await mergeParts(r, wt, plan.merge, origin, plan, timeoutMs);
-      if (stuck) { await r.done({ status: 'held', result: stuck }); return; }
+      if (stuck) { await r.done({ status: 'held', branchPushed: await pushWorktree(), result: stuck }); return; }
     }
     // Finish with nothing new from the user: the agent's work is already committed, so no turn is needed.
     const finishOnly = !!plan.finish && !(plan.followup ?? []).length;
@@ -874,7 +907,7 @@ async function runTask(t: Task, plan: Plan) {
       r.ev('limit', `${vendor}${(caps.accounts[vendor] ?? []).length > 1 ? ` account ${was}` : ''} hit its usage limit; handing off`);
       await api('POST', '/api/quota/mark-limited', { vendor, account: was }).catch(() => {});
       const next = await api('POST', `/api/tasks/${t.id}/reroute`, { exclude: tried, excludeAccounts: triedAccounts, vendors: caps.vendors }).catch(() => null);
-      if (!next?.pick) { await r.done({ status: 'held', result: `all available vendors are at their limits (${triedAccounts.join(', ')}); press Retry after a reset` }); return; }
+      if (!next?.pick) { await r.done({ status: 'held', branchPushed: await pushWorktree(), result: `all available vendors are at their limits (${triedAccounts.join(', ')}); press Retry after a reset` }); return; }
       const d = await G.diffText(wt, startRef, 20000);
       prompt = `${open.prompt.includes(t.prompt) ? open.prompt : `${t.prompt}\n\n${open.prompt}`}\n\nAnother agent (${vendor}) started this task and stopped at its usage limit. Its work so far is already in this worktree:\n\n${d.text || '(no changes yet)'}\n\nContinue from here.`;
       vendor = next.pick.vendor; model = next.pick.model; billing = next.pick.billing; session = null;
@@ -883,14 +916,14 @@ async function runTask(t: Task, plan: Plan) {
       files = [...await r.fetch([...(t.attachments ?? []), ...(plan.followupFiles ?? [])]), ...await r.links([t.prompt, ...(plan.followup ?? [])].join('\n\n'))]; // the next agent starts fresh, so it gets them all
       await r.set({ vendor, account: r.accounts[vendor] ?? null, model, billing });
     }
-    if (r.ac.signal.aborted) { await r.done({}); return; }
-    if (!res || !res.ok) { await r.done({ status: 'failed', result: res?.error ?? 'no result' }); return; }
+    if (r.ac.signal.aborted) { await r.done({ branchPushed: await pushWorktree() }); return; }
+    if (!res || !res.ok) { await r.done({ status: 'failed', branchPushed: await pushWorktree(), result: res?.error ?? 'no result' }); return; }
     if (!finishOnly) r.ev('result', res.text.slice(0, 4000));
 
     // Plan mode ends with the plan; "go ahead" (in another mode) carries on in the same session.
     if (r.mode === 'plan') {
-      await r.done({ status: 'answered', result: res.text.slice(0, 6000) });
-      if ((await G.changedFiles(wt)).length === 0) await G.removeWorktree(repo, wt, branch, true);
+      const pushed = (await G.changedFiles(wt)).length === 0 ? (await G.removeWorktree(repo, wt, branch, true), false) : await pushWorktree();
+      await r.done({ status: 'answered', branchPushed: pushed, result: res.text.slice(0, 6000) });
       return;
     }
 
@@ -955,7 +988,7 @@ async function runTask(t: Task, plan: Plan) {
       review = await reviewOnce();
     }
 
-    if (r.ac.signal.aborted) { await r.done({}); return; }
+    if (r.ac.signal.aborted) { await r.done({ branchPushed: await pushWorktree() }); return; }
     // 4. Commit.
     if (!plan.hold) await r.set({ status: 'merging', review: review ? JSON.stringify(review) : null });
     changed = await G.changedFiles(wt);
@@ -977,11 +1010,13 @@ async function runTask(t: Task, plan: Plan) {
     // Stop here when asked to (hold): the work stays on its branch, pushed so the other Mac can reach it,
     // until the daemon sends this task back to finish or tells this Mac to discard it.
     if (plan.hold) {
+      let branchPushed = false;
       if (origin) {
         const push = await G.git(wt, 'push', '-q', '-u', 'origin', `HEAD:refs/heads/${branch}`, '--force');
-        if (push.code !== 0) r.ev('info', `couldn't push ${branch} (it stays on ${HOST}): ${push.err.trim().slice(0, 300)}`);
+        if (push.code === 0) branchPushed = true;
+        else r.ev('info', `couldn't push ${branch} (it stays on ${HOST}): ${push.err.trim().slice(0, 300)}`);
       }
-      await r.done({ status: 'done_local', result: `Ready on branch ${branch} (${tests.ran ? `tests ${tests.ok ? 'passed' : 'failed'}` : 'no tests'}). Not merged: waiting for the go-ahead.`, url: null });
+      await r.done({ status: 'done_local', branchPushed, result: `Ready on branch ${branch} (${tests.ran ? `tests ${tests.ok ? 'passed' : 'failed'}` : 'no tests'}). Not merged: waiting for the go-ahead.`, url: null });
       return;
     }
 
@@ -1005,7 +1040,7 @@ async function runTask(t: Task, plan: Plan) {
       // this and is honoured, or comes after it and is told it is too late.
       await r.flush();
       const go = await api('POST', `/api/tasks/${t.id}/update`, { status: 'merging' }).catch(() => null);
-      if (go?.cancelled || r.ac.signal.aborted) { r.ac.abort(); await r.done({}); return; }
+      if (go?.cancelled || r.ac.signal.aborted) { r.ac.abort(); await r.done({ branchPushed: await pushWorktree() }); return; }
       const merged = await mergeAndPush(r, wt, base, vendor, model, billing as string, res.sessionId, timeoutMs, plan.budgetUsd, testCmd);
       if (merged.ok) {
         const sha = merged.sha;
@@ -1042,7 +1077,7 @@ async function runTask(t: Task, plan: Plan) {
     r.ev('info', `not merged: ${why}`);
     const push = await G.git(wt, 'push', '-q', '-u', 'origin', `HEAD:refs/heads/${branch}`, '--force-with-lease');
     if (push.code !== 0) { await r.done({ status: 'failed', result: `not merged (${why}), and pushing ${branch} failed: ${push.err.trim()}` }); return; }
-    await r.done({ status: 'not_merged', result: `not merged: ${why}${note}. The work is on branch ${branch}.`, url: null });
+    await r.done({ status: 'not_merged', branchPushed: true, result: `not merged: ${why}${note}. The work is on branch ${branch}.`, url: null });
     await G.removeWorktree(repo, wt, branch, false);
   } catch (e: any) {
     r.ev('error', String(e?.stack ?? e));

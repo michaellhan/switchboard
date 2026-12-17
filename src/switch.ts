@@ -6,7 +6,7 @@ export interface Switch { vendor?: string; model?: string; account?: string | nu
 /** accounts: the logins each vendor has somewhere. models: a vendor's own names for its models (opus, sonnet…). */
 export interface Known { accounts: Record<string, string[]>; models: Record<string, string[]> }
 
-const VENDOR: Record<string, string> = { claude: String.raw`claude(?:\s+code)?`, codex: String.raw`codex|chat\s?gpt|openai`, agy: 'antigravity|gemini|agy' };
+const VENDOR: Record<string, string> = { claude: String.raw`claude(?:\s+code)?`, codex: String.raw`codex|chat\s?gpt|openai`, agy: 'antigrav(?:ity)?|gemini|agy' };
 const MAIN = 'main';
 interface Name { re: string; vendor: string; model?: string }
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

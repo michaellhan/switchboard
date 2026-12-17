@@ -29,6 +29,7 @@ export interface Task {
   model: string | null;
   billing: string | null;
   branch: string | null;
+  branchPushed: boolean;
   sessionId: string | null;
   attempts: number;
   result: string | null; // final summary / error
@@ -98,7 +99,7 @@ const withoutFiles = (s: string | null) => s && s.replace(/(^|\n\n)Files \(\d+\)
 const row = (r: any): Task => ({
   id: r.id, createdAt: r.created_at, updatedAt: r.updated_at, repo: r.repo, repoMode: r.repo_mode ?? 'pick', prompt: r.prompt,
   taskClass: r.task_class, vendorPin: r.vendor_pin, modelPin: r.model_pin ?? null, accountPin: r.account_pin ?? null, effort: r.effort ?? null, status: r.status, host: r.host, hostPin: r.host_pin ?? null, vendor: r.vendor, account: r.account ?? null,
-  model: r.model, billing: r.billing, branch: r.branch, sessionId: r.session_id, attempts: r.attempts,
+  model: r.model, billing: r.billing, branch: r.branch, branchPushed: !!r.branch_pushed, sessionId: r.session_id, attempts: r.attempts,
   result: withoutFiles(r.result), review: r.review, url: r.url, heartbeat: r.heartbeat,
   mode: r.mode ?? 'ask', modeAuto: !!r.mode_auto, tools: safeList(r.tools), sideSession: r.side_session ?? null,
   title: r.title ?? null, pinned: !!r.pinned, archived: !!r.archived, attachments: safeAtts(r.attachments),
@@ -115,7 +116,7 @@ const msg = (r: any): Message => ({ id: r.id, taskId: r.task_id, at: r.at, kind:
   delivering: r.kind !== 'side' && r.state === 'sent' && !r.logged });
 
 const COLS: Record<string, string> = {
-  status: 'status', host: 'host', hostPin: 'host_pin', vendor: 'vendor', account: 'account', model: 'model', billing: 'billing', branch: 'branch',
+  status: 'status', host: 'host', hostPin: 'host_pin', vendor: 'vendor', account: 'account', model: 'model', billing: 'billing', branch: 'branch', branchPushed: 'branch_pushed',
   sessionId: 'session_id', attempts: 'attempts', result: 'result', review: 'review', url: 'url',
   heartbeat: 'heartbeat', taskClass: 'task_class', mode: 'mode', modeAuto: 'mode_auto', sideSession: 'side_session',
   title: 'title', pinned: 'pinned', archived: 'archived', vendorPin: 'vendor_pin', modelPin: 'model_pin', accountPin: 'account_pin', effort: 'effort',
@@ -166,7 +167,7 @@ export class Tasks {
     // logged: the message is in the task's log, so the agent has it. takes: how often a worker was given it.
     try { this.db.exec('ALTER TABLE messages ADD COLUMN logged INTEGER NOT NULL DEFAULT 0'); this.db.exec("UPDATE messages SET logged=1 WHERE state='sent'"); } catch {}
     try { this.db.exec('ALTER TABLE messages ADD COLUMN takes INTEGER NOT NULL DEFAULT 0'); } catch {}
-    for (const col of ['parent INTEGER', 'grp TEXT', 'account TEXT', 'host_pin TEXT', 'was TEXT', 'account_pin TEXT']) { try { this.db.exec(`ALTER TABLE tasks ADD COLUMN ${col}`); } catch {} }
+    for (const col of ['parent INTEGER', 'grp TEXT', 'account TEXT', 'host_pin TEXT', 'was TEXT', 'account_pin TEXT', 'branch_pushed INTEGER NOT NULL DEFAULT 0']) { try { this.db.exec(`ALTER TABLE tasks ADD COLUMN ${col}`); } catch {} }
   }
 
   create(t: { repo: string; repoMode?: RepoMode; prompt: string; taskClass: string; vendorPin?: string | null; modelPin?: string | null; accountPin?: string | null; effort?: string | null; mode?: Mode; modeAuto?: boolean; tools?: string[]; attachments?: Att[]; parent?: number | null }, now: number): Task {

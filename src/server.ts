@@ -339,18 +339,19 @@ export function pinnedTo(q: Task, macs: any[] = macsKnown()): string | null {
 
 /** Work on the task's branch that only the Mac it ran on has. */
 const unfinished = (q: Task) => !!q.branch && !['merged', 'deployed', 'answered', 'no_changes'].includes(tasks.ended(q.id));
-const workHost = (q: Task) => q.host && unfinished(q) ? q.host : null;
+const transferable = (q: Task) => !unfinished(q) || !!q.branchPushed;
+const workHost = (q: Task) => q.host && unfinished(q) && !ACTIVE.includes(q.status) && !q.branchPushed ? q.host : null;
 
 const canSwitchOn = (q: Task, w: any) => canTake({ ...q, repoMode: q.repoMode === 'ask' ? 'none' : q.repoMode }, w);
 
 function workHostAgents(task: Task): string[] | null {
+  if (!task.host || !unfinished(task)) return null;
   const host = workHost(task);
-  if (!host) return null;
-  const worker = macsKnown().find((w) => w.host === host);
-  if (!worker) return [];
+  const workers = host ? macsKnown().filter((w) => w.host === host) : macsKnown();
+  if (!workers.length) return [];
   return VENDORS.flatMap((vendorPin) =>
-    [null, ...accountsOf(vendorPin, worker)]
-      .filter((accountPin) => canSwitchOn({ ...task, vendorPin, accountPin }, worker))
+    [null, ...(host ? accountsOf(vendorPin, workers[0]) : accountsOf(vendorPin))]
+      .filter((accountPin) => workers.some((w) => canSwitchOn({ ...task, vendorPin, accountPin }, w)))
       .map((accountPin) => accountPin ? `${vendorPin}/${accountPin}` : vendorPin));
 }
 
@@ -521,8 +522,9 @@ function heartbeat(b: any) {
     if (q.taskClass === 'ios' && !b.xcode) continue;
     const pin = pinnedTo(q);
     if (!hasLogin(q, b)) continue;
+    if (q.host && q.host !== host && !transferable(q)) continue; // unpushed worktree stays on the Mac that holds it
     const there = !pin && q.host && q.host !== host ? workerFresh(q.host) : null;
-    if (pin ? pin !== host : there && (canTake(q, there) || unfinished(q))) continue; // the Mac the user said; else a retry prefers the one with its worktree
+    if (pin ? pin !== host : there && canTake(q, there)) continue; // the Mac the user said; else a retry prefers the one with its worktree when it can run it
     if (!pin && serverTakes(q, host)) continue;
     // A session stays with the vendor that holds it when that vendor can run at all.
     let d = q.sessionId && q.vendor && !q.vendorPin && !q.tools.length ? planFor({ ...q, vendorPin: q.vendor }, b) : planFor(q, b);
@@ -535,10 +537,11 @@ function heartbeat(b: any) {
     const cfg = loadCfg();
     const more: Record<string, unknown> = {};
     each((f) => f.onPlan?.(ctx, q, d, more, b));
-    const sameSession = (!q.host || q.host === host) && (!q.vendor || (q.vendor === d.pick.vendor && accountOf(q) === (d.pick.account ?? MAIN)));
+    const prevHost = q.host;
+    const sameSession = (!prevHost || prevHost === host) && (!q.vendor || (q.vendor === d.pick.vendor && accountOf(q) === (d.pick.account ?? MAIN)));
     // An agent that can't open the session gets the conversation instead, and a session and side chat of its own.
     const recap = q.attempts > 0 && (!sameSession || !q.sessionId) ? recapOf(q.prompt, tasks.talk(q.id)) : undefined;
-    if (!tasks.claim(q.id, host, { ...(sameSession ? {} : { sessionId: null, sideSession: null }), vendor: d.pick.vendor, account: d.pick.account ?? null, model: d.pick.model, billing: d.pick.billing, result: null }, t)) continue;
+    if (!tasks.claim(q.id, host, { ...(sameSession ? {} : { sessionId: null, sideSession: null }), branchPushed: false, vendor: d.pick.vendor, account: d.pick.account ?? null, model: d.pick.model, billing: d.pick.billing, result: null }, t)) continue;
     // What the user sent since it last ran becomes this turn's prompt. Its session lives on the Mac that ran it.
     const sent = tasks.takeMessages(q.id);
     const followup = sent.map((x) => x.text), followupFiles = sent.flatMap((x) => x.attachments);
@@ -547,7 +550,7 @@ function heartbeat(b: any) {
     return {
       ...extra,
       task: tasks.get(q.id),
-      plan: { ...d.pick, reviewer: d.reviewer, budgetUsd: d.budgetUsd ?? Math.min(5, overflowLeft(cfg)), followup, followupFiles, sameSession, recap, ...more },
+      plan: { ...d.pick, reviewer: d.reviewer, budgetUsd: d.budgetUsd ?? Math.min(5, overflowLeft(cfg)), followup, followupFiles, sameSession, movedHost: !!prevHost && prevHost !== host, recap, ...more },
     };
   }
   return extra;
@@ -700,7 +703,7 @@ function exportMarkdown(task: Task, origin = ''): string {
   return out.join('\n');
 }
 
-const WORKER_PATCH = ['status', 'vendor', 'model', 'billing', 'branch', 'sessionId', 'attempts', 'result', 'review', 'url'];
+const WORKER_PATCH = ['status', 'vendor', 'model', 'billing', 'branch', 'branchPushed', 'sessionId', 'attempts', 'result', 'review', 'url'];
 /** Queue a task from a request body: picks the repo, the kind, the vendor pin and the tools. Throws (code 400) on a bad one. */
 const bad = (msg: string) => Object.assign(new Error(msg), { code: 400 });
 // A request carries an id of its own (`once`), so an app whose answer got lost can send it again: the same id is the
@@ -995,7 +998,11 @@ async function handleTasks(req: IncomingMessage, res: ServerResponse, p: string,
     }
     if (action === 'update') {
       const b = await json();
-      if (task.status === 'cancelled') { send(res, 200, { cancelled: true }); return true; }
+      if (task.status === 'cancelled') {
+        if (typeof b.branchPushed === 'boolean') tasks.update(id, { branchPushed: b.branchPushed }, t);
+        send(res, 200, { cancelled: true });
+        return true;
+      }
       const patch: any = {};
       for (const k of WORKER_PATCH) if (k in b) patch[k] = b[k];
       if ('account' in b) patch.account = okAccount(b.account) ? b.account : null;
@@ -1007,9 +1014,15 @@ async function handleTasks(req: IncomingMessage, res: ServerResponse, p: string,
         costs.finish(id, vendorsUsed(id, patch.vendor ?? task.vendor), t);
         if (tasks.waiting(id) === 0 && !task.parent) notify(`switchboard #${id}: ${String(patch.status).replace(/_/g, ' ')}`, (task.title ?? task.prompt.split('\n')[0]).slice(0, 200));
       }
-      // Messages that arrived too late for this run are a follow-up: it goes straight back in the queue.
-      if (FINAL.includes(patch.status) && tasks.waiting(id) > 0) {
-        tasks.requeued(id, tasks.get(id)!, false);
+      const cur = tasks.get(id)!;
+      const hw = cur.host && !transferable(cur) && cur.vendorPin ? macsKnown().find((x) => x.host === cur.host) : null;
+      if ((FINAL.includes(patch.status) || patch.status === 'held') && hw && !canSwitchOn(cur, hw)) {
+        const why = `couldn't hand off to ${loginName(cur.vendorPin!, cur.accountPin)}: unfinished work on ${cur.host} wasn't pushed`;
+        tasks.update(id, { status: 'held', vendorPin: null, modelPin: null, accountPin: null, result: why }, t);
+        tasks.addEvent(id, 'info', why, t);
+      } else if (FINAL.includes(patch.status) && tasks.waiting(id) > 0) {
+        // Messages that arrived too late for this run are a follow-up: it goes straight back in the queue.
+        tasks.requeued(id, cur, false);
         tasks.update(id, { status: 'queued' }, t);
         tasks.addEvent(id, 'status', 'queued', t);
       }
