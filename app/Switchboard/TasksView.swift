@@ -376,6 +376,9 @@ struct ApprovalCard: View {
 /// One task as a conversation: what you asked on the right, what the agent said on the left, and what it did in
 /// between folded into one quiet line. Its header stays put above, and the box to message the session below.
 struct TaskDetailView: View {
+    private enum TranscriptOffset: Equatable { case end, offset(CGFloat) }
+    @MainActor private static var transcriptOffsets: [String: [Int: TranscriptOffset]] = [:]
+
     @EnvironmentObject var store: Store
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.accessibilityReduceMotion) private var still
@@ -409,9 +412,7 @@ struct TaskDetailView: View {
     @State private var ready = false
     /// How far the transcript is from its end: 0 at the end, 1 a little off, 2 far enough to offer a way back.
     @State private var away = 0
-    /// Counts up each time the transcript should go to its end.
-    @State private var chase = 0
-    @State private var readAnswer = 0
+    @State private var transcriptPosition = ScrollPosition(edge: .bottom)
     /// A message taken back before the agent had it, on its way into the reply box.
     @State private var returned: SessionMessage?
     /// What was just sent shows at once: here until the daemon's own list has it. `there`: the daemon has it.
@@ -419,9 +420,7 @@ struct TaskDetailView: View {
     @State private var sends = 0
     /// The send under way: the next one waits for it, so they arrive in the order they were sent.
     @State private var lastSend: Task<Bool, Never>?
-    /// The approval the transcript should stop at instead of its end, by block id, and the card to ring: a
-    /// notification was tapped (Spot in Surfaces.swift).
-    @State private var aim: String?
+    /// The card to ring when a notification was tapped (Spot in Surfaces.swift).
     @State private var landed: String?
     /// Where the reply box starts on screen.
     @State private var replyTop: CGFloat = .greatestFiniteMagnitude
@@ -603,8 +602,8 @@ struct TaskDetailView: View {
 
     /// The header menu's items: the transcript to copy or share, then what can be done to the task.
     @ViewBuilder private func more(_ t: TaskItem) -> some View {
-        if latestLongAnswer != nil {
-            Button { readAnswer += 1 } label: { Label("Read latest answer", systemImage: "text.alignleft") }
+        if let answer = latestLongAnswer {
+            Button { scrollTranscript(to: answer, anchor: .top) } label: { Label("Read latest answer", systemImage: "text.alignleft") }
         }
         Button { copyTranscript() } label: { Label("Copy transcript", systemImage: "doc.on.doc") }
         ShareLink(item: TranscriptFile(task: id, title: t.title, text: { try await transcript() }), preview: SharePreview(t.title)) {
@@ -640,65 +639,65 @@ struct TaskDetailView: View {
     }
 
     private var conversation: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    if let t = task {
-                        MultiChildNote(task: t, go: go)
-                        ForEach(multi.shown(blocks, t)) { b in
-                            view(b, t).id(b.id).transition(.asymmetric(insertion: .opacity.combined(with: .offset(y: 5)), removal: .identity))
+        Group {
+            if ready {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        if let t = task {
+                            MultiChildNote(task: t, go: go)
+                            ForEach(multi.shown(blocks, t)) { b in
+                                view(b, t).id(b.id).transition(.asymmetric(insertion: .opacity.combined(with: .offset(y: 5)), removal: .identity))
+                            }
+                            MultiCard(task: t, go: go)
+                            ForEach(waiting) { waitingView($0, t) }
+                            // How far the end of the transcript sits below the top of the reply box, measured on
+                            // screen so it holds whatever the scroll view makes of its insets.
+                            Color.clear.frame(height: 1).id("end")
+                                .onGeometryChange(for: Int.self) { g in
+                                    let gap = g.frame(in: .global).maxY - replyTop
+                                    return gap > 240 ? 2 : gap > 80 ? 1 : 0
+                                } action: { away = $0 }
                         }
-                        MultiCard(task: t, go: go)
-                        ForEach(waiting) { waitingView($0, t) }
-                        // How far the end of the transcript sits below the top of the reply box, measured on
-                        // screen so it holds whatever the scroll view makes of its insets.
-                        Color.clear.frame(height: 1).id("end")
-                            .onGeometryChange(for: Int.self) { g in
-                                let gap = g.frame(in: .global).maxY - replyTop
-                                return gap > 240 ? 2 : gap > 80 ? 1 : 0
-                            } action: { away = $0 }
-                    } else if let problem {
-                        Text(problem).foregroundStyle(Theme.bad)
-                    } else {
-                        ProgressView().frame(maxWidth: .infinity).padding(.top, 60)
                     }
+                    .scrollTargetLayout()
+                    .frame(maxWidth: Theme.column, alignment: .leading)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { column = $0 }
+                    .padding(.horizontal, gutter)
+                    .padding(.top, 18)
+                    .padding(.bottom, 14)
+                    .frame(maxWidth: .infinity)
                 }
-                .frame(maxWidth: Theme.column, alignment: .leading)
-                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { column = $0 }
-                .padding(.horizontal, gutter)
-                .padding(.top, 18)
-                .padding(.bottom, 14)
-                .frame(maxWidth: .infinity)
-            }
-            .scrollDismissesKeyboard(.interactively)
-            .onChange(of: readAnswer) {
-                guard let answer = latestLongAnswer else { return }
-                withAnimation(still ? nil : .easeOut(duration: 0.24)) { proxy.scrollTo(answer, anchor: .top) }
-            }
-            .onChange(of: chase) { old, requested in
-                let answer = old == 0 ? finishedAnswerStart : nil
-                // Open a long finished answer at its beginning. Notifications still take precedence.
-                if old == 0, aim == nil { proxy.scrollTo(answer ?? "end", anchor: answer == nil ? .bottom : .top) }
-                // New blocks are laid out a beat after they're set; go there once they have their height.
-                Task { @MainActor in
-                    try? await Task.sleep(for: .milliseconds(60))
-                    guard chase == requested else { return }
-                    withAnimation(old == 0 || still ? nil : .easeOut(duration: 0.24)) {
-                        if let aim { proxy.scrollTo(aim, anchor: .center) }
-                        else { proxy.scrollTo(answer ?? "end", anchor: answer == nil ? .bottom : .top) }
-                    }
+                .scrollPosition($transcriptPosition)
+                .onScrollGeometryChange(for: TranscriptOffset.self) { geometry in
+                    let gap = geometry.contentSize.height + geometry.contentInsets.bottom - geometry.contentOffset.y - geometry.containerSize.height
+                    return gap <= 1 ? .end : .offset(max(0, geometry.contentOffset.y + geometry.contentInsets.top))
+                } action: { _, offset in
+                    Self.transcriptOffsets[store.server, default: [:]][id] = offset
                 }
+                .scrollDismissesKeyboard(.interactively)
+            } else if let problem {
+                Text(problem).foregroundStyle(Theme.bad)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top).padding(.top, 18)
+            } else {
+                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top).padding(.top, 60)
             }
-            .safeAreaInset(edge: .top, spacing: 0) {
-                if let t = task { header(t) }
+        }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if let t = task { header(t) }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if let t = task {
+                ReplyBox(task: t, returned: $returned, todos: todos, screen: commands(t), beside: panel != nil, note: { note($0) }, problem: sayProblem, run: { await say($0) }, post: { await post($0, how: $1, mode: $2, files: $3) })
+                    .overlay(alignment: .top) { jump }
+                    .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY.rounded() } action: { replyTop = $0 }
             }
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                if let t = task {
-                    ReplyBox(task: t, returned: $returned, todos: todos, screen: commands(t), beside: panel != nil, note: { note($0) }, problem: sayProblem, run: { await say($0) }, post: { await post($0, how: $1, mode: $2, files: $3) })
-                        .overlay(alignment: .top) { jump }
-                        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY.rounded() } action: { replyTop = $0 }
-                }
-            }
+        }
+    }
+
+    private func scrollTranscript(to target: String? = nil, anchor: UnitPoint = .bottom) {
+        withAnimation(still ? nil : .easeOut(duration: 0.24)) {
+            if let target { transcriptPosition.scrollTo(id: target, anchor: anchor) }
+            else { transcriptPosition.scrollTo(edge: .bottom) }
         }
     }
 
@@ -884,7 +883,7 @@ struct TaskDetailView: View {
 
     /// Back to the latest, offered once the transcript is scrolled well away from its end.
     private var jump: some View {
-        Button { chase += 1 } label: {
+        Button { scrollTranscript() } label: {
             Image(systemName: "arrow.down")
                 .font(.ui(11, weight: .semibold))
                 .foregroundStyle(Theme.muted)
@@ -939,7 +938,7 @@ struct TaskDetailView: View {
         sends += 1
         let key = -sends
         outbox.append((SessionMessage(sending: key, task: id, kind: how, text: text.isEmpty ? "See the attached." : text, attachments: files), false))
-        chase += 1
+        scrollTranscript()
         let before = lastSend
         let job = Task { @MainActor in
             _ = await before?.value
@@ -965,12 +964,13 @@ struct TaskDetailView: View {
             let d = try await store.detail(id, after: events.last?.id ?? 0)
             let seen = events.last?.id ?? 0
             events.append(contentsOf: d.events.filter { $0.id > seen })
+            let wasLive = live
             task = d.task
             messages = d.messages
             outbox.removeAll { there.contains($0.message.id) }
             if todos != d.todos { todos = d.todos }
             problem = nil
-            rebuild()
+            rebuild(wasLive: wasLive)
         } catch {
             if task == nil { problem = error.localizedDescription }
         }
@@ -991,29 +991,38 @@ struct TaskDetailView: View {
         let question = questions.first { $0.id == spot.question } ?? questions.first
         let card = approval.map { "a\($0.id)" } ?? question.map { "q\($0.id)" }
         // A question sits above the reply box, always in view; an approval is in the transcript.
-        aim = approval == nil ? nil : card
-        if card == nil, finishedAnswerStart != nil {
-            readAnswer += 1
+        if let approval {
+            scrollTranscript(to: "a\(approval.id)", anchor: .center)
+        } else if card == nil, let answer = finishedAnswerStart {
+            scrollTranscript(to: answer, anchor: .top)
         } else {
-            chase += 1
+            scrollTranscript()
         }
         landed = card
         try? await Task.sleep(for: .seconds(1.8))
         if landed == card { landed = nil }
-        aim = nil
     }
 
     /// Draw the conversation again if it changed. New blocks ease in once the first load is on screen, and the
     /// transcript follows them unless it has been scrolled away from its end.
-    private func rebuild() {
+    private func rebuild(wasLive: Bool = false) {
         guard let t = task else { return }
         let next = Transcript.blocks(t, events: feed.log(events, task: t), approvals: approvals, asking: asking, thinking: feed.now.thinking, ident: feed.ident) { Names.vendor($0, store.state) }
         guard next != blocks else { return }
-        let follow = !ready || away == 0
+        let follow = (live || wasLive) && away == 0
         // A message that only grew (it is being written) is not a new block: nothing eases in.
         let grew = next.map(\.id) == blocks.map(\.id)
         withAnimation(ready && !still && !grew ? .timingCurve(0.2, 0.8, 0.2, 1, duration: 0.24) : nil) { blocks = next }
-        ready = true
-        if follow { chase += 1 }
+        if !ready {
+            switch Self.transcriptOffsets[store.server]?[id] {
+            case .end: transcriptPosition.scrollTo(edge: .bottom)
+            case .offset(let y): transcriptPosition.scrollTo(y: y)
+            case nil:
+                if let answer = finishedAnswerStart { transcriptPosition.scrollTo(id: answer, anchor: .top) }
+            }
+            ready = true
+        } else if follow {
+            scrollTranscript()
+        }
     }
 }

@@ -1238,25 +1238,28 @@ function drawHead(t, messages) {
 }
 
 let openWork = new Set(), unclipped = new Set(), logReady = false, openLive = false, lastMessages = [], detailBusy = false, sideOpen = false, lastTask = null;
+const sessionScroll = new Map(); // task id → scroll offset, or null to follow the end
 const raw = new Map(); // block key → the text behind it, for Copy
 async function loadDetail() {
   if (!open || detailBusy) return;
-  const id = open;
+  const id = open, log = openLog;
   detailBusy = true;
-  try { await drawDetail(id); } finally { detailBusy = false; }
-  if (open && open !== id) loadDetail();
+  try { await drawDetail(id, log); } finally { detailBusy = false; }
+  if (open && log !== openLog) loadDetail();
 }
-async function drawDetail(id) {
+async function drawDetail(id, log) {
   let d;
   const there = outbox.filter((m) => m.id); // the daemon had these before this was asked, so its answer covers them
-  try { d = await api(`/api/tasks/${id}?after=${openAfter}`); } catch (e) { if (!e.needToken) setHTML($('thead'), `<p class="bad">${esc(e.message)}</p>`); return; }
-  if (id !== open) return;
+  try { d = await api(`/api/tasks/${id}?after=${openAfter}`); } catch (e) { if (log === openLog && !e.needToken) setHTML($('thead'), `<p class="bad">${esc(e.message)}</p>`); return; }
+  if (log !== openLog) return;
   const fresh = d.events.filter((e) => e.id > openAfter);
   if (fresh.length) { openLog.push(...fresh); openAfter = fresh.at(-1).id; }
   const t = d.task, live = LIVE.includes(t.status), pane = $('pane');
   openVendor = t.vendor || ''; openLive = live; lastMessages = d.messages || []; lastTask = t;
   outbox = outbox.filter((m) => !there.includes(m) && !lastMessages.some((x) => x.id === m.id));
-  const stick = !logReady || pane.scrollTop + pane.clientHeight >= pane.scrollHeight - 80;
+  const top = logReady
+    ? (pane.scrollTop + pane.clientHeight >= pane.scrollHeight - (live ? 80 : 1) ? null : pane.scrollTop)
+    : sessionScroll.get(id);
   drawHead(t, lastMessages);
   drawLog(blocks(t, live, ((lastTasks || {}).approvals || []).filter((a) => a.task_id === t.id)));
   drawReply(t, lastMessages, live);
@@ -1265,7 +1268,7 @@ async function drawDetail(id) {
   hydrate($('t-log'));
   loadDiff();
   tick();
-  if (stick) pane.scrollTop = pane.scrollHeight;
+  if (!logReady || top == null) pane.scrollTop = top ?? pane.scrollHeight;
   logReady = true;
   onScroll();
 }
@@ -1290,7 +1293,11 @@ setInterval(tick, 1000);
 function unclip(k) { unclipped.has(k) ? unclipped.delete(k) : unclipped.add(k); loadDetail(); }
 $('t-log').addEventListener('toggle', (e) => { const k = e.target.dataset?.w; if (k) e.target.open ? openWork.add(k) : openWork.delete(k); }, true);
 function toEnd(smooth) { $('pane').scrollTo({ top: $('pane').scrollHeight, behavior: smooth ? 'smooth' : 'auto' }); }
-function onScroll() { const p = $('pane'); $('jump').classList.toggle('show', !!open && p.scrollHeight - p.scrollTop - p.clientHeight > 240); }
+function onScroll() {
+  const p = $('pane'), gap = p.scrollHeight - p.scrollTop - p.clientHeight;
+  $('jump').classList.toggle('show', !!open && gap > 240);
+  if (logReady && location.hash === `#task/${open}`) sessionScroll.set(open, gap <= 1 ? null : p.scrollTop);
+}
 $('pane').addEventListener('scroll', onScroll, { passive: true });
 
 // ---- messaging a session: follow-ups, mid-run messages, the permission mode ----
@@ -1929,11 +1936,13 @@ function route() {
   for (const p of ['new', 'task', 'quota']) $('p-' + p).hidden = p !== (pane || 'new');
   $('newrow').classList.toggle('on', pane === 'new' || pane === '');
   $('strip').classList.toggle('on', pane === 'quota');
-  $('pane').scrollTop = 0;
+  if (!open) $('pane').scrollTop = 0;
+  onScroll();
   drawList();
   loadDetail();
   if (!open) typeHere(); // a task's box takes the keyboard once it is there (drawReply)
 }
+history.scrollRestoration = 'manual';
 addEventListener('hashchange', route);
 $('result').innerHTML = HINT;
 $('task').value = localStorage.sbDraftNew || '';

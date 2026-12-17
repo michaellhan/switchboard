@@ -167,3 +167,24 @@ test('daemon: /api/models lists the logins an agent has', async () => {
   const { vendors } = await call('GET', '/api/models');
   assert.deepEqual(vendors.find((v: any) => v.id === 'claude').accounts, ['main', 'harvard']);
 });
+
+test('daemon: agent choices follow the Mac holding the unfinished worktree', async () => {
+  await cloud({ ...full, vendors: ['agy', 'claude', 'codex'] });
+  await macbook();
+  const t = await call('POST', '/api/tasks', { repo: 'sites/website', prompt: 'update the website', vendor: 'codex' });
+  assert.equal((await macbook()).task.id, t.id);
+  await call('POST', `/api/tasks/${t.id}/update`, { status: 'held', branch: `sb/${t.id}` });
+
+  const choices = (await task(t.id)).workHostAgents;
+  assert.ok(choices.includes('codex'));
+  assert.ok(choices.includes('claude/harvard'));
+  assert.ok(!choices.includes('agy'));
+  const blocked = await call('POST', `/api/tasks/${t.id}/model`, { vendor: 'agy', account: 'auto' });
+  assert.match(blocked.error, /unfinished work on macbook.*Antigravity is unavailable/);
+  assert.equal((await task(t.id)).vendorPin, 'codex');
+
+  await macbook({ ...full, vendors: ['agy', 'claude', 'codex'] });
+  assert.ok((await task(t.id)).workHostAgents.includes('agy'));
+  await call('POST', `/api/tasks/${t.id}/model`, { vendor: 'agy', account: 'auto' });
+  assert.equal((await task(t.id)).vendorPin, 'agy');
+});

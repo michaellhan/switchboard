@@ -236,6 +236,8 @@ struct TaskItem: Decodable, Identifiable, Hashable {
     let modelPin: String?
     /// The login you chose for its agent; nil leaves that to the quota.
     let accountPin: String?
+    /// Agent and login IDs that can use the unfinished worktree, when a session is tied to its host.
+    let workHostAgents: [String]?
     let status: String
     let host: String?
     let vendor: String?
@@ -273,7 +275,7 @@ struct TaskItem: Decodable, Identifiable, Hashable {
 
     enum CodingKeys: String, CodingKey {
         case repoMode
-        case id, createdAt, updatedAt, repo, prompt, taskClass, vendorPin, modelPin, accountPin, status, host, vendor, model, branch, result, url
+        case id, createdAt, updatedAt, repo, prompt, taskClass, vendorPin, modelPin, accountPin, workHostAgents, status, host, vendor, model, branch, result, url
         case sentMode = "mode", sentTools = "tools", sideSession, modeAuto
         case named = "title", pinned, archived, attachments, usage, diffStat, effort, parent, group
     }
@@ -290,6 +292,7 @@ struct TaskItem: Decodable, Identifiable, Hashable {
         vendorPin = try c.decodeIfPresent(String.self, forKey: .vendorPin)
         modelPin = try c.decodeIfPresent(String.self, forKey: .modelPin)
         accountPin = (try? c.decodeIfPresent(String.self, forKey: .accountPin)) ?? nil
+        workHostAgents = try c.decodeIfPresent([String].self, forKey: .workHostAgents)
         status = try c.decode(String.self, forKey: .status)
         host = try c.decodeIfPresent(String.self, forKey: .host)
         vendor = try c.decodeIfPresent(String.self, forKey: .vendor)

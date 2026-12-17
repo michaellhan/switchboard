@@ -339,6 +339,20 @@ export function pinnedTo(q: Task, macs: any[] = macsKnown()): string | null {
 
 /** Work on the task's branch that only the Mac it ran on has. */
 const unfinished = (q: Task) => !!q.branch && !['merged', 'deployed', 'answered', 'no_changes'].includes(tasks.ended(q.id));
+const workHost = (q: Task) => q.host && unfinished(q) ? q.host : null;
+
+const canSwitchOn = (q: Task, w: any) => canTake({ ...q, repoMode: q.repoMode === 'ask' ? 'none' : q.repoMode }, w);
+
+function workHostAgents(task: Task): string[] | null {
+  const host = workHost(task);
+  if (!host) return null;
+  const worker = macsKnown().find((w) => w.host === host);
+  if (!worker) return [];
+  return VENDORS.flatMap((vendorPin) =>
+    [null, ...accountsOf(vendorPin, worker)]
+      .filter((accountPin) => canSwitchOn({ ...task, vendorPin, accountPin }, worker))
+      .map((accountPin) => accountPin ? `${vendorPin}/${accountPin}` : vendorPin));
+}
 
 /** A message for a task that isn't at work puts it back in the queue. cur: the task as it was before. */
 function runAgain(cur: Task, t: number) {
@@ -378,9 +392,10 @@ export function switchTo(task: Task, to: Switch, t: number): string | null {
   const next: Task = { ...task, vendorPin: vendor, modelPin, accountPin };
   if (task.tools.length && vendor !== 'claude') return `this chat uses ${task.tools.join(', ')}, which only Claude has here`;
   if (task.tools.length && accountPin && accountPin !== MAIN) return `this chat uses ${task.tools.join(', ')}, which belong to Claude's main account`;
-  const macs = macsKnown(), can = macs.filter((w) => canTake({ ...next, repoMode: next.repoMode === 'ask' ? 'none' : next.repoMode }, w)).map((w) => w.host);
+  const can = macsKnown().filter((w) => canSwitchOn(next, w)).map((w) => w.host);
+  const host = workHost(task);
+  if (host && !can.includes(host)) return `This session has unfinished work on ${host}. Choose an agent and account that can run there. ${loginName(vendor, accountPin)} is unavailable for this session on ${host}.`;
   if (!can.length) return `no machine here has ${loginName(vendor, accountPin)}${task.repo ? ` and ${task.repo}` : ''}`;
-  if (task.host && !can.includes(task.host) && unfinished(task)) return `its unfinished work is on ${task.host}, which doesn't have ${loginName(vendor, accountPin)}`;
   if (task.vendorPin === vendor && task.modelPin === modelPin && task.accountPin === accountPin) return null;
   tasks.update(task.id, { vendorPin: vendor, modelPin, accountPin }, t);
   const goes = task.host && !can.includes(task.host) ? `, on ${can.join(' or ')} (${task.host} isn't signed in to it)` : '';
@@ -838,7 +853,7 @@ async function handleTasks(req: IncomingMessage, res: ServerResponse, p: string,
       const after = Number(url.searchParams.get('after') ?? 0);
       const approvals = store.db.prepare('SELECT * FROM approvals WHERE task_id=? ORDER BY id').all(id);
       const events = (tasks.events(id, after) as any[]).map((e) => { if (e.kind !== 'user') return shapeEvent(e); const x = splitAtts(e.text); return x.attachments.length ? { ...e, ...x } : e; });
-      send(res, 200, { task, events, approvals, questions: questions(store.db).pending(id), messages: tasks.messages(id), todos: tasks.todos(id) });
+      send(res, 200, { task: { ...task, workHostAgents: workHostAgents(task) }, events, approvals, questions: questions(store.db).pending(id), messages: tasks.messages(id), todos: tasks.todos(id) });
       return true;
     }
     if (req.method === 'GET' && action === 'diff') {

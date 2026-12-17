@@ -74,7 +74,8 @@ drawReply = function (t, messages, live) {
   // Who the next turn goes to: the agent and login you chose, or the one at work. Connectors keep a task on Claude.
   const at = t.vendorPin || t.vendor || '', now = at + (t.accountPin ? `/${t.accountPin}` : '');
   const who = ctl.vendors.filter((x) => !x.extra && ((x.accounts || []).length || x.id === at))
-    .flatMap((x) => [[x.id, x.name], ...((x.accounts || []).length > 1 ? x.accounts.map((a) => [`${x.id}/${a}`, `${x.name} · ${a}`]) : [])]);
+    .flatMap((x) => [[x.id, x.name], ...((x.accounts || []).length > 1 ? x.accounts.map((a) => [`${x.id}/${a}`, `${x.name} · ${a}`]) : [])])
+    .filter(([id]) => !t.workHostAgents || t.workHostAgents.includes(id));
   if (at && !who.some(([id]) => id === now)) who.unshift([now, [(vendorOf(at) || {}).name || NAMES[at] || at, t.accountPin].filter(Boolean).join(' · ')]);
   tagent.hidden = !at || who.length < 2 || !!(t.tools || []).length || !!t.group;
   if (!tagent.hidden) fillSelect(tagent, who, now);

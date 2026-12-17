@@ -87,6 +87,7 @@ final class Catalog: ObservableObject {
         var all = vendors.filter { !$0.extra && !$0.accounts.isEmpty }.flatMap { v in
             [Agent(id: v.id, name: v.name)] + (v.accounts.count > 1 ? v.accounts.map { Agent(id: "\(v.id)/\($0)", name: "\(v.name) · \($0)") } : [])
         }
+        if let allowed = task.workHostAgents { all = all.filter { allowed.contains($0.id) } }
         guard !all.isEmpty else { return [] }
         if !all.contains(where: { $0.id == now }) {
             let id = task.vendorPin ?? task.vendor ?? ""
