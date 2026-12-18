@@ -41,8 +41,9 @@ export function readSignIn(vendor: MultiVendor, out: string): { url: string; use
 }
 
 /** Why a sign-in ended without a login, in the CLI's own last words (no links or codes). */
-export function failReason(out: string): string {
-  const line = plain(out).split('\n').map((l) => l.replace(/^.*Paste code here if prompted >\s*/, '').trim())
+export function failReason(out: string, typed = ''): string {
+  // The code the user typed can echo onto the error's line: it goes before the line is cleaned up.
+  const line = plain(out).split('\n').map((l) => (typed ? l.replaceAll(typed, '') : l).replace(/^.*Paste code here if prompted >\s*/, '').trim())
     .filter((l) => /couldn.t|could not|error|fail|expired|denied|invalid|not (enabled|accepted|allowed)|unable|disabled/i.test(l)).at(-1) ?? '';
   return noTokens(line).replace(/^[^\p{L}]+/u, '').replace(/https?:\/\/\S+/g, '').replace(/\b[A-Z0-9]{4,8}-[A-Z0-9]{4,8}\b/g, '').trim().slice(0, 240);
 }
@@ -142,7 +143,7 @@ async function signInShared(job: SignInJob, bin: string, report: Report, o: Opti
   child.stdin.on('error', () => {});
   for (const s of [child.stdout, child.stderr]) s.on('data', (d) => { text = (text + d).slice(-200000); });
   const until = Date.now() + (o.limit ?? 15 * 60000), pause = (ms: number) => Promise.race([ended, new Promise((r) => setTimeout(r, ms))]);
-  const problem = () => { const why = failReason(text); return sent ? why.replaceAll(sent, '') : why; };
+  const problem = () => failReason(text, sent);
   let stop = '';
   while (!(token = readToken(text)) && !over) {
     at ??= readSignIn(vendor, text);

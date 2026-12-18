@@ -30,6 +30,8 @@ test('sign-in: a pasted code is one plain line, and a failure says why without l
   for (const c of ['', 'abc', 'abc123\nrm -rf', 'abc 123 def', 5, null]) assert.ok(!okCode(c));
   assert.match(failReason(`${CLAUDE}Couldn't log in: That code wasn't accepted. Sign in again to get a new code.\n`), /^Couldn't log in: That code wasn't accepted/);
   assert.equal(failReason(CODEX), '');
+  // The typed code echoed onto the error's line (as happens when the screen is drawn slowly) is no part of the reason.
+  assert.equal(failReason("nope-nope\x1b[2K\x1b[38;5;211m✘\x1b[4GOAuth error: That code wasn't accepted.\r\n", 'nope-nope'), "OAuth error: That code wasn't accepted.");
 });
 
 // A stand-in for `claude`: the code "good-<who>" makes a token for that person, "dead-<who>" one Claude turns down.

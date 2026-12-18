@@ -48,6 +48,7 @@ export interface Task {
   diffStat: DiffStat | null; // size of the change it made (the diff itself is in the diffs table)
   parent: number | null; // the task this one is a step of (a race's contender, a split's part); such tasks stay out of the list
   group: string | null;  // race or split: this task stands for several child tasks (src/features/multi.ts)
+  startedBy: number | null; // the task whose agent started this one (it is a task of its own, in the list)
 }
 
 export interface Usage { secs: number; tokensIn: number; tokensOut: number; usd: number }
@@ -105,7 +106,7 @@ const row = (r: any): Task => ({
   title: r.title ?? null, pinned: !!r.pinned, archived: !!r.archived, attachments: safeAtts(r.attachments),
   usage: r.secs || r.tokens_in || r.tokens_out || r.usd ? { secs: Math.round((r.secs ?? 0) * 10) / 10, tokensIn: r.tokens_in ?? 0, tokensOut: r.tokens_out ?? 0, usd: r.usd ?? 0 } : null,
   diffStat: safeObj(r.diff_stat),
-  parent: r.parent ?? null, group: r.grp ?? null,
+  parent: r.parent ?? null, group: r.grp ?? null, startedBy: r.started_by ?? null,
 });
 const safeObj = (s: any) => { try { return s ? JSON.parse(s) : null; } catch { return null; } };
 const safeAtts = (s: any): Att[] => { try { const j = JSON.parse(s ?? '[]'); return Array.isArray(j) ? j.filter((a) => a && Number.isInteger(a.id)) : []; } catch { return []; } };
@@ -167,13 +168,13 @@ export class Tasks {
     // logged: the message is in the task's log, so the agent has it. takes: how often a worker was given it.
     try { this.db.exec('ALTER TABLE messages ADD COLUMN logged INTEGER NOT NULL DEFAULT 0'); this.db.exec("UPDATE messages SET logged=1 WHERE state='sent'"); } catch {}
     try { this.db.exec('ALTER TABLE messages ADD COLUMN takes INTEGER NOT NULL DEFAULT 0'); } catch {}
-    for (const col of ['parent INTEGER', 'grp TEXT', 'account TEXT', 'host_pin TEXT', 'was TEXT', 'account_pin TEXT', 'branch_pushed INTEGER NOT NULL DEFAULT 0']) { try { this.db.exec(`ALTER TABLE tasks ADD COLUMN ${col}`); } catch {} }
+    for (const col of ['parent INTEGER', 'grp TEXT', 'account TEXT', 'host_pin TEXT', 'was TEXT', 'account_pin TEXT', 'branch_pushed INTEGER NOT NULL DEFAULT 0', 'started_by INTEGER']) { try { this.db.exec(`ALTER TABLE tasks ADD COLUMN ${col}`); } catch {} }
   }
 
-  create(t: { repo: string; repoMode?: RepoMode; prompt: string; taskClass: string; vendorPin?: string | null; modelPin?: string | null; accountPin?: string | null; effort?: string | null; mode?: Mode; modeAuto?: boolean; tools?: string[]; attachments?: Att[]; parent?: number | null }, now: number): Task {
+  create(t: { repo: string; repoMode?: RepoMode; prompt: string; taskClass: string; vendorPin?: string | null; modelPin?: string | null; accountPin?: string | null; effort?: string | null; mode?: Mode; modeAuto?: boolean; tools?: string[]; attachments?: Att[]; parent?: number | null; startedBy?: number | null }, now: number): Task {
     const r = this.db.prepare(
-      'INSERT INTO tasks (created_at, updated_at, repo, repo_mode, prompt, task_class, vendor_pin, model_pin, account_pin, effort, status, mode, mode_auto, tools, attachments, parent) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING *',
-    ).get(now, now, t.repo, t.repoMode ?? 'pick', t.prompt, t.taskClass, t.vendorPin ?? null, t.modelPin ?? null, t.accountPin ?? null, t.effort ?? null, 'queued', t.mode ?? 'ask', t.modeAuto ? 1 : 0, JSON.stringify(t.tools ?? []), JSON.stringify(t.attachments ?? []), t.parent ?? null);
+      'INSERT INTO tasks (created_at, updated_at, repo, repo_mode, prompt, task_class, vendor_pin, model_pin, account_pin, effort, status, mode, mode_auto, tools, attachments, parent, started_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING *',
+    ).get(now, now, t.repo, t.repoMode ?? 'pick', t.prompt, t.taskClass, t.vendorPin ?? null, t.modelPin ?? null, t.accountPin ?? null, t.effort ?? null, 'queued', t.mode ?? 'ask', t.modeAuto ? 1 : 0, JSON.stringify(t.tools ?? []), JSON.stringify(t.attachments ?? []), t.parent ?? null, t.startedBy ?? null);
     const task = row(r);
     this.claimUploads(task.attachments, task.id);
     return task;

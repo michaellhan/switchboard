@@ -23,7 +23,7 @@ import { repoRule } from './repos.ts';
 import { resolveModel } from './models.ts';
 import { extras, codexArgs, codexEnv, codexHome, readKey, listModels, allowed, type Price } from './extra.ts';
 import { readLinks, linkNote, type LinkFile } from './links.ts';
-import { Follower, Outbox, showPictures, renderShots, shrinkPic, uploadFile, showRules } from './follow.ts';
+import { Follower, Outbox, showPictures, renderShots, shrinkPic, uploadFile, showRules, startRules, startTasks, type TaskBody } from './follow.ts';
 import { checkRunner } from './features/automation-check.ts';
 import { card, asksOnly, type Card } from './guess.ts';
 import { MACHINE, cpuLoad, freeMemPct, isMac, sandboxWorks, toJpeg } from './machine.ts';
@@ -400,11 +400,24 @@ class Run {
     this.showing = true;
     return (this.shows = this.shows.then(async () => {
       await renderShots(this.box, ROOT, (x) => this.ev('info', x));
+      await startTasks(this.box, { submit: (b) => this.start(b), note: (x) => this.ev('info', x) });
       await showPictures(this.box, {
         all, shrink: shrinkPic, upload: (path, name, mime) => uploadFile(URL_, TOKEN, path, name, mime), note: (x) => this.ev('info', x),
         post: async (ids) => { await this.drain(); await api('POST', `/api/tasks/${this.t.id}/pictures`, { ids }); },
       });
     }).catch(() => {}).finally(() => { this.showing = false; }));
+  }
+  /** The project a task the agent starts goes to when it names none: this one's, else switchboard picks. */
+  get home(): string | null { return this.t.repo && ['pick', 'guess', 'new'].includes(this.t.repoMode) ? this.t.repo : null; }
+  /** Queue a task the agent asked for. The daemon knows it came from this task, and refuses past its limits. */
+  async start(b: TaskBody): Promise<{ id: number; repo?: string }> {
+    const r = await fetch(`${URL_}/api/tasks`, {
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-sb-token': TOKEN, 'x-sb-host': HOST },
+      body: JSON.stringify({ ...b, repo: b.repo || this.home || 'auto', mode: b.mode || 'smart', ask: false, from: this.t.id }), signal: AbortSignal.timeout(60000),
+    });
+    const j: any = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j?.error ?? `the daemon answered ${r.status}`);
+    return { id: j.id, repo: j.repoMode === 'none' ? undefined : j.repo };
   }
   /** Mode and connector rules for a driver run. */
   opts(vendor: string) {
@@ -658,7 +671,7 @@ async function converse(r: Run, o: { vendor: string; model: string; billing: str
       r.redirect = null;
       r.later.clear();
       r.turn = { abort: stop };
-      const rules = [r.mode === 'plan' ? '' : o.rules, r.mode === 'plan' ? '' : showRules(r.box.dir, ROOT), questionRules(askTool(o.vendor, r.mode)), r.access ? openRules(r.access) : CLOSED_RULES, MODE_RULES[r.mode], r.memory].filter(Boolean).join('\n\n');
+      const rules = [r.mode === 'plan' ? '' : o.rules, r.mode === 'plan' ? '' : showRules(r.box.dir, ROOT), r.mode === 'plan' ? '' : startRules(r.box.dir, r.home), questionRules(askTool(o.vendor, r.mode)), r.access ? openRules(r.access) : CLOSED_RULES, MODE_RULES[r.mode], r.memory].filter(Boolean).join('\n\n');
       // The model for this turn: the one the user picked since the run began, else the plan's.
       const model = r.pin?.vendor === o.vendor ? r.pin.model : o.model;
       if (model !== r.t.model && o.vendor === r.t.vendor) await r.set({ model });

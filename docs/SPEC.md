@@ -105,6 +105,11 @@ Tasks (all need the `x-sb-token` header when `SB_TOKEN` is set, reads included):
   converted to JPEG) and logs them with `POST /api/tasks/:id/pictures {ids}`, which makes the uploads the task's.
   A file `NAME.shot` there (a local HTML file's full path, optionally `WIDTHxHEIGHT` on a second line) is rendered by
   the worker into `NAME.png` with `bin/sb-shot.mjs --offline`, for agents whose sandbox can't run a browser.
+- Tasks from the agent: a file `NAME.task` in the outbox is a new task (the request, optionally after header lines
+  `repo:`, `agent:`, `model:`, `effort:`, `mode:`; or a JSON object). The worker submits it with `POST /api/tasks
+  {..., from: <task>}` (default project: the task's own, else `auto`; default mode `smart`) and answers in `NAME.txt`:
+  the new task's number or why not. 5 a turn. The daemon stores `startedBy`, logs it on both tasks, and refuses a
+  chain more than 3 deep or an 11th task from one task. Such tasks are ordinary ones, in the list.
 - `GET/POST /api/prompts {name, text}`, `POST /api/prompts/:id/delete`: saved prompts, typed as `/name`
 - `GET /api/files?repo=&q=`: the repo's tracked files matching what was typed after `@`
 - Automations (`src/features/automation.ts`, tables `auto_*`). `GET /api/automations`: `{tz, tzLabel, graceHours,
@@ -292,7 +297,8 @@ routed with the vendors it lacks masked out. Limits per host are in `config/repo
    merge and deploy. Every repo merges, `markets/*` included. Only unresolvable conflicts (or a repo marked
    `require_review` in `config/repos.json` without a clean review; none today) stop the merge; the work then stays on its branch ("Not merged") and a follow-up carries on from there. `archive/combatrobotics` is closed.
 6. Claude runs only for tasks the user submits and for the automations the user set up (schedules, chains and
-   watchers), which are routed by quota like any task; nothing else starts Claude by itself.
+   watchers), which are routed by quota like any task; nothing else starts Claude by itself. A task's agent may start
+   tasks (see Tasks from the agent) when the user asks for that or for work that should run on its own.
 
 ## Phases
 

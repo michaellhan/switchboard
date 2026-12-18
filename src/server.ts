@@ -722,10 +722,25 @@ function submitOnce(b: any, t: number, from: string | null): Promise<Task> {
   return made;
 }
 
+/** How deep tasks started by tasks go, and how many one task starts. */
+export const STARTS = { depth: 3, each: 10 };
+/** A task's agent may start others: refused when the one asking is gone, already that deep, or has started its share. */
+function checkStarter(id: number): Task {
+  const by = tasks.get(id);
+  if (!by) throw bad(`there is no task #${id} to start it from`);
+  let depth = 1;
+  for (let x: Task | null = by; x?.startedBy && depth <= STARTS.depth; depth++) x = tasks.get(x.startedBy) ?? null;
+  if (depth > STARTS.depth) throw bad(`tasks started by tasks go ${STARTS.depth} deep at most; ask the user to start this one`);
+  const n = (store.db.prepare('SELECT COUNT(*) AS n FROM tasks WHERE started_by=?').get(id) as any).n;
+  if (n >= STARTS.each) throw bad(`task #${id} has already started ${n} tasks, the most one task may; ask the user to start more`);
+  return by;
+}
+
 async function submitTask(b: any, t: number, from: string | null = null): Promise<Task> {
   let repo = String(b.repo ?? '').trim();
   const prompt = String(b.prompt ?? '').trim();
   if (!prompt) throw bad('empty prompt');
+  const starter = Number.isInteger(b.from) ? checkStarter(b.from) : null;
   // smart, the composer's default: auto mode, or bypass when the request needs it. Asked alongside the project. A request
   // that names no mode (the share sheet, whose text is often a page's) gets auto mode and no more.
   const smart = b.mode === 'smart', picking = smart ? judge.pick(prompt) : null;
@@ -747,7 +762,7 @@ async function submitTask(b: any, t: number, from: string | null = null): Promis
     repo = r.repo; repoMode = r.repoMode;
   }
   // A project picked by hand for a new request: kept so the picker files requests like it the same way.
-  if (b.repo && b.repo !== 'auto' && !b._multi && !b.parent && !b.fork && !b.automation) b._wherePick = repoMode === 'new' ? `new:${repo}` : guessTarget({ mode: repoMode === 'none' ? 'none' : repoMode === 'folder' ? 'folder' : 'repo', repo });
+  if (b.repo && b.repo !== 'auto' && !b._multi && !b.parent && !b.fork && !b.automation && !starter) b._wherePick = repoMode === 'new' ? `new:${repo}` : guessTarget({ mode: repoMode === 'none' ? 'none' : repoMode === 'folder' ? 'folder' : 'repo', repo });
   if (repoMode !== 'none' && repoMode !== 'ask' && (!/^[\w.-]+(\/[\w.-]+)?$/.test(repo) || repo.includes('..'))) throw bad('repo must be a folder under ~/projects, like sites/website');
   if (repoMode === 'new' && !/^[a-z]+\/[a-z0-9][a-z0-9-]{0,39}$/.test(repo)) throw bad('a new project needs a topic folder and a short name, like sites/recipe-scaler');
   if (repoRule(loadRepos(), repo).deny) throw bad(`${repo} is closed to switchboard tasks (config/repos.json)`);
@@ -777,8 +792,12 @@ async function submitTask(b: any, t: number, from: string | null = null): Promis
   const tools = pin && pin !== 'claude' && !Array.isArray(b.tools) ? [] : pickTools(b.tools, prompt, connectors());
   if (tools.length && pin && pin !== 'claude') throw bad(`${tools.join(', ')} only work${tools.length > 1 ? '' : 's'} with Claude: set "Who runs it" to Auto or Claude`);
   const attachments = tasks.freeUploads(b.attachments);
-  const task = tasks.create({ repo, repoMode, prompt: prompt.slice(0, 20000), taskClass: cls, vendorPin: pin, modelPin, effort, mode, modeAuto: smart, tools, attachments, parent: Number.isInteger(b.parent) ? b.parent : null }, t);
+  const task = tasks.create({ repo, repoMode, prompt: prompt.slice(0, 20000), taskClass: cls, vendorPin: pin, modelPin, effort, mode, modeAuto: smart, tools, attachments, parent: Number.isInteger(b.parent) ? b.parent : null, startedBy: starter?.id ?? null }, t);
   const where = repoMode === 'none' ? 'no repo' : repoMode === 'new' ? `new project ${repo}` : repoMode === 'folder' ? `all of ${repo} (read-only)` : repoMode === 'ask' ? `project to be picked (best guess ${repo || 'no repo'})` : repo;
+  if (starter) {
+    tasks.addEvent(task.id, 'info', `started by task #${starter.id}'s agent`, t);
+    tasks.addEvent(starter.id, 'info', `the agent started task #${task.id}`, t);
+  }
   if (uncNote) tasks.addEvent(task.id, 'info', uncNote, t);
   if (repoWhy) tasks.addEvent(task.id, 'info', `${repoMode === 'new' ? 'no existing project fits' : repoMode === 'none' ? 'no repo needed' : repoMode === 'folder' ? `all of ${repo}` : repoMode === 'ask' ? `best guess ${repo || 'no repo'}` : `picked ${repo}`}: ${repoWhy}`, t);
   tasks.addEvent(task.id, 'info', `submitted: ${where}, class ${cls}${pin ? `, pinned to ${pin}${modelPin ? ` · ${modelPin}` : ''}` : ''}${effort ? `, ${effort} effort` : ''}${mode !== 'ask' ? `, ${mode} mode${picked?.why ? ` because ${picked.why}` : ''}` : ''}${tools.length ? `, with ${tools.join(', ')}` : ''}${attachments.length ? `, ${attachments.length} file${attachments.length > 1 ? 's' : ''} attached` : ''}`, t);

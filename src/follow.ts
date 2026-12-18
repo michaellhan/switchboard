@@ -127,6 +127,11 @@ export const picMime = (name: string) => PIC_MIME[extname(name).toLowerCase()] ?
 
 export interface Pic { path: string; name: string; size: number; stamp: string }
 export interface ShotRequest { file: string; name: string; target: string; size: string | null; error: string }
+/** A new task the agent asked for: the body for POST /api/tasks, or why it can't be started. */
+export interface TaskRequest { file: string; name: string; body: TaskBody | null; error: string }
+export interface TaskBody { prompt: string; repo?: string; vendor?: string; model?: string; effort?: string; mode?: string }
+export const MAX_TASKS_TURN = 5;       // tasks an agent starts, a turn
+const MAX_TASK_BYTES = 40_000;
 
 /** A task's outbox: the folder (outside its worktree) where the agent saves pictures for the user to see.
  *  What has been shown is remembered in the folder, so a picture shows once, and again if it is saved anew. */
@@ -135,6 +140,7 @@ export class Outbox {
   private shown: Record<string, string> = {};
   private turnPics = 0;
   private turnShots = 0;
+  private turnTasks = 0;
   private told = new Set<string>();
 
   constructor(dir: string) {
@@ -144,7 +150,7 @@ export class Outbox {
   }
 
   /** A new turn: the per-turn limits start again. */
-  turn() { this.turnPics = 0; this.turnShots = 0; this.told.clear(); }
+  turn() { this.turnPics = 0; this.turnShots = 0; this.turnTasks = 0; this.told.clear(); }
 
   private list(re: RegExp, all: boolean, now: number): Pic[] {
     const out: Pic[] = [];
@@ -196,6 +202,19 @@ export class Outbox {
     }
     return out;
   }
+  /** New tasks the agent asked to start: each NAME.task file, read once and removed. */
+  taskRequests(now = Date.now()): TaskRequest[] {
+    const out: TaskRequest[] = [];
+    for (const p of this.list(/\.task$/i, false, now)) {
+      let body = '';
+      try { body = p.size > MAX_TASK_BYTES ? '' : readFileSync(p.path, 'utf8'); } catch { continue; }
+      const r: TaskRequest = { file: p.path, name: basename(p.name, extname(p.name)), ...(p.size > MAX_TASK_BYTES ? { body: null, error: 'the request is over 40 KB' } : parseTaskFile(body)) };
+      if (!r.error && this.turnTasks >= MAX_TASKS_TURN) r.error = `only ${MAX_TASKS_TURN} tasks are started in one turn`;
+      if (!r.error) this.turnTasks++;
+      out.push(r);
+    }
+    return out;
+  }
 }
 
 /** What a NAME.shot file asks for: a local HTML file on the first line, optionally WIDTHxHEIGHT on the second. */
@@ -231,6 +250,65 @@ export async function renderShots(box: Outbox, root: string, note: (text: string
       note(`couldn't render ${r.name} for the agent: ${error}`);
     } else try { rmSync(why, { force: true }); } catch {}
   }
+}
+
+/** What a NAME.task file asks for: the request itself, optionally after header lines `repo:`, `agent:`, `model:`,
+ *  `effort:` and `mode:` (a blank line or the first other line ends them). A JSON object with the same keys (agent
+ *  or vendor, prompt) works too. */
+export function parseTaskFile(text: string): { body: TaskBody | null; error: string } {
+  const no = (error: string) => ({ body: null, error });
+  const t = text.replace(/^\uFEFF/, '').trim();
+  if (!t) return no('the request is empty: write what the new task should do');
+  let raw: Record<string, unknown> = {};
+  if (t.startsWith('{')) {
+    try { raw = JSON.parse(t); } catch { return no('the file starts with { but is not valid JSON'); }
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return no('the JSON must be an object with a "prompt"');
+    if (raw.agent != null && raw.vendor == null) raw.vendor = raw.agent;
+  } else {
+    const lines = t.split('\n');
+    let i = 0;
+    for (; i < lines.length; i++) {
+      const m = /^\s*(repo|project|agent|vendor|model|effort|mode)\s*:\s*(.*?)\s*$/i.exec(lines[i]);
+      if (!m) break;
+      const k = m[1].toLowerCase();
+      raw[k === 'project' ? 'repo' : k === 'agent' ? 'vendor' : k] = m[2];
+    }
+    raw.prompt = lines.slice(i).join('\n');
+  }
+  const body: TaskBody = { prompt: String(raw.prompt ?? '').trim() };
+  if (!body.prompt) return no('the request has no text after its header lines: write what the new task should do');
+  for (const k of ['repo', 'vendor', 'model', 'effort', 'mode'] as const) {
+    const v = raw[k];
+    if (v == null || v === '') continue;
+    if (typeof v !== 'string' || v.length > 120) return no(`${k} must be a short word`);
+    body[k] = v.trim();
+  }
+  return { body, error: '' };
+}
+
+/** Start the tasks the agent asked for. Each NAME.task becomes NAME.txt: the new task's number, or why it wasn't started. */
+export async function startTasks(box: Outbox, d: {
+  /** Queue it with the daemon; throws with the daemon's reason when it refuses. */
+  submit(body: TaskBody): Promise<{ id: number; repo?: string }>;
+  note(text: string): void;
+}): Promise<number> {
+  let n = 0;
+  for (const r of box.taskRequests()) {
+    const why = join(box.dir, `${r.name}.txt`);
+    let line = '';
+    if (r.body && !r.error) {
+      try {
+        const made = await d.submit(r.body);
+        line = `Started task #${made.id}${made.repo ? ` in ${made.repo}` : ''}. It runs on its own; its result shows in Switchboard, not here.`;
+        d.note(`started task #${made.id}: ${r.body.prompt.split('\n')[0].slice(0, 120)}`);
+        n++;
+      } catch (e: any) { r.error = String(e?.message ?? e).slice(0, 300) || 'the daemon refused it'; }
+    }
+    if (r.error) { line = `Not started: ${r.error}`; d.note(`couldn't start a task for the agent: ${r.error}`); }
+    try { rmSync(r.file, { force: true }); } catch {}
+    try { writeFileSync(why, `${line}\n`); } catch {}
+  }
+  return n;
 }
 
 /** Send the outbox's new pictures to the daemon and put them in the conversation. Returns how many went. */
@@ -289,5 +367,14 @@ export function showRules(outbox: string, root: string, node = process.execPath)
     `- A page that opens from a file: write the file's full path as the only line of ${join(outbox, 'after.shot')} (a second line like 1280x2000 sets the window). switchboard renders it with no window and no network and saves ${join(outbox, 'after.png')} within a few seconds, or after.txt saying why it couldn't. Wait for it, open the picture and check it. Write before.shot the same way before you change anything, when a before and after would help.`,
     `- A page that needs a local server: start it in the background, then run ${shot} http://localhost:PORT/ ${join(outbox, 'after.png')} (add --size 1280x2000 for a long page) and stop the server afterwards. The helper is headless and silent. If it says the browser can't run here, you are in a sandbox: ask to run it outside, or say you could not look. Never open a visible browser window and never use the user's own browser.`,
     'Then say plainly in your summary what you looked at and what you saw. If you could not look, say that instead of guessing. If nothing visual changed, skip all of this.',
+  ].join('\n');
+}
+
+/** Rules added to a task's prompt: how its agent starts another switchboard task. */
+export function startRules(outbox: string, repo: string | null): string {
+  return [
+    `To start another switchboard task (when the user asks for one, or for separate work they asked for that should run on its own), write the request as a text file named NAME.task in ${outbox} . switchboard queues it as a new task within a few seconds and leaves NAME.txt beside it, saying the new task's number or why it was not started. Wait for it and tell the user.`,
+    `The file is what the new task should do, written as a complete request: its agent sees nothing of this conversation. Header lines at the top can choose for it: "repo: topic/name" (default ${repo ? `this task's project, ${repo}` : 'switchboard picks the project'}; "repo: auto" lets switchboard pick, "repo: none" means no project), "agent: claude|codex|agy", "model: …", "effort: low|medium|high|max", "mode: auto|bypass|plan".`,
+    `At most ${MAX_TASKS_TURN} a turn. Do not start a task to do this task's own work, and do not wait for one to finish: its result appears in Switchboard.`,
   ].join('\n');
 }
