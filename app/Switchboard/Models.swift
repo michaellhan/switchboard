@@ -623,6 +623,16 @@ enum When {
         return "\(Int(s / 86400))d ago"
     }
 
+    /// "now", "12m", "3h", "5d", "8w": a list's right-hand column, where "ago" goes without saying.
+    static func short(_ t: Double, now: Double) -> String {
+        let s = max(0, now - t)
+        if s < 60 { return "now" }
+        if s < 3600 { return "\(Int(s / 60))m" }
+        if s < 86400 { return "\(Int(s / 3600))h" }
+        if s < 86400 * 14 { return "\(Int(s / 86400))d" }
+        return "\(Int(s / (86400 * 7)))w"
+    }
+
     /// "in 45m", "in 3h 10m", "in 2d 4h"
     static func until(_ t: Double, now: Double) -> String {
         let s = t - now

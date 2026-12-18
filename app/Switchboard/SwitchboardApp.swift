@@ -93,14 +93,15 @@ struct RootView: View {
                         #endif
                 }
             } else {
+                // Nothing is painted under the sidebar, so its glass shows the desktop through, as a Mac's do.
                 HStack(spacing: 0) {
-                    Sidebar(current: route, go: go).frame(width: Zoom.fit(288))
-                    Rectangle().fill(Theme.rule).frame(width: 1).ignoresSafeArea()
-                    pane(route).frame(maxWidth: .infinity, maxHeight: .infinity)
+                    Sidebar(current: route, go: go).frame(width: Zoom.fit(272))
+                    Divider().ignoresSafeArea()
+                    pane(route).frame(maxWidth: .infinity, maxHeight: .infinity).background(Theme.bg)
                 }
             }
         }
-        .background(Theme.bg)
+        .background { if compact { Theme.bg.ignoresSafeArea() } }
         #if os(macOS)
         // The strip above the headers, where the window's buttons are.
         .overlay(alignment: .top) { Color.clear.frame(height: 28).actsAsTitleBar().ignoresSafeArea() }

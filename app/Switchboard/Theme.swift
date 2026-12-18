@@ -41,6 +41,9 @@ enum Theme {
     static let ok = Color(light: 0x2F9E63, dark: 0x4CC38A)
     static let warn = Color(light: 0xC0810B, dark: 0xE5B045)
     static let bad = Color(light: 0xD1483E, dark: 0xF0685E)
+    /// The fill behind the selected row of a list, as a Mac's sidebar greys it: see-through, so it sits on the
+    /// sidebar's frosted glass as well as on a flat colour.
+    static let selection = Theme.text.opacity(0.085)
 
     /// Vertical padding of buttons and chips: taller on iPhone so they reach a 44pt touch target.
     #if os(iOS)
@@ -205,16 +208,42 @@ struct Meter: View {
     }
 }
 
+/// A group's heading, as a Mac's sidebars and settings write them: small, semibold and grey, in sentence case.
 struct SectionLabel: View {
     let text: String
     init(_ text: String) { self.text = text }
 
     var body: some View {
-        Text(text.uppercased())
-            .font(.ui(.caption2).weight(.semibold).monospaced())
-            .tracking(0.9)
+        Text(text)
+            .font(.ui(11, weight: .semibold))
             .foregroundStyle(Theme.muted)
     }
+}
+
+/// What the sidebar stands on: on a Mac the system's frosted sidebar glass, which lets the desktop show through
+/// like Finder's and Mail's; on an iPhone a flat colour.
+struct SidebarBackground: View {
+    var body: some View {
+        #if os(macOS)
+        Glass().ignoresSafeArea()
+        #else
+        Theme.sidebar.ignoresSafeArea()
+        #endif
+    }
+
+    #if os(macOS)
+    private struct Glass: NSViewRepresentable {
+        func makeNSView(context: Context) -> NSVisualEffectView {
+            let v = NSVisualEffectView()
+            v.material = .sidebar
+            v.blendingMode = .behindWindow
+            v.state = .followsWindowActiveState
+            return v
+        }
+
+        func updateNSView(_ v: NSVisualEffectView, context: Context) {}
+    }
+    #endif
 }
 
 /// What a menu sits behind in a composer: an icon, the choice and a small chevron, with nothing drawn around

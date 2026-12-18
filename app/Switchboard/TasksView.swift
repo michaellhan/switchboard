@@ -41,7 +41,7 @@ struct Sidebar: View {
             list
             QuotaStrip(selected: current == .quota) { go(.quota) }
         }
-        .background(Theme.sidebar)
+        .background { SidebarBackground() }
         .taskDialogs(actions, store: store, showing: current, go: go)
         .onAppear {
             search = store.query
@@ -92,10 +92,9 @@ struct Sidebar: View {
                     .accessibilityLabel("Clear the search")
                 }
             }
-            .padding(.horizontal, 9)
-            .padding(.vertical, Theme.tap)
-            .background(Theme.bg.opacity(searching ? 1 : 0.6), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(searching ? Theme.faint : Theme.rule, lineWidth: 1))
+            .padding(.horizontal, 8)
+            .padding(.vertical, Theme.tap - 1)
+            .background(Theme.text.opacity(searching ? 0.09 : 0.06), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
             Menu {
                 Toggle("Show archived", isOn: $archived)
             } label: {
@@ -170,7 +169,7 @@ struct Sidebar: View {
                 Text("New task")
                 Spacer()
             }
-            .font(.ui(.callout).weight(.medium))
+            .font(.ui(13))
             .rowBackground(selected: current == .compose)
         }
         .buttonStyle(.plain)
@@ -241,21 +240,30 @@ struct Sidebar: View {
     private func row(_ t: TaskItem, now: Double) -> some View {
         Group {
         Button { go(.task(t.id)) } label: {
-            HStack(alignment: .top, spacing: 9) {
-                let needs = store.needsYou(t.id)
-                Lamp(color: needs ? Theme.warn : Tint.task(t), live: needs || (t.isLive && t.status != "queued")).padding(.top, 5)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(t.title).font(.ui(.callout)).foregroundStyle(Theme.text).lineLimit(1)
-                    Text("\(Multi.tag(t))\(needs ? "Needs you" : Names.status[t.status] ?? t.status) · \(t.place) · \(When.ago(t.updatedAt, now: now))")
-                        .font(.ui(.caption))
-                        .foregroundStyle(Theme.muted)
-                        .lineLimit(1)
+            // One line, as other harnesses list their chats: the title, and how long ago on the right. A light shows
+            // only what wants attention (running, waiting on you, failed); the rest of the status is in the tooltip.
+            let needs = store.needsYou(t.id)
+            let lit = needs || t.isLive || ["failed", "deploy_failed"].contains(t.status)
+            let status = "\(Multi.tag(t))\(needs ? "Needs you" : Names.status[t.status] ?? t.status) · \(t.place) · \(When.ago(t.updatedAt, now: now))"
+            HStack(spacing: 8) {
+                Group {
+                    if lit { Lamp(color: needs ? Theme.warn : Tint.task(t), live: needs || (t.isLive && t.status != "queued"), size: 7) }
                 }
-                Spacer(minLength: 0)
+                .frame(width: 7)
+                Text(t.title).font(.ui(13)).foregroundStyle(Theme.text).lineLimit(1)
+                Spacer(minLength: 4)
                 AutomationBadge(task: t.id)
+                Text(When.short(t.updatedAt, now: now))
+                    .font(.ui(11).monospacedDigit())
+                    .foregroundStyle(Theme.faint)
+                    .lineLimit(1)
+                    .fixedSize()
                 if t.group != nil { Color.clear.frame(width: 22, height: 1) }
             }
             .rowBackground(selected: current == .task(t.id))
+            .help(status)
+            .accessibilityElement(children: .combine)
+            .accessibilityValue(status)
         }
         .buttonStyle(.plain)
         .overlay(alignment: .trailing) { MultiChevron(task: t, showing: current) }
@@ -286,14 +294,14 @@ struct Sidebar: View {
 private extension View {
     func rowBackground(selected: Bool) -> some View {
         self.padding(.horizontal, 9)
-            .padding(.vertical, 7)
+            .padding(.vertical, 6)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(selected ? Theme.rule : Color.clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .background(selected ? Theme.selection : Color.clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 
     func sectionSpacing() -> some View {
-        self.padding(.horizontal, 9).padding(.top, 16).padding(.bottom, 5)
+        self.padding(.horizontal, 9).padding(.top, 14).padding(.bottom, 4)
     }
 }
 
@@ -317,8 +325,8 @@ struct QuotaStrip: View {
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
-            .background(selected ? Theme.rule.opacity(0.6) : Color.clear)
-            .overlay(alignment: .top) { Rectangle().fill(Theme.rule).frame(height: 1) }
+            .background(selected ? Theme.selection : Color.clear)
+            .overlay(alignment: .top) { Divider() }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -707,7 +715,7 @@ struct TaskDetailView: View {
         HStack(alignment: .top, spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
                 if !compact {
-                    Text(t.title).font(.ui(15, weight: .semibold)).lineLimit(1).truncationMode(.tail).titleBarWords().help(t.title)
+                    Text(t.title).font(.ui(14, weight: .semibold)).lineLimit(1).truncationMode(.tail).titleBarWords().help(t.title)
                 }
                 HStack(spacing: 6) {
                     Lamp(color: Tint.task(t), live: t.isLive && t.status != "queued")
@@ -715,7 +723,7 @@ struct TaskDetailView: View {
                     AutomationMark(task: t.id)
                     InsightSharedMark(panel: insight)
                 }
-                .font(.ui(12.5))
+                .font(.ui(12))
                 .foregroundStyle(Theme.muted)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -758,9 +766,11 @@ struct TaskDetailView: View {
                 }
             }
         }
-        .frame(maxWidth: Theme.column)
-        .padding(.horizontal, gutter)
-        .padding(.top, compact ? 6 : 14)
+        // Across the whole pane, title on the left and actions on the right, as a window's toolbar sits; the
+        // conversation under it keeps its reading width.
+        .padding(.leading, gutter)
+        .padding(.trailing, compact ? gutter : 14)
+        .padding(.top, compact ? 6 : 12)
         .padding(.bottom, compact ? 6 : 10)
         .frame(maxWidth: .infinity)
         .actsAsTitleBar()
@@ -785,12 +795,12 @@ struct TaskDetailView: View {
     private func sub(_ t: TaskItem) -> AttributedString {
         var out = AttributedString(Names.status[t.status] ?? t.status)
         out.swiftUI.foregroundColor = Theme.text
-        out.swiftUI.font = .ui(12.5, weight: .medium)
+        out.swiftUI.font = .ui(12, weight: .medium)
         var dot = AttributedString(" · ")
         dot.swiftUI.foregroundColor = Theme.muted.opacity(0.5)
         if let v = t.vendor {
             var model = AttributedString(t.model.map { " " + $0 } ?? "")
-            model.swiftUI.font = .ui(11.5, design: .monospaced)
+            model.swiftUI.font = .ui(11, design: .monospaced)
             out += dot + AttributedString(Names.vendor(v, store.state)) + model
         }
         // What it has used so far: "12m · 48k tokens · $0.12".

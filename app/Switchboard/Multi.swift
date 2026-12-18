@@ -419,7 +419,7 @@ struct MultiSubRows: View {
                         .padding(.trailing, 9)
                         .padding(.vertical, 6)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(showing == .task(id) ? Theme.rule : Color.clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .background(showing == .task(id) ? Theme.selection : Color.clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                         .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                     }
                     .buttonStyle(.plain)
