@@ -1,20 +1,23 @@
 // Names for tasks. The user's own name (tasks.title) always wins; otherwise a short name made from what was asked
 // and the latest messages (tasks.auto_title), and the prompt's first line only until that exists.
-export const MAX_TITLE = 60;
+export const MAX_TITLE = 32; // list rows are narrow: a name has to fit whole, not end in an ellipsis
 
 const FILLER = /^(?:(?:hey|hi|hello|ok|okay|so|and|also|please|pls|can|could|would|will)\s+(?:you\s+)?)+(?:please\s+)?/i;
 
-/** A name without any model: the first real sentence of the text, with greetings and filler dropped, cut at a word. */
+/** A name without any model: the first real sentence with greetings and filler dropped, kept to a few words that fit a row. */
 export function plainTitle(text: string): string {
   const line = text.split('\n').map((l) => l.replace(/^[#>*\-\d.)\s]+/, '').trim()).find((l) => l.length > 2) ?? '';
   let s = line.replace(/https?:\/\/\S+/g, (u) => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return ''; } })
     .replace(/@\S+/g, (m) => m.slice(1)).replace(FILLER, '').replace(/\s+/g, ' ').trim();
-  s = s.split(/(?<=[.!?])\s/)[0].replace(/[.!?:;,\s]+$/, '');
+  s = s.split(/(?<=[.!?])\s|\s[-–—]\s|[,;:]\s/)[0].replace(/[.!?:;,\s]+$/, '');
   if (!s) return line.slice(0, MAX_TITLE);
   s = s[0].toUpperCase() + s.slice(1);
   if (s.length <= MAX_TITLE) return s;
-  const cut = s.slice(0, MAX_TITLE + 1), sp = cut.lastIndexOf(' ');
-  return (sp > 25 ? cut.slice(0, sp) : s.slice(0, MAX_TITLE)).replace(/[\s,;:\-–]+$/, '') + '…';
+  // Whole words only, no ellipsis: "Naming of chats should get" reads better than "Naming of chats shoul…".
+  const words = s.split(' ');
+  let out = words[0].slice(0, MAX_TITLE);
+  for (const w of words.slice(1)) { if ((out + ' ' + w).length > MAX_TITLE) break; out += ' ' + w; }
+  return out.replace(/\s+(?:a|an|the|of|to|in|on|for|and|or|but|is|are|that|with|when|if|it|my|i)$/i, '');
 }
 
 /** What a model says back, reduced to a usable name (or null when it is not one). */
@@ -22,12 +25,12 @@ export function cleanTitle(raw: string): string | null {
   let s = String(raw ?? '').trim();
   try { const j = JSON.parse(s); if (j && typeof j.title === 'string') s = j.title; } catch {}
   s = s.split('\n')[0].replace(/^(?:title|name)\s*:\s*/i, '').replace(/^["'“”‘’`*#\s]+|["'“”‘’`*\s]+$/g, '').replace(/\.+$/, '').replace(/\s+/g, ' ').trim();
-  if (s.length < 3 || s.length > 90) return null;
-  return s.length > MAX_TITLE ? s.slice(0, MAX_TITLE).replace(/\s+\S*$/, '') + '…' : s;
+  if (s.length < 3 || s.length > 120) return null;
+  return s.length > MAX_TITLE ? s.split(' ').reduce((o, w) => ((o + ' ' + w).trim().length <= MAX_TITLE ? (o + ' ' + w).trim() : o), '') || null : s;
 }
 
-export const TITLE_SYSTEM = `You name chats in a task manager for a software developer. Reply with only the name: 2 to 7 words, under ${MAX_TITLE} characters, no quotes, no trailing period.
-Say what the work is, specifically (the thing being changed or asked about), not how it is phrased. Lead with the subject; use a verb only when it helps ("Fix login redirect loop", "Dictation mic in composer", "Why the deploy is slow").
+export const TITLE_SYSTEM = `You name chats in a task manager for a software developer. Reply with only the name: 2 to 4 words, at most ${MAX_TITLE} characters (it must fit a narrow list row whole), no quotes, no trailing period.
+Say what the work is, specifically (the thing being changed or asked about), not how it is phrased. Lead with the subject; use a verb only when it helps ("Fix login loop", "Composer mic", "Slow deploy").
 When there are later messages, name what the chat is about now, but keep the earlier name if the topic has not really changed.`;
 
 /** The text a model names a task from: the ask, the later messages, and the name so far. */
