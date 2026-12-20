@@ -19,6 +19,7 @@
 <title>Switchboard</title>
 <link rel="stylesheet" href="/web/control.css">
 <link rel="stylesheet" href="/web/accounts.css">
+<link rel="stylesheet" href="/web/devices.css">
 <style>
   /* Same look as the Mac and iPhone apps (app/Switchboard/Theme.swift): warm neutral surfaces, ink buttons,
      and colour only for the vendors' lines and for status lamps. */
@@ -620,6 +621,7 @@ function saveToken(e) {
   e.preventDefault();
   localStorage.sbToken = $('tok').value.trim();
   loadTasks();
+  if (window.refreshDevices) refreshDevices();
 }
 
 let lastState = null, lastTasks = null;
@@ -974,13 +976,16 @@ function drawQuota() {
       ? `${e.models.length} model${e.models.length === 1 ? '' : 's'} on ${esc(e.hosts.join(', '))}` + (e.cap != null ? ` · $${e.spent.toFixed(2)} of $${e.cap} this month` : '')
       : (e.cap != null ? 'Waiting for its API key' : 'No model downloaded yet'))
     + (e.planned.length ? ` · ${e.planned.length} larger models listed for a Mac with more memory` : '')}</small></div>`).join('');
-  const macs = ((lastTasks || {}).workers || []).map((w) => {
-    const fresh = lastTasks.now - w.seenAt < 120;
-    return `<div><span class="jack">${lamp(fresh ? 'var(--ok)' : 'var(--faint)')}<b>${esc(w.host)}</b></span><small>${fresh
-      ? `${(w.vendors || []).map(name).join(', ') || 'No vendor signed in'} · ${(w.running || []).length} of ${w.maxRunning} running · load ${esc(w.load)}`
-      : `Offline, last seen ${ago(w.seenAt, lastTasks.now)}`}</small></div>`;
-  }).join('');
   const costs = s.costs || [];
+  const devsBlock = window.devicesHTML ? devicesHTML() : (() => {
+    const macs = ((lastTasks || {}).workers || []).map((w) => {
+      const fresh = lastTasks.now - w.seenAt < 120;
+      return `<div><span class="jack">${lamp(fresh ? 'var(--ok)' : 'var(--faint)')}<b>${esc(w.host)}</b></span><small>${fresh
+        ? `${(w.vendors || []).map(name).join(', ') || 'No vendor signed in'} · ${(w.running || []).length} of ${w.maxRunning} running · load ${esc(w.load)}`
+        : `Offline, last seen ${ago(w.seenAt, lastTasks.now)}`}</small></div>`;
+    }).join('');
+    return `<div class="label">Devices</div><div class="rows">${macs || '<div class="dim">No workers have checked in yet.</div>'}</div>`;
+  })();
   setHTML($('p-quota'), `<div class="head"><h1>Quota and routing</h1><button class="quiet" onclick="readNow(this)">Read now</button></div>
     <div class="vendors">${cards}</div>
     <p class="dim">With more than one Claude or Codex account, each task goes to the one with the most room and moves to another when one hits its limit. Antigravity can only keep one.</p>
@@ -992,7 +997,7 @@ function drawQuota() {
       : 'Typical quota use per task: learning from the first tasks.'}</p>
     ${extras ? `<div class="label">Extra models</div><div class="rows">${extras}</div>` : ''}
     ${uncSettings(s.uncensored)}
-    <div class="label">Macs</div><div class="rows">${macs || '<div class="dim">No workers have checked in yet.</div>'}</div>`);
+    ${devsBlock}`);
 }
 // Which model the Uncensored switch's Auto choice runs on: one default, and a different one for some kinds.
 const KIND_NAME = { quick_edit: 'Quick edit', long_build: 'Long build', ui: 'UI', ui_browser: 'UI with a browser', ios: 'iOS' };
@@ -1942,16 +1947,37 @@ function route() {
   loadDetail();
   if (!open) typeHere(); // a task's box takes the keyboard once it is there (drawReply)
 }
+// One-tap pairing from a QR code or link (#pair=XXXX-XXXX): exchange the single-use code for the daemon token.
+async function redeemHashPair() {
+  const m = location.hash.match(/^#pair=([A-Za-z0-9_-]{8,64})$/);
+  if (!m) return false;
+  history.replaceState(null, '', location.pathname + location.search);
+  try {
+    const r = await fetch(`/api/devices/join/${encodeURIComponent(m[1])}/redeem`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+    const body = await r.json();
+    if (!r.ok || !body.token) throw new Error(body.error || 'Could not pair this device');
+    localStorage.sbToken = body.token;
+    return true;
+  } catch (e) {
+    tell(e.message || 'That pairing link expired or was already used.');
+    return false;
+  }
+}
 history.scrollRestoration = 'manual';
 addEventListener('hashchange', route);
 $('result').innerHTML = HINT;
 $('task').value = localStorage.sbDraftNew || '';
 preview();
-route();
-load();
-loadTasks();
+(async () => {
+  await redeemHashPair();
+  route();
+  load();
+  loadTasks();
+  if (window.refreshDevices) refreshDevices();
+})();
 setInterval(load, 60000);
 setInterval(() => { if (!document.hidden) loadTasks(); }, 4000);
+setInterval(() => { if (!document.hidden && location.hash === '#quota' && window.refreshDevices) refreshDevices(); }, 10000);
 // A running task is followed more closely than the list.
 setInterval(() => { if (!document.hidden && open && openLive) loadDetail(); }, 1500);
 </script>
@@ -1965,5 +1991,6 @@ setInterval(() => { if (!document.hidden && open && openLive) loadDetail(); }, 1
 <script src="/web/more.js"></script>
 <script src="/web/commands.js"></script>
 <script src="/web/accounts.js"></script>
+<script src="/web/devices.js"></script>
 </body>
 </html>

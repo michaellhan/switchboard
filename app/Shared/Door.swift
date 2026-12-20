@@ -2,11 +2,11 @@ import CryptoKit
 import Foundation
 import Security
 
-// How this device reaches the daemon. A Mac talks to it over the tailnet, with the shared token. An iPhone does that
-// once, to hand over a public key; from then on it goes through the daemon's door (src/features/gate.ts), a public
-// https address that answers only requests signed with the key, so Tailscale can be off. The private half is made in
-// the Secure Enclave and can't leave it. A second key there signs what needs Face ID or the passcode; only the app
-// itself can ask for that, so the widgets and the share sheet carry the first key alone.
+// How this device reaches the daemon. Over the tailnet it uses the shared token. Once it has handed a public key
+// over the tailnet, it can also reach the daemon through the door (src/features/gate.ts) — a public https address
+// that answers only requests signed with that key, so iPhones, iPads and Macs all work even with Tailscale off.
+// On iOS/iPadOS the private keys live in the Secure Enclave; on macOS they live in the login Keychain and
+// sensitive actions ask for Touch ID or your Mac password.
 //
 // Everything the app and its extensions send goes through SBNet.send.
 
@@ -15,7 +15,6 @@ enum SBNet {
     static func send(_ path: String, method: String = "GET", body: Data? = nil, type: String? = nil, to c: SBCredentials,
                      timeout: TimeInterval = 15, progress: (@Sendable (Double) -> Void)? = nil) async throws -> (Data, Int) {
         let call = Call(path: path, method: method, body: body, type: type, timeout: timeout, progress: progress)
-        #if os(iOS)
         guard let door = Door.saved, door.server == c.server else { return try await plain { try await direct(call, c) } }
         // The tailnet goes first only while it is known to work and the door is known not to.
         if Door.state.tailnetFirst {
@@ -38,16 +37,11 @@ enum SBNet {
                 return answer
             } catch is Missed { throw e.error }
         }
-        #else
-        return try await plain { try await direct(call, c) }
-        #endif
     }
 
     /// What to say when nothing could be reached.
     static func unreachable(_ e: URLError) -> String {
-        #if os(iOS)
         if Door.saved != nil { return "Can't reach switchboard (\(e.localizedDescription))" }
-        #endif
         return "Can't reach switchboard (\(e.localizedDescription)) Is this device on Tailscale?"
     }
 
@@ -127,10 +121,9 @@ private final class Watch: NSObject, URLSessionTaskDelegate, @unchecked Sendable
     }
 }
 
-#if os(iOS)
 enum Door {
-    /// What this device keeps about the door. The keys are the Secure Enclave's own sealed copies: no use on any
-    /// other device, or to anyone who reads this file.
+    /// What this device keeps about the door. On iOS/iPadOS `key` and `presence` are the Secure Enclave's sealed
+    /// copies; on macOS they are Keychain account tags pointing at P256 keys stored in the login Keychain.
     struct Saved: Codable, Equatable {
         /// The daemon this belongs to, as the app knows it.
         let server: String
@@ -140,19 +133,21 @@ enum Door {
         let presence: Data?
     }
 
+    private static var defaults: UserDefaults { SBShared.defaults ?? .standard }
+
     static var saved: Saved? {
-        get { SBShared.defaults?.data(forKey: "door").flatMap { try? JSONDecoder().decode(Saved.self, from: $0) } }
-        set { SBShared.defaults?.set(newValue.flatMap { try? JSONEncoder().encode($0) }, forKey: "door") }
+        get { defaults.data(forKey: "door").flatMap { try? JSONDecoder().decode(Saved.self, from: $0) } }
+        set { defaults.set(newValue.flatMap { try? JSONEncoder().encode($0) }, forKey: "door") }
     }
 
-    /// The Mac took this device off its list. The app clears the address and the token the next time it looks.
+    /// The daemon took this device off its list. The app clears the address and the token the next time it looks.
     static var removed: Bool {
-        get { SBShared.defaults?.bool(forKey: "doorRemoved") ?? false }
-        set { SBShared.defaults?.set(newValue, forKey: "doorRemoved") }
+        get { defaults.bool(forKey: "doorRemoved") }
+        set { defaults.set(newValue, forKey: "doorRemoved") }
     }
 
-    /// Set by the app: asks for Face ID or the passcode, then returns what signs with the second key. `again` asks
-    /// even if that was confirmed a moment ago.
+    /// Set by the app: asks for Face ID / Touch ID / password, then returns what signs with the second key. `again`
+    /// asks even if that was confirmed a moment ago.
     static var unlock: (@Sendable (_ key: Data, _ reason: String, _ again: Bool) async throws -> @Sendable (Data) throws -> Data)?
 
     /// What is true for this run only.
@@ -187,8 +182,7 @@ enum Door {
             req.cachePolicy = .reloadIgnoringLocalCacheData
             for (k, v) in ["x-sb-device": door.id, "x-sb-time": time, "x-sb-nonce": nonce, "x-sb-body": hash] { req.setValue(v, forHTTPHeaderField: k) }
             do {
-                let key = try SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: door.key)
-                req.setValue(try key.signature(for: text).derRepresentation.base64EncodedString(), forHTTPHeaderField: "x-sb-sig")
+                req.setValue(try signMain(door.key, for: text).base64EncodedString(), forHTTPHeaderField: "x-sb-sig")
             } catch {
                 // Not unlocked yet since it started, or a backup put on another device: the key stayed behind.
                 state.stale = true
@@ -201,7 +195,7 @@ enum Door {
                     // The Secure Enclave didn't take an earlier confirmation (TKError -5, LAError -10): ask once more.
                     guard !askedAgain, let unlock, let sealed = door.presence else {
                         let e = error as NSError
-                        throw SBError(message: "This phone's key didn't accept Face ID, so nothing was sent. Try again, or make a new key in Settings with Tailscale on. (\(e.domain) \(e.code))")
+                        throw SBError(message: "This device's key didn't accept confirmation, so nothing was sent. Try again, or make a new key in Settings with Tailscale on. (\(e.domain) \(e.code))")
                     }
                     askedAgain = true
                     prove = try await unlock(sealed, why, true)
@@ -219,7 +213,7 @@ enum Door {
                 state.offset = now - Date().timeIntervalSince1970
             case 403 where prove == nil:
                 guard let reason = said()["presence"] as? String, let sealed = door.presence else { return (data, code) }
-                guard let unlock else { throw SBError(message: "This needs Face ID. Open Switchboard to do it.") }
+                guard let unlock else { throw SBError(message: "This needs your approval. Open Switchboard to do it.") }
                 why = reason
                 prove = try await unlock(sealed, reason, false)
             case 404 where data.isEmpty:
@@ -230,7 +224,7 @@ enum Door {
                 forget()
                 removed = true
                 SBShared.credentials = SBCredentials()
-                throw SBError(message: "This device was removed from switchboard. Pair it again from Settings on your Mac.")
+                throw SBError(message: "This device was removed from switchboard. Pair it again from Settings on another device.")
             case 502, 503, 504:
                 // Answered by what stands in front of the door, or while the daemon restarts.
                 if call.repeatable { throw SBNet.Missed(error: URLError(.cannotConnectToHost), sent: true) }
@@ -247,32 +241,69 @@ enum Door {
         saved = nil
         state.tailnetFirst = false
         state.stale = false
+        #if os(macOS)
+        macKeychainSet("door.key", nil)
+        macKeychainSet("door.presence", nil)
+        #endif
     }
 
     /// Hands this device's public keys to the daemon, over the tailnet. Returns whether the door is open to it now;
     /// false when the daemon has no door.
-    static func enrol(_ c: SBCredentials, name: String) async throws -> Bool {
-        typealias Key = SecureEnclave.P256.Signing.PrivateKey
+    static func enrol(_ c: SBCredentials, name: String, platform: String) async throws -> Bool {
         let old = saved?.server == c.server ? saved : nil
-        // The same key again when it still works here, so the Mac's list keeps one line for this device.
+        #if os(iOS)
+        typealias Key = SecureEnclave.P256.Signing.PrivateKey
+        // The same key again when it still works here, so the daemon's list keeps one line for this device.
         let kept = old.flatMap { try? Key(dataRepresentation: $0.key) }.flatMap { (try? $0.signature(for: Data("sb1".utf8))) == nil ? nil : $0 }
         let key = try kept ?? make([.privateKeyUsage])
-        // Without a passcode on the phone there is no such key; it is tried again the next time.
+        // Without a passcode on the device there is no such key; it is tried again the next time.
         let presence = (kept == nil ? nil : old?.presence).flatMap { try? Key(dataRepresentation: $0) } ?? (try? make(presenceFlags))
-        var body: [String: Any] = ["key": key.publicKey.derRepresentation.base64EncodedString(), "name": name]
-        if let presence { body["presence"] = presence.publicKey.derRepresentation.base64EncodedString() }
+        let pubKey = key.publicKey.derRepresentation.base64EncodedString()
+        let pubPresence = presence?.publicKey.derRepresentation.base64EncodedString()
+        let savedKey = key.dataRepresentation
+        let savedPresence = presence?.dataRepresentation
+        #else
+        let kept = old.flatMap { _ in macKeychainGet("door.key") }.flatMap { try? P256.Signing.PrivateKey(rawRepresentation: $0) }
+        let key = kept ?? P256.Signing.PrivateKey()
+        let keptPresence = kept == nil ? nil : macKeychainGet("door.presence").flatMap { try? P256.Signing.PrivateKey(rawRepresentation: $0) }
+        let presence = keptPresence ?? P256.Signing.PrivateKey()
+        let pubKey = key.publicKey.derRepresentation.base64EncodedString()
+        let pubPresence: String? = presence.publicKey.derRepresentation.base64EncodedString()
+        let savedKey = Data("door.key".utf8)
+        let savedPresence: Data? = Data("door.presence".utf8)
+        #endif
+
+        var body: [String: Any] = ["key": pubKey, "name": name, "platform": platform]
+        if let pubPresence { body["presence"] = pubPresence }
         let (data, code) = try await SBNet.overTailnet("/api/gate/devices", method: "POST", body: try JSONSerialization.data(withJSONObject: body), type: "application/json", to: c)
         let said = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
-        // Removed on the Mac, yet here with the token: a key of its own starts over.
+        // Removed on the daemon, yet here with the token: a key of its own starts over.
         if code == 410 { forget(); return false }
         guard code == 200, said["on"] as? Bool == true, let id = said["id"] as? String, let url = said["url"] as? String, url.hasPrefix("https://") else { return false }
-        saved = Saved(server: c.server, url: url, id: id, key: key.dataRepresentation, presence: presence?.dataRepresentation)
+        #if os(macOS)
+        macKeychainSet("door.key", key.rawRepresentation)
+        macKeychainSet("door.presence", presence.rawRepresentation)
+        #endif
+        saved = Saved(server: c.server, url: url, id: id, key: savedKey, presence: savedPresence)
         removed = false
         state.stale = false
         return true
     }
 
-    /// Usable while the phone is locked, once it has been unlocked since it started: a widget and Deny need that.
+    private static func signMain(_ keyData: Data, for text: Data) throws -> Data {
+        #if os(iOS)
+        return try SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: keyData).signature(for: text).derRepresentation
+        #else
+        let account = String(decoding: keyData, as: UTF8.self)
+        guard let raw = macKeychainGet(account.isEmpty ? "door.key" : account) else {
+            throw SBError(message: "Missing signing key.")
+        }
+        return try P256.Signing.PrivateKey(rawRepresentation: raw).signature(for: text).derRepresentation
+        #endif
+    }
+
+    #if os(iOS)
+    /// Usable while the device is locked, once it has been unlocked since it started: a widget and Deny need that.
     private static func make(_ flags: SecAccessControlCreateFlags) throws -> SecureEnclave.P256.Signing.PrivateKey {
         try SecureEnclave.P256.Signing.PrivateKey(accessControl: access(flags))
     }
@@ -285,5 +316,30 @@ enum Door {
         guard let a = SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly, flags, nil) else { throw SBError(message: "This device couldn't make a key.") }
         return a
     }
+    #else
+    static func macKeychainGet(_ account: String) -> Data? {
+        let q: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "com.mhan.switchboard.door",
+            kSecAttrAccount as String: account,
+            kSecReturnData as String: true,
+        ]
+        var out: AnyObject?
+        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess else { return nil }
+        return out as? Data
+    }
+
+    static func macKeychainSet(_ account: String, _ data: Data?) {
+        let base: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "com.mhan.switchboard.door",
+            kSecAttrAccount as String: account,
+        ]
+        SecItemDelete(base as CFDictionary)
+        guard let data else { return }
+        var q = base
+        q[kSecValueData as String] = data
+        SecItemAdd(q as CFDictionary, nil)
+    }
+    #endif
 }
-#endif

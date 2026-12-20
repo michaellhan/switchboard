@@ -21,12 +21,14 @@ const ROUTES: Record<string, RegExp> = {
     'state', 'models', 'route', 'files', 'prompts', 'shares', 'memory', 'links', 'insight/usage', 'push/status',
     'tasks', 'tasks/guess', 'tasks/\\d+', 'tasks/\\d+/(?:diff|export|live)', 'uploads/\\d+', 'multi/suggest', 'multi/\\d+',
     'automations', 'automations/(?:schedules|chains|watchers)/\\d+(?:/history)?', 'accounts/signin/[\\w-]{36}', 'dictate/names',
+    'devices/all',
   ].join('|')})$`),
   POST: new RegExp(`^/api/(?:${[
     'tasks', 'tasks/\\d+/(?:rename|pin|archive|delete|fork|retry|message|unqueue|hurry|mode|model|cancel|share)', 'uploads',
     'approvals/\\d+/decide', 'questions/\\d+/answer', 'prompts', 'prompts/\\d+/delete', 'refresh', 'settings/uncensored',
     'memory', 'memory/\\d+(?:/delete)?', 'shares/[\\w-]+/unshare', 'multi/\\d+/(?:use|go|discard|retry)', 'hold/\\d+/(?:finish|discard)',
     'devices', 'devices/remove', 'devices/activity', 'devices/activity/end', 'push/test',
+    'devices/worker/[\\w.-]+(?:/remove)?',
     'automations/(?:schedules|templates|chains|watchers)', 'automations/chains/then', 'automations/(?:schedules|templates|chains|watchers)/\\d+(?:/\\w+)?',
     'accounts/signin', 'accounts/signin/[\\w-]{36}/(?:code|cancel)', 'dictate',
   ].join('|')})$`),
@@ -47,7 +49,7 @@ export function needsPresence(path: string, body: any): string | null {
 }
 
 // --- devices -----------------------------------------------------------------------
-export interface Device { id: string; name: string; key: string; presence: string | null; push: string | null; created_at: number; seen_at: number | null; removed_at: number | null }
+export interface Device { id: string; name: string; platform: string | null; key: string; presence: string | null; push: string | null; created_at: number; seen_at: number | null; removed_at: number | null }
 
 /** A P-256 public key (SPKI, base64) as the phone sends it; null for anything else. */
 export function publicKey(b64: unknown): KeyObject | null {
@@ -63,6 +65,7 @@ export class Devices {
   constructor(db: DatabaseSync) {
     this.db = db;
     db.exec('CREATE TABLE IF NOT EXISTS gate_devices (id TEXT PRIMARY KEY, name TEXT NOT NULL, key TEXT NOT NULL, presence TEXT, push TEXT, created_at INTEGER NOT NULL, seen_at INTEGER, removed_at INTEGER)');
+    try { db.exec('ALTER TABLE gate_devices ADD COLUMN platform TEXT'); } catch {}
   }
   get(id: string) { return this.db.prepare('SELECT * FROM gate_devices WHERE id=?').get(id) as unknown as Device | undefined; }
   list() { return this.db.prepare('SELECT * FROM gate_devices WHERE removed_at IS NULL ORDER BY created_at').all() as unknown as Device[]; }
@@ -72,9 +75,10 @@ export class Devices {
     if (!k || (b?.presence != null && !p)) return { error: 'key must be a P-256 public key', code: 400 };
     const id = keyId(k), was = this.get(id);
     if (was?.removed_at) return { error: 'this device was removed', code: 410 };
-    const name = String(b.name ?? '').replace(/\s+/g, ' ').trim().slice(0, 60) || 'iPhone';
-    this.db.prepare('INSERT INTO gate_devices (id, name, key, presence, created_at) VALUES (?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name, presence=excluded.presence')
-      .run(id, name, String(b.key), p ? String(b.presence) : null, now);
+    const name = String(b.name ?? '').replace(/\s+/g, ' ').trim().slice(0, 60) || 'Device';
+    const plat = typeof b.platform === 'string' && /^(ios|ipados|macos|android|web)$/i.test(b.platform.trim()) ? b.platform.trim().toLowerCase() : null;
+    this.db.prepare('INSERT INTO gate_devices (id, name, platform, key, presence, created_at) VALUES (?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name, platform=COALESCE(excluded.platform, gate_devices.platform), presence=excluded.presence')
+      .run(id, name, plat, String(b.key), p ? String(b.presence) : null, now);
     return { device: this.get(id)!, fresh: !was };
   }
   /** Shut out, and no more notifications either. */
@@ -217,7 +221,7 @@ export const gateFeature: Feature = {
     if (p !== '/api/gate' && !p.startsWith('/api/gate/')) return false;
     const devices = new Devices(ctx.db), on = !!cfg().port && !!cfg().url;
     if (req.method === 'GET' && p === '/api/gate') {
-      ctx.send(res, 200, { on, url: on ? cfg().url : null, devices: devices.list().map((d) => ({ id: d.id, name: d.name, createdAt: d.created_at, seenAt: d.seen_at, presence: !!d.presence })) });
+      ctx.send(res, 200, { on, url: on ? cfg().url : null, devices: devices.list().map((d) => ({ id: d.id, name: d.name, platform: d.platform ?? null, createdAt: d.created_at, seenAt: d.seen_at, presence: !!d.presence })) });
       return true;
     }
     if (req.method !== 'POST') return false;

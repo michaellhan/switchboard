@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# Add any remote Mac, Linux server, Linux desktop, or WSL machine to Switchboard over SSH.
+#
+#   bin/add-device user@host [name] [--server|--personal]
+#
+# Uses this machine's ~/.switchboard/client.json to mint a one-time join code (or falls back to
+# passing the connection details over SSH stdin), copies bin/join over, and runs it there.
+set -euo pipefail
+
+[ $# -ge 1 ] || { sed -n '2,7p' "$0"; exit 2; }
+TO="$1"; shift
+NAME=""
+ROLE="auto"
+for arg in "$@"; do
+  case "$arg" in
+    --server) ROLE="server" ;;
+    --personal) ROLE="personal" ;;
+    -*) echo "unknown flag: $arg" >&2; exit 2 ;;
+    *) [ -z "$NAME" ] && NAME="$arg" || { echo "unexpected arg: $arg" >&2; exit 2; } ;;
+  esac
+done
+
+DIR="$(cd "$(dirname "$0")" && pwd)"
+CFG="$HOME/.switchboard/client.json"
+[ -s "$CFG" ] || { echo "No $CFG on this machine." >&2; exit 1; }
+
+# Mint a one-time join code from the daemon when reachable so the shared token never touches a command line.
+CODE_LINE=$(/usr/bin/python3 -I - "$CFG" "$NAME" "$ROLE" <<'PY'
+import json, sys, urllib.request
+cfg = json.load(open(sys.argv[1]))
+url = cfg["url"].rstrip("/")
+tok = cfg.get("token", "")
+name, role = sys.argv[2], sys.argv[3]
+body = json.dumps({"kind": "worker", "name": name or None, "role": role}).encode()
+req = urllib.request.Request(url + "/api/devices/join", data=body, method="POST",
+                             headers={"content-type": "application/json", "x-sb-token": tok})
+try:
+    with urllib.request.urlopen(req, timeout=10) as r:
+        d = json.loads(r.read())
+        print(d["url"], d["code"])
+except Exception:
+    pass
+PY
+)
+
+if [ -n "$CODE_LINE" ]; then
+  read -r JOIN_URL JOIN_CODE <<< "$CODE_LINE"
+  ssh "$TO" "git config --global user.name '$(git config --global user.name)' 2>/dev/null; git config --global user.email '$(git config --global user.email)' 2>/dev/null" || true
+  exec ssh -t "$TO" "curl -fsSL '${JOIN_URL%/}/join/${JOIN_CODE}' | bash"
+fi
+
+# Fallback: copy client.json over stdin (never printed) and run bin/join directly.
+/usr/bin/python3 -I - "$CFG" "$NAME" "$ROLE" <<'PY' | ssh "$TO" 'umask 077; mkdir -p ~/.switchboard && cat > ~/.switchboard/client.json'
+import json, sys
+c = json.load(open(sys.argv[1]))
+out = {"url": c["url"], "token": c.get("token", "")}
+if sys.argv[2]: out["host"] = sys.argv[2]
+if sys.argv[3] in ("personal", "server"): out["role"] = sys.argv[3]
+print(json.dumps(out, indent=2))
+PY
+ssh "$TO" 'cat > ~/switchboard-join && chmod +x ~/switchboard-join' < "$DIR/join"
+exec ssh -t "$TO" '~/switchboard-join'

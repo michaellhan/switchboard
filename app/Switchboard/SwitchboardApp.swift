@@ -35,9 +35,7 @@ struct SwitchboardApp: App {
 
     init() {
         Notifier.shared.start()
-        #if os(iOS)
         Presence.shared.start()
-        #endif
         Surfaces.shared.start(Store.shared)
         #if os(macOS)
         MenuBar.poll()

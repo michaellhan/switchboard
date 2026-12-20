@@ -1,0 +1,390 @@
+#!/usr/bin/env bash
+# Universal Switchboard worker setup for macOS, Linux (Ubuntu/Debian/Fedora/Arch), and WSL.
+#
+#   curl -fsSL http://<daemon>:7788/join/<CODE> | bash    one-step join from Switchboard -> Devices -> Add device
+#   bin/join                                              install or update the worker on this machine
+#   bin/join signin                                       sign in to any missing tools (Tailscale, GitHub, Codex, Claude)
+#   bin/join check                                        show what is ready and what still needs sign-in
+#   bin/join add sites/countries ...                      clone projects this machine may work on
+#   bin/join sync                                         fast-forward every clone under ~/projects
+#   bin/join uninstall                                    stop and remove the worker service on this machine
+#
+# Safe to run again. Never prints tokens.
+set -euo pipefail
+
+OWNER="${SB_REPO_OWNER:-michaellhan}"
+SB="$HOME/projects/ai/switchboard"
+CFG_DIR="$HOME/.switchboard"
+CFG="$CFG_DIR/client.json"
+export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"
+
+say() { printf '\033[1m%s\033[0m\n' "$*"; }
+warn() { printf '\033[33m%s\033[0m\n' "$*" >&2; }
+
+detect_os() {
+  case "$(uname -s)" in
+    Darwin) echo "macos" ;;
+    Linux)
+      if [ -n "${WSL_DISTRO_NAME:-}" ] || grep -qi microsoft /proc/version 2>/dev/null; then
+        echo "wsl"
+      else
+        echo "linux"
+      fi ;;
+    *) echo "linux" ;;
+  esac
+}
+
+OS="$(detect_os)"
+DEFAULT_HOST="$(hostname -s 2>/dev/null || hostname | cut -d. -f1)"
+DEFAULT_HOST="$(printf '%s' "$DEFAULT_HOST" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9._-]/-/g')"
+[ -n "$DEFAULT_HOST" ] || DEFAULT_HOST="device"
+
+in_tailnet() { command -v tailscale >/dev/null 2>&1 && tailscale ip -4 >/dev/null 2>&1; }
+gh_ok() { command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; }
+claude_ok() { command -v claude >/dev/null 2>&1 && claude auth status 2>/dev/null | grep -q '"loggedIn": *true'; }
+codex_bin() {
+  if command -v codex >/dev/null 2>&1; then command -v codex
+  elif [ -x /Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex ]; then echo /Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex
+  else echo ""; fi
+}
+codex_ok() { local b; b="$(codex_bin)"; [ -n "$b" ] && "$b" login status >/dev/null 2>&1; }
+node24_ok() { command -v node >/dev/null 2>&1 && node -e 'process.exit(+process.versions.node.split(".")[0] >= 24 ? 0 : 1)' 2>/dev/null; }
+bwrap_ok() { [ "$OS" = "macos" ] || (command -v bwrap >/dev/null 2>&1 && bwrap --ro-bind / / --unshare-all --dev /dev --proc /proc unshare -Ur true >/dev/null 2>&1); }
+has_systemd() { [ "$OS" != "macos" ] && [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; }
+
+worker_running() {
+  if [ "$OS" = "macos" ]; then
+    launchctl print "gui/$(id -u)/local.switchboard-worker" >/dev/null 2>&1
+  elif has_systemd; then
+    systemctl is-active --quiet switchboard-worker 2>/dev/null || systemctl --user is-active --quiet switchboard-worker 2>/dev/null
+  else
+    [ -f "$CFG_DIR/worker.pid" ] && kill -0 "$(cat "$CFG_DIR/worker.pid" 2>/dev/null)" 2>/dev/null
+  fi
+}
+
+json_field() {
+  local key="$1" fallback="${2:-}"
+  if [ ! -s "$CFG" ]; then echo "$fallback"; return; fi
+  if command -v jq >/dev/null 2>&1; then jq -r ".$key // \"$fallback\"" "$CFG" 2>/dev/null || echo "$fallback"
+  elif command -v python3 >/dev/null 2>&1; then python3 -c "import json,sys; print(json.load(open(sys.argv[1])).get(sys.argv[2]) or sys.argv[3])" "$CFG" "$key" "$fallback" 2>/dev/null || echo "$fallback"
+  elif command -v node >/dev/null 2>&1; then node -e "const d=JSON.parse(require('fs').readFileSync(process.argv[1],'utf8')); console.log(d[process.argv[2]]||process.argv[3])" "$CFG" "$key" "$fallback" 2>/dev/null || echo "$fallback"
+  else echo "$fallback"; fi
+}
+
+redeem_code() {
+  [ -n "${SB_JOIN_CODE:-}" ] && [ -n "${SB_JOIN_URL:-}" ] || return 0
+  say "Connecting to Switchboard"
+  local want_host="${SB_JOIN_NAME:-$DEFAULT_HOST}"
+  local tmp; tmp="$(mktemp)"
+  trap 'rm -f "$tmp"' RETURN
+  local http_code
+  http_code="$(curl -sS -o "$tmp" -w '%{http_code}' -X POST \
+    -H 'content-type: application/json' \
+    -d "{\"host\":\"$want_host\"}" \
+    "${SB_JOIN_URL%/}/api/devices/join/${SB_JOIN_CODE}/redeem")"
+  if [ "$http_code" != "200" ]; then
+    echo "Could not redeem setup code (HTTP $http_code): $(cat "$tmp")" >&2
+    exit 1
+  fi
+  umask 077
+  mkdir -p "$CFG_DIR"
+  local default_role="personal"
+  if [ "$OS" = "linux" ] && [ -z "${DISPLAY:-}" ] && [ -z "${WAYLAND_DISPLAY:-}" ]; then default_role="server"; fi
+  if command -v python3 >/dev/null 2>&1; then
+    python3 - "$tmp" "$CFG" "$want_host" "${SB_JOIN_ROLE:-auto}" "$default_role" <<'PY'
+import json, os, sys
+src, dst, fallback_host, want_role, def_role = sys.argv[1:6]
+d = json.load(open(src))
+cur = {}
+if os.path.exists(dst):
+    try: cur = json.load(open(dst))
+    except Exception: cur = {}
+host = d.get("host") or fallback_host
+role = d.get("role") if d.get("role") in ("personal", "server") else (want_role if want_role in ("personal", "server") else def_role)
+cur.update({"url": d["url"], "token": d.get("token", ""), "host": host, "role": role})
+with open(dst + ".tmp", "w") as f:
+    json.dump(cur, f, indent=2); f.write("\n")
+os.chmod(dst + ".tmp", 0o600)
+os.replace(dst + ".tmp", dst)
+PY
+  elif command -v node >/dev/null 2>&1; then
+    node - "$tmp" "$CFG" "$want_host" "${SB_JOIN_ROLE:-auto}" "$default_role" <<'JS'
+const fs = require('fs');
+const [src, dst, fallbackHost, wantRole, defRole] = process.argv.slice(2);
+const d = JSON.parse(fs.readFileSync(src, 'utf8'));
+let cur = {};
+try { cur = JSON.parse(fs.readFileSync(dst, 'utf8')); } catch {}
+const host = d.host || fallbackHost;
+const role = ['personal', 'server'].includes(d.role) ? d.role : ['personal', 'server'].includes(wantRole) ? wantRole : defRole;
+Object.assign(cur, { url: d.url, token: d.token || '', host, role });
+fs.writeFileSync(dst + '.tmp', JSON.stringify(cur, null, 2) + '\n', { mode: 0o600 });
+fs.renameSync(dst + '.tmp', dst);
+JS
+  elif command -v jq >/dev/null 2>&1; then
+    jq --arg h "$want_host" --arg r "${SB_JOIN_ROLE:-$default_role}" \
+      '{url: .url, token: (.token // ""), host: (.host // $h), role: (if (.role == "personal" or .role == "server") then .role elif ($r == "personal" or $r == "server") then $r else "'"$default_role"'" end)}' \
+      "$tmp" > "$CFG.tmp" && chmod 600 "$CFG.tmp" && mv "$CFG.tmp" "$CFG"
+  else
+    echo "Need python3, node, or jq to save $CFG" >&2; exit 1
+  fi
+  echo "  saved $CFG as $(json_field host "$want_host") ($(json_field role "$default_role"))"
+}
+
+check() {
+  local left=0 name
+  name="$(json_field host "$DEFAULT_HOST")"
+  row() { if eval "$2" >/dev/null 2>&1; then echo "  ok       $1"; else echo "  MISSING  $1:  $3"; left=1; fi; }
+  say "Device $name ($OS):"
+  row "daemon config" "test -s '$CFG'" "generate a join command in Switchboard -> Devices -> Add device"
+  row "Node 24+" "node24_ok" "install Node 24+ (brew install node on Mac, nodesource on Linux)"
+  row "sandbox" "bwrap_ok" "run bin/join again to configure bubblewrap"
+  row "Tailscale" "in_tailnet" "tailscale up --hostname=$name"
+  row "GitHub" "gh_ok" "gh auth login --hostname github.com --git-protocol https --web"
+  row "Claude" "claude_ok" "claude auth login"
+  row "Codex" "codex_ok" "codex login --device-auth"
+  row "switchboard" "test -d '$SB/.git'" "run bin/join again once git/GitHub works"
+  row "worker running" "worker_running" "run bin/join again"
+  return $left
+}
+
+clone_switchboard() {
+  mkdir -p "$(dirname "$SB")"
+  if [ -d "$SB/.git" ]; then
+    git -C "$SB" pull -q --ff-only 2>/dev/null || true
+    return 0
+  fi
+  if gh_ok; then
+    gh auth setup-git >/dev/null 2>&1 || true
+    gh repo clone "$OWNER/switchboard" "$SB" && return 0
+  fi
+  git clone "git@github.com:$OWNER/switchboard.git" "$SB" 2>/dev/null \
+    || git clone "https://github.com/$OWNER/switchboard.git" "$SB" 2>/dev/null \
+    || { warn "Could not clone $OWNER/switchboard yet (sign in to GitHub first, then re-run)."; return 1; }
+}
+
+install_macos() {
+  say "Checking macOS tools"
+  if ! node24_ok; then
+    if command -v brew >/dev/null 2>&1; then
+      say "Installing Node via Homebrew"
+      brew install node
+    else
+      warn "Node 24+ is required. Install Homebrew (https://brew.sh) and run: brew install node"
+      exit 1
+    fi
+  fi
+  if ! command -v claude >/dev/null 2>&1; then
+    say "Installing Claude Code"
+    curl -fsSL https://claude.ai/install.sh | bash || warn "Claude install skipped; you can install it later."
+  fi
+  if [ -z "$(codex_bin)" ] && command -v npm >/dev/null 2>&1; then
+    say "Installing Codex CLI"
+    npm install -g --silent @openai/codex || warn "Codex install skipped; you can install it later."
+  fi
+  clone_switchboard || return 0
+  local url host
+  url="$(json_field url "http://127.0.0.1:7788")"
+  host="$(json_field host "$DEFAULT_HOST")"
+  if [ -x "$SB/bin/install-client" ]; then
+    "$SB/bin/install-client" --url "$url" --host "$host" || true
+  fi
+  say "Starting launchd worker"
+  mkdir -p "$HOME/Library/LaunchAgents" "$HOME/Library/Logs"
+  local plist="$HOME/Library/LaunchAgents/local.switchboard-worker.plist"
+  sed "s#__HOME__#$HOME#g" "$SB/launchd/local.switchboard-worker.plist" > "$plist"
+  launchctl bootout "gui/$(id -u)/local.switchboard-worker" 2>/dev/null || true
+  launchctl bootstrap "gui/$(id -u)" "$plist"
+  if [ -x "$SB/bin/install-brain" ]; then
+    "$SB/bin/install-brain" || true
+  fi
+}
+
+install_linux_pkgs() {
+  if command -v apt-get >/dev/null 2>&1; then
+    export DEBIAN_FRONTEND=noninteractive
+    sudo apt-get update -q
+    sudo apt-get install -yq curl git ripgrep jq python3-venv build-essential imagemagick bubblewrap socat ca-certificates gnupg || true
+    if ! command -v gh >/dev/null 2>&1; then
+      curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg | sudo tee /etc/apt/keyrings/githubcli.gpg >/dev/null
+      sudo chmod go+r /etc/apt/keyrings/githubcli.gpg
+      echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli.gpg] https://cli.github.com/packages stable main" | sudo tee /etc/apt/sources.list.d/github-cli.list >/dev/null
+      sudo apt-get update -q && sudo apt-get install -yq gh
+    fi
+    if ! node24_ok; then
+      curl -fsSL https://deb.nodesource.com/setup_24.x | sudo -E bash - && sudo apt-get install -yq nodejs
+    fi
+  elif command -v dnf >/dev/null 2>&1; then
+    sudo dnf install -yq curl git ripgrep jq python3 ImageMagick bubblewrap socat gh || true
+    if ! node24_ok; then
+      curl -fsSL https://rpm.nodesource.com/setup_24.x | sudo bash - && sudo dnf install -yq nodejs
+    fi
+  elif command -v pacman >/dev/null 2>&1; then
+    sudo pacman -Sy --noconfirm --needed curl git ripgrep jq python imagemagick bubblewrap socat github-cli nodejs npm || true
+  else
+    warn "Unknown Linux package manager; make sure git, node 24+, jq, ripgrep and bubblewrap are installed."
+  fi
+  if ! command -v tailscale >/dev/null 2>&1; then
+    curl -fsSL https://tailscale.com/install.sh | sh || true
+  fi
+}
+
+configure_bwrap_apparmor() {
+  [ -d /etc/apparmor.d ] && command -v apparmor_parser >/dev/null 2>&1 || return 0
+  if [ -f /etc/apparmor.d/bwrap-userns-restrict ]; then
+    sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict || true
+    sudo rm -f /etc/apparmor.d/bwrap-userns-restrict
+  fi
+  sudo tee /etc/apparmor.d/bwrap >/dev/null <<'PROFILE'
+abi <abi/4.0>,
+include <tunables/global>
+
+profile bwrap /usr/bin/bwrap flags=(unconfined) {
+  userns,
+  include if exists <local/bwrap>
+}
+PROFILE
+  sudo apparmor_parser -r /etc/apparmor.d/bwrap || true
+}
+
+install_linux() {
+  [ "$(id -u)" != 0 ] || { echo "Run this as your ordinary user, not root." >&2; exit 1; }
+  if sudo -n true 2>/dev/null || [ -t 0 ]; then
+    say "Installing packages"
+    install_linux_pkgs
+    configure_bwrap_apparmor
+    if [ "$OS" = "linux" ] && [ ! -f /swapfile ] && [ "$(free -m | awk '/Mem:/ {print $2}')" -lt 12000 ]; then
+      say "Adding 4G swap"
+      sudo fallocate -l 4G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile >/dev/null && sudo swapon /swapfile
+      grep -q '^/swapfile ' /etc/fstab || echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab >/dev/null
+    fi
+  else
+    warn "No sudo available non-interactively; using already-installed packages."
+  fi
+
+  say "Agents"
+  if ! command -v codex >/dev/null 2>&1 && command -v npm >/dev/null 2>&1; then
+    sudo npm install -g --silent @openai/codex 2>/dev/null || npm install -g --silent @openai/codex || true
+  fi
+  if ! command -v claude >/dev/null 2>&1; then
+    curl -fsSL https://claude.ai/install.sh | bash || true
+  fi
+
+  clone_switchboard || return 0
+
+  say "Starting worker service"
+  if has_systemd && sudo -n true 2>/dev/null; then
+    sudo tee /etc/systemd/system/switchboard-worker.service >/dev/null <<UNIT
+[Unit]
+Description=switchboard worker
+After=network-online.target tailscaled.service
+Wants=network-online.target
+[Service]
+User=$USER
+ExecStart=/bin/bash $SB/bin/run-worker.sh
+Restart=always
+RestartSec=10
+OOMPolicy=continue
+[Install]
+WantedBy=multi-user.target
+UNIT
+    sudo tee /etc/systemd/system/switchboard-sync.service >/dev/null <<UNIT
+[Unit]
+Description=update clones in ~/projects
+[Service]
+Type=oneshot
+User=$USER
+ExecStart=/bin/bash $SB/bin/join sync
+UNIT
+    sudo tee /etc/systemd/system/switchboard-sync.timer >/dev/null <<UNIT
+[Unit]
+Description=update clones in ~/projects every 5 minutes
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+[Install]
+WantedBy=timers.target
+UNIT
+    sudo systemctl daemon-reload
+    sudo systemctl enable -q --now switchboard-sync.timer
+    if [ -s "$CFG" ]; then sudo systemctl enable -q --now switchboard-worker; fi
+  elif has_systemd; then
+    mkdir -p "$HOME/.config/systemd/user"
+    cat > "$HOME/.config/systemd/user/switchboard-worker.service" <<UNIT
+[Unit]
+Description=switchboard worker
+After=network-online.target
+[Service]
+ExecStart=/bin/bash $SB/bin/run-worker.sh
+Restart=always
+RestartSec=10
+[Install]
+WantedBy=default.target
+UNIT
+    systemctl --user daemon-reload
+    systemctl --user enable --now switchboard-worker || true
+  else
+    # WSL without systemd or minimal container: run in background with a pidfile.
+    mkdir -p "$CFG_DIR"
+    if [ -f "$CFG_DIR/worker.pid" ]; then kill "$(cat "$CFG_DIR/worker.pid")" 2>/dev/null || true; fi
+    nohup /bin/bash "$SB/bin/run-worker.sh" >> "$CFG_DIR/worker.log" 2>&1 &
+    echo $! > "$CFG_DIR/worker.pid"
+    echo "  started background worker (pid $(cat "$CFG_DIR/worker.pid"), log $CFG_DIR/worker.log)"
+  fi
+}
+
+case "${1:-install}" in
+check) check; exit ;;
+signin)
+  name="$(json_field host "$DEFAULT_HOST")"
+  echo "Each step shows a link to open in your browser. Ctrl-C stops; run this again to carry on."
+  in_tailnet || { echo; say "Tailscale"; if [ "$OS" = "macos" ]; then open -a Tailscale 2>/dev/null || tailscale up; else sudo tailscale up --hostname="$name"; fi; }
+  gh_ok || { echo; say "GitHub"; gh auth login --hostname github.com --git-protocol https --web; }
+  codex_ok || { echo; say "Codex"; local_cb="$(codex_bin)"; [ -n "$local_cb" ] && "$local_cb" login --device-auth; }
+  claude_ok || { echo; say "Claude"; claude auth login; }
+  exec "$0" ;;
+add)
+  shift
+  for r in "$@"; do
+    repo=${r#*=} r=${r%%=*}
+    [[ $r =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || { echo "not a project: $r (like sites/countries)" >&2; exit 2; }
+    [ "$repo" = "$r" ] && repo=${r#*/}
+    d="$HOME/projects/$r"
+    if [ -d "$d/.git" ]; then echo "already here: $r"; continue; fi
+    mkdir -p "$(dirname "$d")"
+    gh repo clone "$OWNER/$repo" "$d" -- --filter=blob:none
+  done
+  echo "The worker will report them within 10 minutes."
+  exit ;;
+sync)
+  for g in "$HOME"/projects/*/*/.git; do
+    [ -e "$g" ] || continue
+    d=${g%/.git}
+    git -C "$d" fetch -q && git -C "$d" merge -q --ff-only '@{u}' || echo "$d: not updated"
+  done
+  exit ;;
+uninstall)
+  if [ "$OS" = "macos" ]; then
+    launchctl bootout "gui/$(id -u)/local.switchboard-worker" 2>/dev/null || true
+    rm -f "$HOME/Library/LaunchAgents/local.switchboard-worker.plist"
+  elif has_systemd; then
+    sudo systemctl disable --now switchboard-worker switchboard-sync.timer 2>/dev/null || true
+    systemctl --user disable --now switchboard-worker 2>/dev/null || true
+  elif [ -f "$CFG_DIR/worker.pid" ]; then
+    kill "$(cat "$CFG_DIR/worker.pid")" 2>/dev/null || true
+    rm -f "$CFG_DIR/worker.pid"
+  fi
+  echo "Switchboard worker stopped and removed on this device."
+  exit ;;
+install) ;;
+*) sed -n '2,10p' "$0"; exit 2 ;;
+esac
+
+redeem_code
+if [ "$OS" = "macos" ]; then
+  install_macos
+else
+  install_linux
+fi
+
+echo
+check || { echo; say "Next: $SB/bin/join signin"; }

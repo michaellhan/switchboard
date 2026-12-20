@@ -1,0 +1,48 @@
+/* Device management and one-step pairing dialogs (extends .autodlg from automation.css). */
+.devhd { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 22px 0 6px; }
+.devhd .label { margin: 0; }
+.devrow { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.devmain { min-width: 0; flex: 1; }
+.devtop { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.devtop code { font-size: 12px; color: var(--muted); }
+.devtag { font: 500 11px/1 var(--mono); color: var(--muted); background: var(--inset); border: 1px solid var(--rule); border-radius: 999px; padding: 3px 7px; }
+.devtag.ok { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 40%, var(--rule)); }
+.devtag.warn { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 45%, var(--rule)); }
+.devsub { display: block; color: var(--muted); font-size: 12.5px; margin-top: 3px; }
+.devact { flex: none; font-size: 13px; padding: 5px 12px; }
+
+.devdlg { width: min(520px, calc(100vw - 24px)); }
+.devdlg label.label { display: block; }
+.devdlg .seg { display: flex; gap: 4px; padding: 3px; background: var(--inset); border: 1px solid var(--rule); border-radius: 10px; }
+.devdlg .seg button { flex: 1; border: 1px solid transparent; border-radius: 7px; background: none; color: var(--muted); padding: 6px 8px; font-size: 13.5px; }
+.devdlg .seg button[aria-checked="true"] { background: var(--surface); border-color: var(--rule); color: var(--text); font-weight: 500; }
+
+.devcmd { display: flex; align-items: flex-start; gap: 8px; background: var(--inset); border: 1px solid var(--rule); border-radius: 10px; padding: 10px 12px; margin-top: 8px; }
+.devcmd code { flex: 1; font-size: 12.5px; line-height: 1.45; word-break: break-all; user-select: all; color: var(--text); }
+.devcmd button { flex: none; font-size: 12.5px; padding: 5px 11px; }
+
+.devqrwrap { display: flex; flex-direction: column; align-items: center; gap: 10px; margin: 14px 0 8px; }
+.devqr { background: #fff; padding: 12px; border-radius: 14px; border: 1px solid var(--rule); line-height: 0; box-shadow: 0 2px 10px rgb(0 0 0 / 0.06); }
+.devqr svg { width: 196px; height: 196px; display: block; shape-rendering: crispEdges; }
+.devlinkrow { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; justify-content: center; }
+
+.devwait { display: flex; align-items: center; gap: 9px; margin: 14px 0 2px; font-size: 13.5px; }
+.devwait.done { color: var(--ok); font-weight: 500; }
+
+.devtoggles { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.devtoggles .toggle { border-color: var(--rule); font-size: 13.5px; }
+.devtoggles .toggle[aria-pressed="true"] { border-color: var(--text); }
+
+.devlimits { display: flex; gap: 14px; flex-wrap: wrap; margin-top: 6px; }
+.devlimits > div { display: flex; flex-direction: column; gap: 5px; }
+.devlimits small { color: var(--muted); font-size: 12px; }
+
+.devdlg footer .left { margin-right: auto; }
+
+@media (max-width: 760px) {
+  .devrow { align-items: flex-start; flex-wrap: wrap; }
+  .devact { padding: 8px 14px; }
+  .devdlg { width: 100vw; }
+  .devdlg .seg button { padding: 9px 6px; font-size: 13px; }
+  .devdlg input.full { font-size: 16px; }
+}

@@ -30,6 +30,7 @@ import { Picker, type PickerSource } from './picker.ts';
 import { Judge } from './mode.ts';
 import type { Snapshot } from './pace.ts';
 import { FEATURES, each, type Ctx } from './features/index.ts';
+import { workerConfigs, effectiveRole, isServerWorker, homeHost, alwaysOnHosts, aliasesMap, decorateWorker } from './features/devices.ts';
 import { asEffort, catalog, pinModel } from './control.ts';
 import { questions } from './features/control.ts';
 
@@ -295,26 +296,34 @@ const isChat = (q: Task) => q.repoMode === 'none' || q.repoMode === 'folder';
 export const roomFor = (q: Task, w: any): boolean => !!w.room || (isChat(q) && !!BUSY[w.busy]
   && (w.freeMemPct ?? 0) >= CHAT_MIN_FREE_MEM && (w.running ?? []).length < (w.maxRunning ?? 2) + CHAT_OVER_SLOTS);
 
-/** Whether this machine leaves a new task to one that should have it (config/repos.json): `server`, the rented Linux
- *  server, for anything it can run, then for a chat `server_mac`, the Mac that is always on. One that is away, full,
- *  without the project or without an agent with quota is passed over. */
-function serverTakes(q: Task, host: string): boolean {
+const decoratedWorkers = () => {
+  const reposCfg = loadRepos(), cfgs = workerConfigs(store.db).all();
+  const home = homeHost(cfgs, reposCfg), alwaysOn = alwaysOnHosts(cfgs, reposCfg);
+  return tasks.workers().map((w) => decorateWorker(w, cfgs.get(w.host), reposCfg, home, alwaysOn));
+};
+
+/** Whether this machine leaves a new task to one that should have it: any fresh server worker (role=server or
+ *  config/repos.json server/servers) for anything it can run, then for a chat an always-on device (alwaysOn or
+ *  config/repos.json server_mac). One that is away, paused, full, without the project or without quota is skipped. */
+function serverTakes(q: Task, host: string, me: any): boolean {
   if (q.host) return false;
-  const cfg = loadRepos();
-  for (const first of [cfg.server, q.repoMode === 'none' ? cfg.server_mac : null]) {
-    if (!first) continue;
-    if (first === host) return false;
-    const w = tasks.workers().find((x) => x.host === first);
-    if (w && now() - w.seenAt < 45 && canTake(q, w) && !needsMac(q, w) && roomFor(q, w) && planFor(q, w).pick) return true;
+  const reposCfg = loadRepos(), cfgs = workerConfigs(store.db).all();
+  if (isServerWorker(me, cfgs.get(host), reposCfg)) return false;
+  const fresh = decoratedWorkers().filter((w) => w.host !== host && !w.paused && now() - w.seenAt < 45);
+  const ready = (w: any) => canTake(q, w) && !needsMac(q, w) && roomFor(q, w) && !!planFor(q, w).pick;
+  if (fresh.some((w) => w.server && ready(w))) return true;
+  if (q.repoMode === 'none') {
+    const ao = alwaysOnHosts(cfgs, reposCfg);
+    if (!ao.includes(host) && fresh.some((w) => ao.includes(w.host) && ready(w))) return true;
   }
   return false;
 }
 
-/** Why a queued task waits when every Mac that could run it has no room; null when one has room or none can. */
+/** Why a queued task waits when every device that could run it has no room; null when one has room or none can. */
 export function busyReason(q: Task, live: any[]): string | null {
   const able = live.filter((w) => canTake(q, w) && !needsMac(q, w));
-  if (!able.length || able.some((w) => roomFor(q, w))) return null;
-  return `${able.map((w) => `${w.host} is busy${BUSY[w.busy] ? ` (${BUSY[w.busy]})` : ''}`).join('; ')}: it starts when ${able.length > 1 ? 'one has' : 'it has'} room`;
+  if (!able.length || able.some((w) => !w.paused && roomFor(q, w))) return null;
+  return `${able.map((w) => w.paused ? `${w.host} is paused` : `${w.host} is busy${BUSY[w.busy] ? ` (${BUSY[w.busy]})` : ''}`).join('; ')}: it starts when ${able.length > 1 ? 'one has' : 'it has'} room`;
 }
 
 // --- which Mac ---------------------------------------------------------------
@@ -328,7 +337,7 @@ function addressOf(req: IncomingMessage): string {
   const a = local(direct) ? plain(String(req.headers['x-forwarded-for'] ?? '').split(',')[0]) || direct : direct;
   return local(a) ? 'local' : a;
 }
-const macsKnown = () => tasks.workers().filter((w) => now() - w.seenAt < 7 * 86400);
+const macsKnown = () => decoratedWorkers().filter((w) => now() - w.seenAt < 7 * 86400);
 
 /** The Mac this task has to run on, as the user asked (src/place.ts); null when any will do, or when that Mac
  *  doesn't have what the task needs (its project, the agent it is pinned to). */
@@ -423,10 +432,14 @@ function switchBy(task: Task, text: string, t: number) {
 /** The user has put a running task on another agent or login: what they send waits for the run there. */
 const switching = (q: Task) => !!q.vendor && !!q.vendorPin && !q.tools.length && (q.vendorPin !== q.vendor || (!!q.accountPin && q.accountPin !== accountOf(q)));
 
-/** Send a task to the Mac its words ask for. from: the Mac the words came from. */
-function place(task: Task, text: string, from: string | null, t: number) {
+/** Send a task to the device its words ask for. from: the device the words came from. */
+function place(task: Task, text: string, from: string | null, t: number, explicitHost?: string | null) {
   const macs = macsKnown();
-  const p = placeOf(text, macs.map((w) => w.host), from, loadRepos().home_mac ?? null);
+  const cfgs = workerConfigs(store.db).all();
+  const home = homeHost(cfgs, loadRepos());
+  const p = explicitHost && macs.some((w) => w.host === explicitHost)
+    ? { host: explicitHost, why: 'named' as const }
+    : placeOf(text, macs.map((w) => w.host), from, home, aliasesMap(macs, cfgs));
   if (!p || p.host === task.hostPin) return;
   // The words "this Mac" in a follow-up move the task; private data named along the way only places a new one.
   if (task.host && p.why === 'data' && !task.hostPin) return;
@@ -473,8 +486,11 @@ function heartbeat(b: any) {
   const host = String(b.host ?? '').slice(0, 64);
   if (!/^[\w.-]+$/.test(host)) throw new Error('bad host');
   const t = now();
+  const role = b.role === 'server' || b.role === 'personal' ? b.role : (b.server ? 'server' : 'personal');
+  const platform = typeof b.platform === 'string' && /^(macos|linux|wsl|windows)$/.test(b.platform) ? b.platform : (b.server ? 'linux' : 'macos');
   tasks.seenWorker(host, {
-    vendors: b.vendors ?? [], repos: (b.repos ?? []).slice(0, 2000), xcode: !!b.xcode, server: !!b.server, running: b.running ?? [],
+    vendors: b.vendors ?? [], repos: (b.repos ?? []).slice(0, 2000), xcode: !!b.xcode, server: role === 'server', role, platform,
+    arch: typeof b.arch === 'string' ? b.arch.slice(0, 24) : undefined, running: b.running ?? [],
     load: b.load, freeMemPct: b.freeMemPct, room: !!b.room, busy: BUSY[b.busy] ? b.busy : null, maxRunning: b.maxRunning, apiKey: !!b.apiKey,
     models: cleanModels(b.models), accounts: cleanAccounts(b.accounts), connectors: (Array.isArray(b.connectors) ? b.connectors : []).slice(0, 50).map((x: any) => String(x).slice(0, 60)),
   }, t);
@@ -504,31 +520,34 @@ function heartbeat(b: any) {
     const why = cannotRun(q.vendorPin, q.repo, q.repoMode);
     if (why && q.result !== `waiting: ${why}`) tasks.update(q.id, { result: `waiting: ${why}` }, t);
   }
-  // A task only busy Macs can take would sit at "queued" with no word: say which Mac it waits for and why.
-  const live = tasks.workers().filter((w) => t - w.seenAt < 180);
+  // A task only busy or paused devices can take would sit at "queued" with no word: say which device it waits for and why.
+  const allWorkers = decoratedWorkers();
+  const live = allWorkers.filter((w) => t - w.seenAt < 180);
+  const me = allWorkers.find((w) => w.host === host) ?? b;
   for (const q of tasks.queued()) {
     if (q.repoMode === 'ask' || (q.result && !q.result.startsWith('waiting: '))) continue;
     const pin = pinnedTo(q);
-    const why = loginAway(q, live) ?? (pin && !live.some((w) => w.host === pin) ? `${pin} is off or asleep: it starts when ${pin} is back (or say which other Mac to use)` : busyReason(q, pin ? live.filter((w) => w.host === pin) : live));
+    const why = loginAway(q, live) ?? (pin && !live.some((w) => w.host === pin) ? `${pin} is off or asleep: it starts when ${pin} is back (or say which other device to use)` : busyReason(q, pin ? live.filter((w) => w.host === pin) : live));
     if (why && q.result !== `waiting: ${why}`) tasks.update(q.id, { result: `waiting: ${why}` }, t);
-    else if (!why && q.result?.startsWith('waiting: ') && / (is (busy|off or asleep)|are off or asleep|any more: add it in Quota)/.test(q.result)) tasks.update(q.id, { result: null }, t);
+    else if (!why && q.result?.startsWith('waiting: ') && / (is (busy|paused|off or asleep)|are off or asleep|any more: add it in Quota)/.test(q.result)) tasks.update(q.id, { result: null }, t);
   }
+  if (me.paused) return extra;
   const repos = new Set<string>(b.repos ?? []);
   for (const q of tasks.queued()) {
-    if (!roomFor(q, b) || notOnServer(q, b) || needsMac(q, b)) continue;
+    if (!roomFor(q, me) || notOnServer(q, me) || needsMac(q, me)) continue;
     if (q.repoMode === 'ask') continue; // waiting for the user to say which project
     if (q.repoMode === 'folder' ? ![...repos].some((r) => r.startsWith(q.repo + '/')) : q.repoMode !== 'none' && q.repoMode !== 'new' && !repos.has(q.repo)) continue;
     if (q.tools.length && !q.tools.every((c) => (b.connectors ?? []).includes(c))) continue;
     if (q.taskClass === 'ios' && !b.xcode) continue;
     const pin = pinnedTo(q);
-    if (!hasLogin(q, b)) continue;
-    if (q.host && q.host !== host && !transferable(q)) continue; // unpushed worktree stays on the Mac that holds it
-    const there = !pin && q.host && q.host !== host ? workerFresh(q.host) : null;
-    if (pin ? pin !== host : there && canTake(q, there)) continue; // the Mac the user said; else a retry prefers the one with its worktree when it can run it
-    if (!pin && serverTakes(q, host)) continue;
+    if (!hasLogin(q, me)) continue;
+    if (q.host && q.host !== host && !transferable(q)) continue; // unpushed worktree stays on the device that holds it
+    const there = !pin && q.host && q.host !== host ? allWorkers.find((x) => x.host === q.host && now() - x.seenAt < 120) ?? null : null;
+    if (pin ? pin !== host : there && !there.paused && canTake(q, there)) continue; // the device the user said; else a retry prefers the one with its worktree when it can run it
+    if (!pin && serverTakes(q, host, me)) continue;
     // A session stays with the vendor that holds it when that vendor can run at all.
-    let d = q.sessionId && q.vendor && !q.vendorPin && !q.tools.length ? planFor({ ...q, vendorPin: q.vendor }, b) : planFor(q, b);
-    if (!d.pick && q.sessionId && !q.vendorPin) d = planFor(q, b);
+    let d = q.sessionId && q.vendor && !q.vendorPin && !q.tools.length ? planFor({ ...q, vendorPin: q.vendor }, me) : planFor(q, me);
+    if (!d.pick && q.sessionId && !q.vendorPin) d = planFor(q, me);
     if (!d.pick) {
       const why = `waiting: ${d.reasons.at(-1) ?? 'no vendor available'}`;
       if (q.result !== why) tasks.update(q.id, { result: why }, t);
@@ -802,7 +821,8 @@ async function submitTask(b: any, t: number, from: string | null = null): Promis
   if (repoWhy) tasks.addEvent(task.id, 'info', `${repoMode === 'new' ? 'no existing project fits' : repoMode === 'none' ? 'no repo needed' : repoMode === 'folder' ? `all of ${repo}` : repoMode === 'ask' ? `best guess ${repo || 'no repo'}` : `picked ${repo}`}: ${repoWhy}`, t);
   tasks.addEvent(task.id, 'info', `submitted: ${where}, class ${cls}${pin ? `, pinned to ${pin}${modelPin ? ` · ${modelPin}` : ''}` : ''}${effort ? `, ${effort} effort` : ''}${mode !== 'ask' ? `, ${mode} mode${picked?.why ? ` because ${picked.why}` : ''}` : ''}${tools.length ? `, with ${tools.join(', ')}` : ''}${attachments.length ? `, ${attachments.length} file${attachments.length > 1 ? 's' : ''} attached` : ''}`, t);
   if (!pin && !b.race && !b.split && !b._multi && !b.parent && !b.automation) switchBy(task, task.prompt, t);
-  place(tasks.get(task.id)!, task.prompt, from, t);
+  const explicitHost = typeof b.host === 'string' && b.host.trim() && b.host.trim() !== 'auto' ? b.host.trim() : null;
+  place(tasks.get(task.id)!, task.prompt, from, t, explicitHost);
   each((f) => f.onStatus?.(ctx, task, ''));
   each((f) => f.onSubmit?.(ctx, task, b));
   return tasks.get(task.id) ?? task;
@@ -818,7 +838,7 @@ async function handleTasks(req: IncomingMessage, res: ServerResponse, p: string,
   if (req.method === 'GET' && p === '/api/tasks') {
     const found = tasks.search({ q: url.searchParams.get('q') ?? '', archived: url.searchParams.get('archived') === '1',
       before: Number(url.searchParams.get('before')) || undefined, limit: Number(url.searchParams.get('limit')) || 60 });
-    send(res, 200, { ...found, workers: tasks.workers(), approvals: tasks.pendingApprovals(), questions: questions(store.db).pending(), repos: knownRepos(), connectors: connectors(), now: t });
+    send(res, 200, { ...found, workers: decoratedWorkers(), approvals: tasks.pendingApprovals(), questions: questions(store.db).pending(), repos: knownRepos(), connectors: connectors(), now: t });
     return true;
   }
   // A file sent along with a prompt: the raw bytes are the body, the name is in the query.
@@ -1142,8 +1162,10 @@ function readBytes(req: IncomingMessage, limit: number): Promise<Buffer> {
 async function handle(req: IncomingMessage, res: ServerResponse) {
   const url = new URL(req.url ?? '/', 'http://x');
   const p = url.pathname;
-  // Every write needs the token, and so does reading tasks and approvals (prompts, diffs, logs).
-  const guarded = req.method === 'POST' || /^\/api\/(tasks|approvals|worker|uploads|prompts|files)/.test(p);
+  // Every write needs the token, and so does reading tasks and approvals (prompts, diffs, logs),
+  // unless a feature explicitly opens that route (e.g. single-use tailnet-only join code redemption).
+  const featureOpen = FEATURES.some((f) => f.open?.(req.method ?? 'GET', p));
+  const guarded = !featureOpen && (req.method === 'POST' || /^\/api\/(tasks|approvals|worker|uploads|prompts|files)/.test(p));
   if (guarded && TOKEN && req.headers['x-sb-token'] !== TOKEN) return send(res, 401, { error: 'bad token' });
   if (p.startsWith('/api/tasks') || p.startsWith('/api/approvals') || p.startsWith('/api/worker') || p.startsWith('/api/uploads') || p.startsWith('/api/prompts') || p === '/api/files' || p === '/api/spend' || p.startsWith('/api/quota/s') || p === '/api/quota/mark-limited') {
     if (await handleTasks(req, res, p, url)) return;

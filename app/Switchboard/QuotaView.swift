@@ -5,6 +5,8 @@ struct QuotaView: View {
     @EnvironmentObject var store: Store
     @State private var refreshing = false
     @State private var adding: AddingTo?
+    @State private var addingDevice = false
+    @State private var editingWorker: Worker?
     private let columns = [GridItem(.adaptive(minimum: 210), spacing: 12, alignment: .top)]
 
     var body: some View {
@@ -52,19 +54,46 @@ struct QuotaView: View {
                             }
                         }
                     }
-                    if let workers = store.tasks?.workers, !workers.isEmpty {
-                        group("Macs") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            SectionLabel("Devices")
+                            Spacer()
+                            Button("Add device") { addingDevice = true }
+                                .buttonStyle(QuietButton())
+                        }
+                        if let workers = store.tasks?.workers, !workers.isEmpty {
                             rows(workers.map(\.host)) { host in
-                                let w = workers.first { $0.host == host }
-                                let online = w.map { (store.tasks?.now ?? s.now) - $0.seenAt < 120 } ?? false
-                                HStack(spacing: 7) {
-                                    Lamp(color: online ? Theme.ok : Theme.faint)
-                                    Text(host).font(.ui(.callout).weight(.medium))
+                                if let w = workers.first(where: { $0.host == host }) {
+                                    let online = (store.tasks?.now ?? s.now) - w.seenAt < 120
+                                    HStack(alignment: .center, spacing: 10) {
+                                        VStack(alignment: .leading, spacing: 4) {
+                                            HStack(spacing: 6) {
+                                                Lamp(color: !online ? Theme.faint : (w.paused == true ? Theme.warn : Theme.ok))
+                                                Text(w.displayName).font(.ui(.callout).weight(.medium))
+                                                if let l = w.label, !l.isEmpty {
+                                                    Text(w.host).font(.ui(.caption).monospaced()).foregroundStyle(Theme.muted)
+                                                }
+                                                if let tag = DeviceTags.platform(w.platform) { DeviceBadge(text: tag) }
+                                                if w.role == "server" { DeviceBadge(text: "Server") }
+                                                if w.home == true { DeviceBadge(text: "Home", color: Theme.ok) }
+                                                if w.paused == true { DeviceBadge(text: "Paused", color: Theme.warn) }
+                                            }
+                                            Text(workerLine(w, now: store.tasks?.now ?? s.now, s))
+                                                .font(.ui(.caption))
+                                                .foregroundStyle(Theme.muted)
+                                        }
+                                        Spacer(minLength: 8)
+                                        Button("Configure") { editingWorker = w }
+                                            .buttonStyle(QuietButton())
+                                    }
                                 }
-                                Text(w.map { workerLine($0, now: store.tasks?.now ?? s.now, s) } ?? "")
-                                    .font(.ui(.caption))
-                                    .foregroundStyle(Theme.muted)
                             }
+                        } else {
+                            Text("No workers have checked in yet.")
+                                .font(.ui(.callout))
+                                .foregroundStyle(Theme.muted)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .card()
                         }
                     }
                 } else if let e = store.error {
@@ -80,6 +109,8 @@ struct QuotaView: View {
         .background(Theme.bg)
         .refreshable { await store.refreshQuota(); await store.refresh() }
         .sheet(item: $adding) { AddAccountSheet(vendor: $0.id) }
+        .sheet(isPresented: $addingDevice) { AddDeviceSheet(initialTab: .worker) }
+        .sheet(item: $editingWorker) { EditWorkerSheet(worker: $0) }
         .navigationTitle("Quota")
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)

@@ -1,7 +1,7 @@
 // switchboard worker: runs on each Mac (and on a Linux server, bin/server-setup), claims tasks from the daemon when this machine has room,
 // runs them in a git worktree on the chosen vendor, tests, gets a second-vendor review, then merges into main and deploys.
 import { readFileSync, existsSync, readdirSync, statSync, mkdirSync, symlinkSync, writeFileSync, rmdirSync, rmSync } from 'node:fs';
-import { join, dirname } from 'node:path';
+import { join, dirname, delimiter } from 'node:path';
 import { homedir, hostname } from 'node:os';
 import { execFile, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -26,7 +26,7 @@ import { readLinks, linkNote, type LinkFile } from './links.ts';
 import { Follower, Outbox, showPictures, renderShots, shrinkPic, uploadFile, showRules, startRules, startTasks, type TaskBody } from './follow.ts';
 import { checkRunner } from './features/automation-check.ts';
 import { card, asksOnly, type Card } from './guess.ts';
-import { MACHINE, cpuLoad, freeMemPct, isMac, sandboxWorks, toJpeg } from './machine.ts';
+import { ARCH, MACHINE, PLATFORM, cpuLoad, defaultRole, freeMemPct, isMac, isWindows, sandboxWorks, toJpeg, type WorkerRole } from './machine.ts';
 import { CLOSED_RULES, canAccess, howToOpen, needsAccess, openRules, stripNeeds, sweepAccess, wantsAccess } from './access.ts';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -62,7 +62,8 @@ async function api(method: string, path: string, body?: any): Promise<any> {
 
 // --- capabilities ------------------------------------------------------------
 function onPath(cmd: string) {
-  return (process.env.PATH ?? '').split(':').some((d) => d && existsSync(join(d, cmd)));
+  const exts = isWindows ? ['', '.exe', '.cmd', '.bat'] : [''];
+  return (process.env.PATH ?? '').split(delimiter).some((d) => d && exts.some((e) => existsSync(join(d, cmd + e))));
 }
 
 function run(cmd: string, args: string[], timeoutMs = 30000, env: Record<string, string> = {}): Promise<{ code: number; out: string }> {
@@ -109,6 +110,7 @@ async function accountsAvailable(vendors: string[]): Promise<Record<string, stri
 
 function listRepos(): string[] {
   const out: string[] = [];
+  if (!existsSync(PROJECTS)) return out;
   const isRepo = (p: string) => existsSync(join(p, '.git'));
   for (const a of readdirSync(PROJECTS)) {
     const pa = join(PROJECTS, a);
@@ -1297,9 +1299,14 @@ async function syncLogins(x: { give?: Record<string, Login>; dead?: Record<strin
 }
 
 // --- main loop -------------------------------------------------------------
+let daemonLimits: Record<string, number> = {};
+let daemonRole: WorkerRole | null = null;
+function currentRole(): WorkerRole {
+  return daemonRole ?? defaultRole(PLATFORM, process.env.SB_ROLE ?? client.role);
+}
 function limits() {
   const l = reposCfg().limits ?? {};
-  return { max_running: 2, max_load_per_core: 0.7, min_free_mem_pct: 20, ...(l.default ?? {}), ...(l[HOST] ?? {}) };
+  return { max_running: 2, max_load_per_core: 0.7, min_free_mem_pct: 20, ...(l.default ?? {}), ...(l[HOST] ?? {}), ...daemonLimits };
 }
 
 // Watchers' command checks (Automations): handed over in the heartbeat reply, run at low priority, reported back.
@@ -1314,16 +1321,19 @@ async function tick() {
     for (const name of caps.accounts.codex ?? [MAIN]) codexFor(name).poll().catch(() => {}); // snapshots go to the daemon through each client's callback
   }
   const lim = limits();
+  const role = currentRole();
   const load = cpuLoad();
   const mem = freeMemPct();
   const busy = running.size - asking.size >= lim.max_running ? 'slots' : mem < lim.min_free_mem_pct ? 'memory' : load >= lim.max_load_per_core ? 'cpu' : null; // cpu: the CPU and nothing else
   const room = !busy;
   const res = await api('POST', '/api/worker/heartbeat', {
-    host: HOST, server: !isMac, vendors: caps.vendors, accounts: caps.accounts, logins: shared(), repos: caps.repos, xcode: caps.xcode, running: [...running.keys()], models: caps.models,
+    host: HOST, platform: PLATFORM, arch: ARCH, role, server: role === 'server', vendors: caps.vendors, accounts: caps.accounts, logins: shared(), repos: caps.repos, xcode: caps.xcode, running: [...running.keys()], models: caps.models,
     load: Number(load.toFixed(2)), freeMemPct: mem, room, busy, maxRunning: lim.max_running, head: gitHead().slice(0, 7),
     apiKey: !!process.env.ANTHROPIC_API_KEY, connectors: caps.connectors,
     ...(cardsSent !== caps.at ? { cards: caps.cards } : {}),
   });
+  daemonLimits = res?.limits && typeof res.limits === 'object' ? res.limits : {};
+  daemonRole = res?.role === 'server' || res?.role === 'personal' ? res.role : null;
   if (res?.cards != null) cardsSent = caps.at; // kept by the daemon; an older daemon ignores them, so send again
   if (res?.wantCards) cardsSent = -1; // a daemon that started since they were sent asks for them again
   for (const d of res?.discard ?? []) if (!running.has(Number(d.id))) await discardTask(d);

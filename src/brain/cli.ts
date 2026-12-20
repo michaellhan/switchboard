@@ -7,7 +7,7 @@
 //   export --after N | import <host> | peer-max <host>   the two ends of sync
 import { join } from 'node:path';
 import { homedir, hostname } from 'node:os';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { spawn, execFileSync } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import type { Readable, Writable } from 'node:stream';
@@ -193,10 +193,33 @@ export async function readImport(b: Brain, host: string, input: Readable): Promi
 }
 
 const SSH = ['-C', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10'];
+const PEERS_FILE = () => process.env.BRAIN_PEERS ?? join(homedir(), '.switchboard', 'brain-peers.json');
+
+/** Peers from config/brain.json plus any added locally in ~/.switchboard/brain-peers.json. */
+export function loadBrainPeers(repo = REPO, localFile = PEERS_FILE()): { hub: string | null; peers: Record<string, string> } {
+  let cfg: any = {}, local: any = {};
+  try { cfg = JSON.parse(readFileSync(join(repo, 'config', 'brain.json'), 'utf8')); } catch {}
+  try { local = JSON.parse(readFileSync(localFile, 'utf8')); } catch {}
+  const peers: Record<string, string> = { ...(cfg.peers ?? {}), ...(local.peers ?? local ?? {}) };
+  delete (peers as any).hub; delete (peers as any).peers;
+  for (const [k, v] of Object.entries(peers)) if (!v || typeof v !== 'string') delete peers[k];
+  return { hub: local.hub ?? cfg.hub ?? null, peers };
+}
+
+export function setBrainPeer(name: string, alias: string | null, localFile = PEERS_FILE()): Record<string, string> {
+  if (!/^[\w.-]{1,64}$/.test(name)) throw new Error('bad peer name');
+  let local: any = {};
+  try { local = JSON.parse(readFileSync(localFile, 'utf8')); } catch {}
+  const peers: Record<string, string> = { ...(local.peers ?? (typeof local === 'object' && !Array.isArray(local) ? local : {})) };
+  delete (peers as any).hub; delete (peers as any).peers;
+  if (alias === null) delete peers[name]; else peers[name] = alias;
+  mkdirSync(join(localFile, '..'), { recursive: true });
+  writeFileSync(localFile, JSON.stringify({ ...(local.hub ? { hub: local.hub } : {}), peers }, null, 2) + '\n');
+  return peers;
+}
 
 export async function syncPeers(b: Brain, log = console.log) {
-  let cfg: any = {};
-  try { cfg = JSON.parse(readFileSync(join(REPO, 'config', 'brain.json'), 'utf8')); } catch {}
+  const cfg = loadBrainPeers();
   const me = selfName();
   if (!cfg.hub || cfg.hub !== me) return;
   for (const [peer, alias] of Object.entries<string>(cfg.peers ?? {})) {
@@ -228,13 +251,15 @@ async function main() {
   if (cmd === 'index') { const b = new Brain(DB); await indexAll(b); if (rest.includes('--sync')) await syncPeers(b); await embedAll(b); return; }
   if (cmd === 'embed') { await embedAll(new Brain(DB)); return; }
   if (cmd === 'sync') { await syncPeers(new Brain(DB)); return; }
+  if (cmd === 'add-peer' && rest[0]) { const peers = setBrainPeer(rest[0], rest[1] || rest[0]); console.log(`brain peers: ${Object.entries(peers).map(([k, v]) => `${k}=${v}`).join(', ') || '(none)'}`); return; }
+  if (cmd === 'remove-peer' && rest[0]) { const peers = setBrainPeer(rest[0], null); console.log(`brain peers: ${Object.entries(peers).map(([k, v]) => `${k}=${v}`).join(', ') || '(none)'}`); return; }
   if (cmd === 'export') { const i = rest.indexOf('--after'); await writeExport(new Brain(DB), i >= 0 ? Number(rest[i + 1]) || 0 : 0, process.stdout); return; }
   if (cmd === 'import' && rest[0]) { const r = await readImport(new Brain(DB), rest[0], process.stdin); console.log(`added ${r.added}, dropped ${r.pruned}`); return; }
   if (cmd === 'peer-max' && rest[0]) { console.log(new Brain(DB).peerMax(rest[0])); return; }
   if (cmd === 'mcp') { serveMcp(Brain.reader(DB)); return; }
   if (cmd === 'search') { console.log(await searchBoth(Brain.reader(DB), rest.join(' '), { limit: 15 })); return; }
   if (cmd === 'stats') { console.table(Brain.reader(DB).stats()); return; }
-  console.error('usage: brain index [--sync] | embed | search <words> | stats | mcp | sync | export --after N | import <host> | peer-max <host>');
+  console.error('usage: brain index [--sync] | embed | search <words> | stats | mcp | sync | add-peer <name> [ssh] | remove-peer <name> | export --after N | import <host> | peer-max <host>');
   process.exit(2);
 }
 

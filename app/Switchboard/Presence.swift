@@ -1,11 +1,14 @@
 import LocalAuthentication
 import CryptoKit
 import SwiftUI
+#if os(macOS)
+import AppKit
+#endif
 
-#if os(iOS)
-/// The door asks for a second signature before it saves a command that runs on a Mac or signs a Mac in to another
-/// account (src/features/gate.ts). The Secure Enclave gives it only after Face ID or the passcode. One confirmation
-/// holds for two minutes, and ends when the app leaves the screen.
+/// The door asks for a second signature before it saves a command that runs on a device or signs a device in to another
+/// account (src/features/gate.ts). On iPhone/iPad the Secure Enclave signs only after Face ID or the passcode; on Mac
+/// it asks for Touch ID or your Mac password. One confirmation holds for two minutes, and ends when the app leaves
+/// the screen.
 @MainActor
 final class Presence {
     static let shared = Presence()
@@ -13,6 +16,7 @@ final class Presence {
     private var asking: Task<LAContext, Error>?
 
     func start() {
+        #if os(iOS)
         Door.unlock = { sealed, reason, again in
             let context = try await Presence.shared.confirm(reason, again: again)
             return { text in
@@ -23,6 +27,22 @@ final class Presence {
             // Right away: a task could wait until the app is back, and end a confirmation that is in use by then.
             MainActor.assumeIsolated { Presence.shared.drop() }
         }
+        #else
+        Door.unlock = { tag, reason, again in
+            _ = try await Presence.shared.confirm(reason, again: again)
+            let account = String(decoding: tag, as: UTF8.self)
+            guard let raw = Door.macKeychainGet(account.isEmpty ? "door.presence" : account) else {
+                throw APIError(message: "Missing signing key. Make a new key in Settings with Tailscale on.")
+            }
+            let key = try P256.Signing.PrivateKey(rawRepresentation: raw)
+            return { text in
+                try key.signature(for: text).derRepresentation
+            }
+        }
+        NotificationCenter.default.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { Presence.shared.drop() }
+        }
+        #endif
     }
 
     private func drop() {
@@ -37,17 +57,27 @@ final class Presence {
         // Two requests at once ask once.
         if let asking { return try await asking.value }
         let ask = Task { @MainActor in
+            #if os(iOS)
             // The system shows no prompt until the app is on screen.
             for _ in 0..<50 where UIApplication.shared.applicationState != .active { try? await Task.sleep(for: .milliseconds(100)) }
             let context = LAContext()
             do {
-                // Asked for the key's own lock, not for a policy like it, and never answered by the phone's last unlock:
+                // Asked for the key's own lock, not for a policy like it, and never answered by the device's last unlock:
                 // the context can say yes to either while the Secure Enclave still refuses to sign (TKError -5).
                 guard try await context.evaluateAccessControl(Door.presenceAccess(), operation: .useKeySign, localizedReason: reason) else { throw LAError(.authenticationFailed) }
             } catch {
-                throw APIError(message: (error as? LAError)?.code == .passcodeNotSet ? "Set a passcode on this phone first." : "Not confirmed, so nothing was sent.")
+                throw APIError(message: (error as? LAError)?.code == .passcodeNotSet ? "Set a passcode on this device first." : "Not confirmed, so nothing was sent.")
             }
             return context
+            #else
+            let context = LAContext()
+            do {
+                guard try await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) else { throw LAError(.authenticationFailed) }
+            } catch {
+                throw APIError(message: "Not confirmed, so nothing was sent.")
+            }
+            return context
+            #endif
         }
         asking = ask
         defer { asking = nil }
@@ -56,21 +86,27 @@ final class Presence {
         return context
     }
 }
-#endif
 
 // MARK: Settings
 
-#if os(iOS)
-/// Whether this phone needs Tailscale, in the Server card.
+/// Whether this device needs Tailscale, in the Server card.
 struct DoorRow: View {
     @EnvironmentObject var store: Store
     @State private var busy = false
     @State private var note: String?
 
+    private var copyOn: String {
+        #if os(iOS)
+        "Works on any connection, with Tailscale off. Every request is signed by a key that can't leave this device, and Face ID is only asked for to save a command or sign a device in to another account."
+        #else
+        "Works on any connection, with Tailscale off. Every request is signed by a key in your Mac's Keychain, and Touch ID or your password is asked for sensitive actions."
+        #endif
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(store.doorOpen
-                ? "Works on any connection, with Tailscale off. Every request is signed by a key that can't leave this phone, and Face ID is only asked for to save a command that runs on your Mac or sign a Mac in to another account."
+                ? copyOn
                 : "Turn Tailscale on once and open this app: after that it works without it.")
                 .font(.ui(.caption))
                 .foregroundStyle(Theme.muted)
@@ -87,8 +123,8 @@ struct DoorRow: View {
         }
     }
 }
-#else
-/// The phones that may reach the daemon from outside the tailnet, and a way to shut one out.
+
+/// The devices that may reach the daemon from outside the tailnet, and a way to shut one out.
 struct DoorDevices: View {
     @EnvironmentObject var store: Store
     @State private var door: DoorResp?
@@ -99,9 +135,9 @@ struct DoorDevices: View {
         Group {
             if let door, door.on {
                 VStack(alignment: .leading, spacing: 10) {
-                    SectionLabel("Phones that work without Tailscale")
+                    SectionLabel("Devices that work without Tailscale")
                     Text(door.devices.isEmpty
-                        ? "None yet. Open Switchboard on the iPhone once with Tailscale on."
+                        ? "None yet. Open Switchboard on an iPhone, iPad or Mac once with Tailscale on."
                         : "Each signs its requests with a key of its own. Lost one? Remove it here, and in Tailscale's list of machines too.")
                         .font(.ui(.caption))
                         .foregroundStyle(Theme.muted)
@@ -109,6 +145,14 @@ struct DoorDevices: View {
                     ForEach(door.devices) { d in
                         HStack(alignment: .firstTextBaseline, spacing: 10) {
                             Text(d.name).font(.ui(.callout).weight(.medium)).lineLimit(1)
+                            if let tag = Self.platformLabel(d.platform) {
+                                Text(tag)
+                                    .font(.ui(.caption2).monospaced())
+                                    .foregroundStyle(Theme.muted)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(Theme.inset, in: Capsule())
+                            }
                             Text(Self.seen(d)).font(.ui(.callout)).foregroundStyle(Theme.muted).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
                             if asking == d.id {
                                 Button("Keep") { asking = nil }.buttonStyle(QuietButton())
@@ -125,6 +169,15 @@ struct DoorDevices: View {
             }
         }
         .task(id: store.server) { await load() }
+    }
+
+    private static func platformLabel(_ p: String?) -> String? {
+        switch p {
+        case "ios": return "iPhone"
+        case "ipados": return "iPad"
+        case "macos": return "Mac"
+        default: return nil
+        }
     }
 
     private static func seen(_ d: DoorResp.Device) -> String {
@@ -145,10 +198,9 @@ struct DoorDevices: View {
 }
 
 struct DoorResp: Decodable {
-    struct Device: Decodable, Identifiable { let id: String; let name: String; let seenAt: Double? }
+    struct Device: Decodable, Identifiable { let id: String; let name: String; let platform: String?; let seenAt: Double? }
     let on: Bool
     let devices: [Device]
 }
 
 private struct DoorDone: Decodable { let ok: Bool }
-#endif

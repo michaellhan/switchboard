@@ -88,14 +88,14 @@ final class Store: ObservableObject {
             server = c.url
             token = c.token
             fromThisMac = true
-            return
+        } else {
+            token = Keychain.get()
         }
-        #endif
+        #else
         token = Keychain.get()
-        #if os(iOS)
+        #endif
         doorOpen = Door.saved?.server == server && !server.isEmpty
         if Door.removed { shutOut() }
-        #endif
     }
 
     #if os(macOS)
@@ -125,37 +125,53 @@ final class Store: ObservableObject {
         Uploaded.shared.clear()
         Notifier.shared.reset()
         error = nil
-        #if os(iOS)
         Door.removed = false
         if Door.saved?.server != self.server { Door.forget() }
         doorOpen = Door.saved != nil
         doorTried = .distantPast
-        #endif
         Task { await refresh() }
     }
 
-    #if os(iOS)
-    /// This phone reaches the daemon from anywhere (Shared/Door.swift), so it doesn't need Tailscale.
+    /// This device reaches the daemon from anywhere (Shared/Door.swift), so it doesn't need Tailscale.
     @Published private(set) var doorOpen = false
     private var doorTried = Date.distantPast
 
-    /// The Mac took this phone off its list: it forgets the address, the token and what it knew about the tasks.
+    private static var deviceName: String {
+        #if os(iOS)
+        UIDevice.current.name
+        #else
+        Host.current().localizedName ?? ProcessInfo.processInfo.hostName
+        #endif
+    }
+
+    private static var devicePlatform: String {
+        #if os(iOS)
+        UIDevice.current.userInterfaceIdiom == .pad ? "ipados" : "ios"
+        #else
+        "macos"
+        #endif
+    }
+
+    /// The daemon took this device off its list: it forgets the address, the token and what it knew about the tasks.
     private func shutOut() {
         save(server: "", token: "")
         SBShared.snapshot = nil
-        error = "This phone was removed from switchboard. Pair it again from Settings on your Mac."
+        error = "This device was removed from switchboard. Pair it again from Settings on another device."
     }
 
-    /// After an answer: hand over this phone's key when the daemon doesn't have it yet. That works over the tailnet only.
+    /// After an answer: hand over this device's key when the daemon doesn't have it yet. That works over the tailnet only.
     private func openDoor() async {
+        if let h = URL(string: server)?.host, h == "127.0.0.1" || h == "localhost" || h == "::1" { return }
         let due = !doorOpen || Door.state.stale || Door.saved?.presence == nil
         guard due, Date().timeIntervalSince(doorTried) > 600 || (Door.state.stale && Date().timeIntervalSince(doorTried) > 30) else { return }
         doorTried = Date()
         let c = SBCredentials(server: server, token: token)
-        let opened = (try? await Door.enrol(c, name: UIDevice.current.name)) ?? false
+        let opened = (try? await Door.enrol(c, name: Self.deviceName, platform: Self.devicePlatform)) ?? false
         guard c.server == server else { return }
         doorOpen = Door.saved != nil
+        #if os(iOS)
         if opened { await PushCenter.shared.resend() }
+        #endif
     }
 
     /// A new key in place of the old one, which the daemon then forgets. Returns what came of it.
@@ -164,8 +180,10 @@ final class Store: ObservableObject {
         let c = SBCredentials(server: server, token: token)
         Door.saved = nil
         do {
-            guard try await Door.enrol(c, name: UIDevice.current.name) else { throw APIError(message: "The daemon didn't take it.") }
+            guard try await Door.enrol(c, name: Self.deviceName, platform: Self.devicePlatform) else { throw APIError(message: "The daemon didn't take it.") }
+            #if os(iOS)
             await PushCenter.shared.resend() // under the new key, before the old one goes
+            #endif
             _ = try? await SBNet.overTailnet("/api/gate/devices/\(old.id)/remove", method: "POST", body: Data("{}".utf8), type: "application/json", to: c)
             return "Done. The old key no longer works."
         } catch {
@@ -173,15 +191,73 @@ final class Store: ObservableObject {
             return error is URLError ? "Turn Tailscale on first, then try again." : error.localizedDescription
         }
     }
-    #endif
 
-    /// switchboard://pair?url=…&token=… (the QR code another device shows in Settings).
+    /// switchboard://pair?url=…&token=… or switchboard://pair?url=…&code=… (one-time QR code).
     func pair(_ link: URL) {
         guard link.scheme == "switchboard",
               let items = URLComponents(url: link, resolvingAgainstBaseURL: false)?.queryItems,
               let url = items.first(where: { $0.name == "url" })?.value
         else { return }
-        save(server: url, token: items.first(where: { $0.name == "token" })?.value ?? "")
+        if let tok = items.first(where: { $0.name == "token" })?.value, !tok.isEmpty {
+            save(server: url, token: tok)
+            return
+        }
+        guard let code = items.first(where: { $0.name == "code" })?.value, !code.isEmpty else { return }
+        Task { await redeemPairCode(server: url, code: code) }
+    }
+
+    private func redeemPairCode(server url: String, code: String) async {
+        let base = url.hasSuffix("/") ? String(url.dropLast()) : url
+        guard let endpoint = URL(string: "\(base)/api/devices/join/\(code)/redeem") else {
+            error = "That pairing link is not valid."
+            return
+        }
+        var req = URLRequest(url: endpoint)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 15
+        req.setValue("application/json", forHTTPHeaderField: "content-type")
+        req.httpBody = Data("{}".utf8)
+        do {
+            let (data, resp) = try await URLSession.shared.data(for: req)
+            let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            let json = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+            guard (200..<300).contains(status), let tok = json["token"] as? String else {
+                error = (json["error"] as? String) ?? "That pairing code expired or was already used."
+                return
+            }
+            save(server: (json["url"] as? String) ?? url, token: tok)
+        } catch {
+            self.error = "Couldn't pair: \(error.localizedDescription) Is this device on Tailscale?"
+        }
+    }
+
+    // MARK: Devices
+
+    func createJoin(kind: String, name: String? = nil, role: String? = nil) async throws -> JoinResp {
+        var body: [String: Any] = ["kind": kind]
+        if let name, !name.isEmpty { body["name"] = name }
+        if let role, !role.isEmpty { body["role"] = role }
+        let c = SBCredentials(server: server, token: token)
+        let (data, code) = try await SBNet.overTailnet("/api/devices/join", method: "POST", body: try JSONSerialization.data(withJSONObject: body), type: "application/json", to: c)
+        try check(data, code)
+        return try JSONDecoder().decode(JoinResp.self, from: data)
+    }
+
+    func joinStatus(code: String) async throws -> JoinStatusResp {
+        let c = SBCredentials(server: server, token: token)
+        let (data, status) = try await SBNet.overTailnet("/api/devices/join/\(code)", method: "GET", to: c)
+        try check(data, status)
+        return try JSONDecoder().decode(JoinStatusResp.self, from: data)
+    }
+
+    func updateWorker(host: String, body: [String: Any]) async throws {
+        _ = try await raw("/api/devices/worker/\(host)", method: "POST", body: body)
+        await refresh()
+    }
+
+    func removeWorker(host: String) async throws {
+        _ = try await raw("/api/devices/worker/\(host)/remove", method: "POST", body: [:])
+        await refresh()
     }
 
     var pairLink: String? {
@@ -247,18 +323,14 @@ final class Store: ObservableObject {
             // A filter that changed while this was on its way has its own request coming.
             if filtered, key == filterKey { found = nf }
             error = nil
-            #if os(iOS)
             Task { await openDoor() }
-            #endif
         } catch is CancellationError {
         } catch let e as URLError where e.code == .cancelled {
         } catch let e as URLError {
             error = SBNet.unreachable(e)
         } catch {
             self.error = error.localizedDescription
-            #if os(iOS)
             if Door.removed { shutOut() }
-            #endif
         }
     }
 

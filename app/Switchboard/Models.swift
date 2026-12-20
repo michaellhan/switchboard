@@ -125,6 +125,12 @@ struct Ignored: Codable {
     func encode(to encoder: Encoder) throws {}
 }
 
+struct WorkerLimits: Codable, Equatable {
+    let maxRunning: Int?
+    let maxLoad: Double?
+    let minFreeMem: Int?
+}
+
 struct Worker: Codable, Identifiable {
     let host: String
     let seenAt: Double
@@ -132,7 +138,44 @@ struct Worker: Codable, Identifiable {
     let running: [Ignored]?
     let load: Double?
     let maxRunning: Int?
+    let freeMemPct: Double?
+    let platform: String?
+    let arch: String?
+    let role: String?
+    let roleOverride: String?
+    let label: String?
+    let aliases: [String]?
+    let paused: Bool?
+    let home: Bool?
+    let alwaysOn: Bool?
+    let limits: WorkerLimits?
     var id: String { host }
+
+    var displayName: String {
+        if let label, !label.isEmpty { return label }
+        return host
+    }
+}
+
+struct JoinResp: Decodable {
+    let code: String
+    let kind: String
+    let url: String
+    let expiresAt: Double
+    let unixCommand: String?
+    let winCommand: String?
+    let webUrl: String?
+    let appUrl: String?
+}
+
+struct JoinStatusResp: Decodable {
+    let code: String
+    let kind: String
+    let redeemed: Bool
+    let connected: Bool
+    let expired: Bool
+    let host: String?
+    let role: String?
 }
 
 /// A file sent along with a prompt or a message: uploaded first, then named by its id.

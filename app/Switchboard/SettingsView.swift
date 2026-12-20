@@ -8,6 +8,7 @@ struct SettingsView: View {
     @State private var server = ""
     @State private var token = ""
     @State private var showPair = false
+    @State private var addDeviceTab: AddDeviceSheet.Tab?
     @State private var promptProblem: String?
 
     var body: some View {
@@ -34,13 +35,11 @@ struct SettingsView: View {
                     }
                     Text(store.fromThisMac
                         ? "Using this Mac's switchboard settings (~/.switchboard/client.json)."
-                        : "The address of the Mac that runs the switchboard daemon, and the token from its ~/.switchboard/daemon.env. Both devices need to be on the same Tailscale network\(Self.once).")
+                        : "The address of the Mac that runs the switchboard daemon, and the token from its ~/.switchboard/daemon.env. Both devices need to be on the same Tailscale network to set this up.")
                         .font(.ui(.caption))
                         .foregroundStyle(Theme.muted)
                         .fixedSize(horizontal: false, vertical: true)
-                    #if os(iOS)
-                    if store.configured { DoorRow() }
-                    #endif
+                    if store.configured, !isLocalDaemon { DoorRow() }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .card()
@@ -69,8 +68,8 @@ struct SettingsView: View {
 
                 #if os(macOS)
                 MenuBarSetting()
-                DoorDevices()
                 #endif
+                DoorDevices()
 
                 if store.configured, !store.prompts.isEmpty {
                     VStack(alignment: .leading, spacing: 10) {
@@ -114,13 +113,20 @@ struct SettingsView: View {
 
                 if store.configured {
                     VStack(alignment: .leading, spacing: 10) {
-                        SectionLabel("Set up another device")
-                        Text("Point the other device's camera at the code and open the link in Switchboard. The code contains your token, so only show it to your own devices.")
+                        SectionLabel("Add another device")
+                        Text("Pair another phone, tablet, Mac or browser with a one-time QR code, or get a one-line setup command for a new Mac, Linux server, WSL or Windows worker.")
                             .font(.ui(.caption))
                             .foregroundStyle(Theme.muted)
                             .fixedSize(horizontal: false, vertical: true)
-                        Button(showPair ? "Hide the code" : "Show a pairing code") { showPair.toggle() }
-                            .buttonStyle(QuietButton())
+                        HStack(spacing: 8) {
+                            Button("Pair phone, tablet or browser") { addDeviceTab = .client }
+                                .buttonStyle(InkButton())
+                            Button("Add worker machine") { addDeviceTab = .worker }
+                                .buttonStyle(QuietButton())
+                        }
+                        Button(showPair ? "Hide direct pairing code" : "Show direct pairing code (contains token)") { showPair.toggle() }
+                            .buttonStyle(GhostButton())
+                            .font(.ui(.caption))
                         if showPair, let link = store.pairLink, let code = Self.qr(link) {
                             code.interpolation(.none).resizable().scaledToFit().frame(maxWidth: 220)
                                 .padding(10)
@@ -143,13 +149,15 @@ struct SettingsView: View {
         .onAppear { server = store.server; token = store.token }
         .task { await store.loadPrompts() }
         .onChange(of: store.server) { server = store.server; token = store.token }
+        .sheet(isPresented: Binding(get: { addDeviceTab != nil }, set: { if !$0 { addDeviceTab = nil } })) {
+            AddDeviceSheet(initialTab: addDeviceTab ?? .client)
+        }
     }
 
-    #if os(iOS)
-    private static let once = " to set this up"
-    #else
-    private static let once = ""
-    #endif
+    private var isLocalDaemon: Bool {
+        guard let h = URL(string: store.server)?.host else { return false }
+        return h == "127.0.0.1" || h == "localhost" || h == "::1"
+    }
 
     private var status: String {
         if !store.configured { return store.error ?? "Not set up" }

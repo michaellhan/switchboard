@@ -47,6 +47,37 @@ It reads the daemon url, host name and token from `~/.switchboard/client.json`; 
 `~/.switchboard/worker.env` (`SB_VENDORS=codex,agy` to keep a vendor off this Mac, `ANTHROPIC_API_KEY` to
 allow API overflow here). Log: `~/Library/Logs/switchboard-worker.log`. It only picks up new code when idle.
 
+## Adding more devices (workers & clients)
+
+Switchboard supports any number of worker machines (Macs, Linux servers/VPSs, Linux desktops, WSL, Windows) and client devices (iPhone, iPad, Mac app, or any browser on Android, Windows or Linux).
+
+### From the dashboard or app (easiest)
+
+Open **Quota → Devices → Add device** (or **Settings → Add another device** in the Mac/iPhone/iPad app):
+
+- **Add a worker machine (Mac, Linux server, Linux/WSL, Windows):** pick the device type, optional name and role (`Personal` or `Server`), and run the one-time command on that machine (`curl -fsSL … | bash` on macOS/Linux/WSL, or `irm … | iex` in PowerShell on Windows). The code is single-use, expires after 15 minutes, and never puts your token in the script URL. The dialog updates live once the worker checks in.
+- **Pair a phone, tablet, Mac or browser:** scan the one-time QR code (or copy the link).
+  - **Browser / Android / Windows / Linux:** opens `#pair=…` over Tailscale, exchanges the code once for your token, and signs in with one tap. Install it to your home screen from the browser menu.
+  - **iPhone / iPad / Mac app:** opens `switchboard://pair?url=…&code=…`. Once connected over Tailscale, the Door pairs automatically so iPhones, iPads and Macs all work even when Tailscale is turned off.
+
+### From the terminal over SSH
+
+Push the universal installer to any Mac, Linux server, Linux desktop, or WSL machine you can SSH into:
+
+```bash
+bin/add-device user@host [name] [--server|--personal]
+```
+
+### Managing devices
+
+Tap **Configure** on any worker in **Quota → Devices** to change its display name, prompt nicknames (e.g. `studio, desktop, pc` so saying "run this on my studio" routes there), role (`Auto`, `Personal`, `Server` — any number of servers share server-eligible work), `Home device`, `Always-on for chats`, `Pause new tasks`, or live concurrency/memory limits.
+
+To include a new Mac in shared brain history sync without editing `config/brain.json`:
+
+```bash
+node src/brain/cli.ts add-peer studio mhan@studio
+```
+
 ## A server instead of a Mac
 
 A rented Ubuntu 24.04 server (8 GB is enough) can take the tasks, so they don't wait for a Mac. Put your SSH key on it, then:

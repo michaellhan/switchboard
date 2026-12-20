@@ -476,6 +476,10 @@ export class Tasks {
     return (this.db.prepare('SELECT * FROM workers').all() as any[]).map((w) => ({ host: w.host, seenAt: w.seen_at, ...JSON.parse(w.info) }));
   }
 
+  removeWorker(host: string): boolean {
+    return Number(this.db.prepare('DELETE FROM workers WHERE host=?').run(host).changes) === 1;
+  }
+
   // Tasks whose worker stopped heartbeating go back to the queue (worktree is kept on that host).
   requeueStale(now: number, maxAge = 600): number[] {
     const stale = (this.db.prepare(
