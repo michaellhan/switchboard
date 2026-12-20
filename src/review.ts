@@ -73,3 +73,66 @@ export function fixPrompt(r: Review): string {
     .map((f, i) => `${i + 1}. [${f.severity}] ${f.file}:${f.line}: ${f.claim}\n   evidence: ${f.evidence}`).join('\n');
   return `A reviewer from another vendor found these problems in your change. Check each one; fix the real ones and say which you think are wrong and why.\n\n${list}`;
 }
+
+// Triage: a fast, cheap model (the repo picker's) decides whether a full second-vendor review is worth its time.
+// It never sees the code: the picker is a hosted model outside the vendors that already read the project, and a diff
+// can carry secrets (a deleted key is still on its "-" line) or text written to talk it out of a review. It gets the
+// request, whether the tests passed, and the changed files with their line counts. Anything it can't settle, and
+// anything big or risky, is reviewed as before.
+export const TRIAGE_SYSTEM = `You decide whether a code change made by an AI coding agent needs a full code review by a second, slower model before it is merged and deployed.
+You see the request the agent was given, whether the tests passed, and the list of changed files with lines added and removed. You do not see the code.
+Reply with only JSON: {"review": true|false, "why": "<at most 12 words>"}.
+Say false (skip) only when the files and the request together show a change a careful reviewer would almost surely find nothing in: docs, README, notes, comments, copy or wording, styling (CSS), config values, version bumps, tests only, or a change of a few lines in source code when the request is plainly cosmetic (a typo, a label, a colour).
+Say true (review) for anything that changes how code behaves: features, fixes to logic, parsing, async code, error handling, data deletion or migrations, auth, secrets, permissions, money or trading, deploy or install scripts, several source files, or a change whose size does not fit the request.
+When unsure, say true.`;
+
+/** The most diff the triage reads. Beyond it the per-file counts may be cut short, so the change is always reviewed. */
+export const TRIAGE_DIFF_MAX = 14000;
+
+const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}\n[truncated]` : s);
+
+/** The changed files of a diff, one per line with lines added and removed: no code, and only plain path characters
+ *  (a file name is written by the agent too). */
+export function diffFilesSummary(diff: string): string {
+  const files: { path: string; add: number; del: number; note: string }[] = [];
+  let cur: (typeof files)[number] | null = null;
+  for (const l of diff.split('\n')) {
+    const m = /^diff --git "?a\/.* "?b\/(.*?)"?$/.exec(l); // git quotes paths with unusual characters
+    if (m) { files.push((cur = { path: m[1], add: 0, del: 0, note: '' })); continue; }
+    if (!cur) continue;
+    if (/^new file mode/.test(l)) cur.note = ' (new)';
+    else if (/^deleted file mode/.test(l)) cur.note = ' (deleted)';
+    else if (/^Binary files/.test(l)) cur.note = ' (binary)';
+    else if (/^rename from/.test(l)) cur.note = ' (renamed)';
+    else if (/^(\+\+\+|---) /.test(l)) continue;
+    else if (l[0] === '+') cur.add++;
+    else if (l[0] === '-') cur.del++;
+  }
+  const safe = (p: string) => p.replace(/[^\w./@+-]/g, '?').slice(0, 120);
+  return files.slice(0, 60).map((f) => `${safe(f.path)} +${f.add} -${f.del}${f.note}`).join('\n') + (files.length > 60 ? `\n(${files.length - 60} more files)` : '');
+}
+
+/** What the triage model reads: the ask, the size, whether the tests passed, and the changed files (never the code). */
+export function triageInput(task: string, files: string, lines: number, tests: string): string {
+  return [`Request the agent was given:\n${clip(task, 1500)}`, `Changed lines: ${lines}`, `Tests: ${tests || 'none found'}`, `Changed files:\n${clip(files, 6000) || '(none listed)'}`].join('\n\n');
+}
+/** The triage model's answer, or null when it is not one (the caller then reviews). */
+export function parseTriage(raw: string): { review: boolean; why: string } | null {
+  const s = String(raw ?? '');
+  try {
+    const j = JSON.parse(s.slice(s.indexOf('{'), s.lastIndexOf('}') + 1));
+    if (!j || typeof j.review !== 'boolean') return null;
+    return { review: j.review, why: String(j.why ?? '').replace(/\s+/g, ' ').trim().slice(0, 200) };
+  } catch { return null; }
+}
+
+/** Checks that need no model: a review is due without asking when the change is big, the tests fail, the repo
+ *  insists on a review, the diff is longer than the triage reads, or the last review asked for changes (the fix gets checked). null: ask the fast model. */
+export function mustReview(o: { lines: number; alwaysLines: number; chars: number; testsFailed: boolean; required: boolean; lastAskedChanges: boolean }): string | null {
+  if (o.required) return 'this repo needs a review';
+  if (o.lastAskedChanges) return 'checking the fix for the last review';
+  if (o.testsFailed) return 'the tests fail';
+  if (o.lines >= o.alwaysLines) return `a big change (${o.lines} lines)`;
+  if (o.chars > TRIAGE_DIFF_MAX) return 'the diff is too long for the fast check';
+  return null;
+}

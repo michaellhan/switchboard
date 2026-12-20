@@ -61,6 +61,9 @@
   "task": {
     "timeout_min": 90,
     "review_min_diff_lines": 1,
+    "_review_triage_doc": "true: the fast repo-picker model reads the request and the changed files' names and line counts (never the code) and skips the second-vendor review when nothing is worth checking. Changes of review_always_lines or more, failing tests, require_review repos and re-checks of a fix are always reviewed.",
+    "review_triage": true,
+    "review_always_lines": 400,
     "fix_rounds": 2
   }
 }

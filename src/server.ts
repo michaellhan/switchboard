@@ -4,6 +4,7 @@ import { readFileSync, existsSync, writeFileSync, mkdirSync, rmSync, copyFileSyn
 import { join, dirname } from 'node:path';
 import { homedir, networkInterfaces } from 'node:os';
 import { plainTitle, cleanTitle, titleInput, TITLE_SYSTEM } from './title.ts';
+import { TRIAGE_SYSTEM, triageInput, parseTriage } from './review.ts';
 import { execFile, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { Store } from './store.ts';
@@ -1155,6 +1156,19 @@ async function handleTasks(req: IncomingMessage, res: ServerResponse, p: string,
     // From the worker: the change so far, and what an agent's run used.
     if (action === 'diff') { send(res, 200, { stat: tasks.setDiff(id, String((await json()).text ?? '').slice(0, 2_000_000), t) }); return true; }
     if (action === 'usage') { tasks.addUsage(id, await json()); send(res, 200, { ok: true }); return true; }
+    // From the worker: is this change worth a full second-vendor review? The fast model (the repo picker's) decides from
+    // the request and the changed files' names and sizes (the worker sends no code);
+    // without one, or when it fails, the answer is yes.
+    if (action === 'triage') {
+      const b = await json();
+      if (!loadCfg().extra?.repo_picker) { send(res, 200, { review: true, why: 'no fast model configured' }); return true; }
+      try {
+        const a = await askPicker(TRIAGE_SYSTEM, triageInput(String(b.ask ?? task.prompt), String(b.files ?? ''), Number(b.lines) || 0, String(b.tests ?? '')), false, 'review triage');
+        const v = parseTriage(a.text);
+        send(res, 200, v ? { ...v, by: a.by } : { review: true, why: 'the fast model gave no readable answer' });
+      } catch (e) { send(res, 200, { review: true, why: `the fast model failed: ${(e as Error).message}`.slice(0, 300) }); }
+      return true;
+    }
     if (action === 'retry') {
       if (ACTIVE.includes(task.status) || task.status === 'queued') { send(res, 409, { error: `task is ${task.status}` }); return true; }
       tasks.update(id, { status: 'queued', result: null, url: null }, t);

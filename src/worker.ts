@@ -16,7 +16,7 @@ import { SHOWN, NO_ONE, type Driver, type RunOpts, type RunResult, type SentFile
 import { asEffort, nearestEffort, agyModel, parseQuestionBlock, parseProseQuestion, stripQuestionBlock, answerMessage, noAnswer, questionRules, type Question } from './control.ts';
 import { CodexClient } from './readers/codex.ts';
 import * as G from './git.ts';
-import { REVIEW_SCHEMA, reviewPrompt, cleanReview, fixPrompt, type Review } from './review.ts';
+import { REVIEW_SCHEMA, reviewPrompt, cleanReview, fixPrompt, mustReview, diffFilesSummary, type Review } from './review.ts';
 import type { Task } from './tasks.ts';
 import { toolRules, parseConnectors, asMode, opening, attachNote, withAtts, MODE_RULES, type Mode, type Att } from './session.ts';
 import { repoRule } from './repos.ts';
@@ -1078,16 +1078,32 @@ async function runTask(t: Task, plan: Plan) {
     const testNames = () => [testCmd, ...sides.map((x) => x.test && `${x.test} (${x.name})`)].filter(Boolean).join(", ");
     let tests = await runTests();
     let review: Review | null = null;
+    let skipped = ''; // why the fast model let the change go without a full review
     const reviewOnce = async () => {
       if (plan.hold) return null; // the review comes when (and if) this work is finished
       const rv = plan.reviewer;
       if (!rv || !caps.vendors.includes(rv.vendor) || rv.vendor === vendor) { r.ev('info', 'no second-vendor reviewer available on this machine; skipping review'); return null; }
       const d = await diffAll();
-      if (d.lines < (reposCfg().task?.review_min_diff_lines ?? 1)) return null;
+      const tc = reposCfg().task ?? {};
+      if (d.lines < (tc.review_min_diff_lines ?? 1)) return null;
+      // A fast model looks at what changed (the files and their sizes, never the code) and skips the full review when
+      // there is nothing worth checking.
+      const asked = open.ask === t.prompt ? t.prompt : `${t.prompt}\n\nFollow-up (this change):\n${open.ask}`;
+      if (tc.review_triage !== false) {
+        const must = mustReview({ lines: d.lines, alwaysLines: tc.review_always_lines ?? 400, chars: d.text.length, testsFailed: tests.ran && !tests.ok,
+          required: rule.require_review === true || sides.some((x) => x.rule.require_review === true), lastAskedChanges: review?.verdict === 'request_changes' });
+        if (!must) {
+          const v = await api('POST', `/api/tasks/${t.id}/triage`, { ask: asked, files: diffFilesSummary(d.text), lines: d.lines, tests: tests.ran ? (tests.ok ? 'passed' : 'failed') : '' })
+            .catch((e) => ({ review: true, why: `could not ask the fast model: ${(e as Error).message}` }));
+          if (v?.review === false) { skipped = v.why || 'not worth a review'; r.ev('info', `review skipped${v.by ? ` (${v.by})` : ''}: ${skipped}`); return null; }
+          r.ev('info', `worth a review${v?.by ? ` (${v.by})` : ''}: ${v?.why ?? ''}`);
+        }
+      }
+      skipped = '';
       await r.set({ status: 'reviewing' });
       r.ev('info', `review by ${rv.vendor}/${rv.model}`);
       const out = await meter(r, rv.vendor, {
-        cwd: wt, addDirs: rv.vendor === 'claude' && sides.length ? sides.map((x) => x.wt) : undefined, tools: rv.vendor === 'claude' ? toolRules([], caps.connectors, 'plan') : undefined, prompt: (sides.length ? `This change spans several projects; the diff puts each one's files under its name. ${t.repo} is this folder; ${sides.map((x) => `${x.name} is at ${x.wt}`).join('; ')}.\n\n` : '') + reviewPrompt(open.ask === t.prompt ? t.prompt : `${t.prompt}\n\nFollow-up (this change):\n${open.ask}`, d.text, tests.ran ? `${tests.ok ? 'PASSED' : 'FAILED'}\n${tests.out}` : ''),
+        cwd: wt, addDirs: rv.vendor === 'claude' && sides.length ? sides.map((x) => x.wt) : undefined, tools: rv.vendor === 'claude' ? toolRules([], caps.connectors, 'plan') : undefined, prompt: (sides.length ? `This change spans several projects; the diff puts each one's files under its name. ${t.repo} is this folder; ${sides.map((x) => `${x.name} is at ${x.wt}`).join('; ')}.\n\n` : '') + reviewPrompt(asked, d.text, tests.ran ? `${tests.ok ? 'PASSED' : 'FAILED'}\n${tests.out}` : ''),
         model: rv.model, billing: 'subscription', readOnly: true, schema: REVIEW_SCHEMA, timeoutMs: 20 * 60000, signal: r.ac.signal,
         onEvent: () => {}, approve: async () => false,
       });
@@ -1126,7 +1142,7 @@ async function runTask(t: Task, plan: Plan) {
       `switchboard task #${t.id}: ${vendor}/${model} on ${HOST}`,
       tests.ran ? `Tests (${testNames()}): ${tests.ok ? 'passed' : 'FAILED'}` : 'Tests: none found',
       ...(sides.length ? [`Part of one change across ${[t.repo, ...sides.map((x) => x.name)].join(', ')}`] : []),
-      review ? `Review by ${review.reviewer}: ${review.verdict}${review.findings.length ? ` (${review.findings.length} findings)` : ''}` : 'Review: skipped',
+      review ? `Review by ${review.reviewer}: ${review.verdict}${review.findings.length ? ` (${review.findings.length} findings)` : ''}` : `Review: skipped${skipped ? ` (fast check: ${skipped})` : ''}`,
     ].join('\n');
     if (changed.length) {
       await G.diffText(wt, startRef, 1); // stages everything except shared dependency folders
