@@ -29,7 +29,8 @@ export interface Task {
   effort: string | null;    // reasoning effort the user picked (low, medium, high, max); null = the vendor's default
   status: TaskStatus;
   host: string | null;
-  hostPin: string | null;   // the Mac the user said to run it on (src/place.ts); null = any Mac with room
+  hostPin: string | null;   // requested worker, or null for automatic routing
+  hostChosen: boolean;      // the device picker requires this worker even if its capabilities change
   vendor: string | null;
   account: string | null;   // which of the vendor's logins runs it (null = the main one); its session lives there
   model: string | null;
@@ -107,7 +108,7 @@ const withoutFiles = (s: string | null) => s && s.replace(/(^|\n\n)Files \(\d+\)
 
 const row = (r: any): Task => ({
   id: r.id, createdAt: r.created_at, updatedAt: r.updated_at, repo: r.repo, repoMode: r.repo_mode ?? 'pick', also: safeList(r.also), prompt: r.prompt,
-  taskClass: r.task_class, vendorPin: r.vendor_pin, modelPin: r.model_pin ?? null, accountPin: r.account_pin ?? null, effort: r.effort ?? null, status: r.status, host: r.host, hostPin: r.host_pin ?? null, vendor: r.vendor, account: r.account ?? null,
+  taskClass: r.task_class, vendorPin: r.vendor_pin, modelPin: r.model_pin ?? null, accountPin: r.account_pin ?? null, effort: r.effort ?? null, status: r.status, host: r.host, hostPin: r.host_pin ?? null, hostChosen: !!r.host_chosen, vendor: r.vendor, account: r.account ?? null,
   model: r.model, billing: r.billing, branch: r.branch, branchPushed: !!r.branch_pushed, sessionId: r.session_id, attempts: r.attempts,
   result: withoutFiles(r.result), review: r.review, url: r.url, heartbeat: r.heartbeat,
   mode: r.mode ?? 'ask', modeAuto: !!r.mode_auto, tools: safeList(r.tools), sideSession: r.side_session ?? null,
@@ -177,14 +178,14 @@ export class Tasks {
     // logged: the message is in the task's log, so the agent has it. takes: how often a worker was given it.
     try { this.db.exec('ALTER TABLE messages ADD COLUMN logged INTEGER NOT NULL DEFAULT 0'); this.db.exec("UPDATE messages SET logged=1 WHERE state='sent'"); } catch {}
     try { this.db.exec('ALTER TABLE messages ADD COLUMN takes INTEGER NOT NULL DEFAULT 0'); } catch {}
-    for (const col of ['parent INTEGER', 'grp TEXT', 'account TEXT', 'host_pin TEXT', 'was TEXT', 'account_pin TEXT', 'branch_pushed INTEGER NOT NULL DEFAULT 0', 'started_by INTEGER', "also TEXT NOT NULL DEFAULT '[]'",
+    for (const col of ['parent INTEGER', 'grp TEXT', 'account TEXT', 'host_pin TEXT', 'host_chosen INTEGER NOT NULL DEFAULT 0', 'was TEXT', 'account_pin TEXT', 'branch_pushed INTEGER NOT NULL DEFAULT 0', 'started_by INTEGER', "also TEXT NOT NULL DEFAULT '[]'",
       'unread INTEGER NOT NULL DEFAULT 0']) { try { this.db.exec(`ALTER TABLE tasks ADD COLUMN ${col}`); } catch {} }
   }
 
-  create(t: { repo: string; repoMode?: RepoMode; also?: string[]; prompt: string; taskClass: string; vendorPin?: string | null; modelPin?: string | null; accountPin?: string | null; effort?: string | null; mode?: Mode; modeAuto?: boolean; tools?: string[]; attachments?: Att[]; parent?: number | null; startedBy?: number | null }, now: number): Task {
+  create(t: { host?: string | null; repo: string; repoMode?: RepoMode; also?: string[]; prompt: string; taskClass: string; vendorPin?: string | null; modelPin?: string | null; accountPin?: string | null; effort?: string | null; mode?: Mode; modeAuto?: boolean; tools?: string[]; attachments?: Att[]; parent?: number | null; startedBy?: number | null }, now: number): Task {
     const r = this.db.prepare(
-      'INSERT INTO tasks (created_at, updated_at, repo, repo_mode, also, prompt, task_class, vendor_pin, model_pin, account_pin, effort, status, mode, mode_auto, tools, attachments, parent, started_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING *',
-    ).get(now, now, t.repo, t.repoMode ?? 'pick', JSON.stringify(t.also ?? []), t.prompt, t.taskClass, t.vendorPin ?? null, t.modelPin ?? null, t.accountPin ?? null, t.effort ?? null, 'queued', t.mode ?? 'ask', t.modeAuto ? 1 : 0, JSON.stringify(t.tools ?? []), JSON.stringify(t.attachments ?? []), t.parent ?? null, t.startedBy ?? null);
+      'INSERT INTO tasks (created_at, updated_at, repo, repo_mode, also, prompt, task_class, vendor_pin, model_pin, account_pin, effort, status, mode, mode_auto, tools, attachments, parent, started_by, host_pin, host_chosen) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING *',
+    ).get(now, now, t.repo, t.repoMode ?? 'pick', JSON.stringify(t.also ?? []), t.prompt, t.taskClass, t.vendorPin ?? null, t.modelPin ?? null, t.accountPin ?? null, t.effort ?? null, 'queued', t.mode ?? 'ask', t.modeAuto ? 1 : 0, JSON.stringify(t.tools ?? []), JSON.stringify(t.attachments ?? []), t.parent ?? null, t.startedBy ?? null, t.host ?? null, t.host ? 1 : 0);
     const task = row(r);
     this.claimUploads(task.attachments, task.id);
     return task;

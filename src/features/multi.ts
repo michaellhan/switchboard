@@ -382,16 +382,16 @@ function verdicts(ctx: Ctx): Record<string, VendorVerdict> {
   return Object.fromEntries(VENDORS.map((v) => [v, ctx.verdict?.(v) ?? judgeVendor(v, snaps, cfg, t)]));
 }
 /** Vendors some live worker can run (for this repo, when one is given). No worker seen at all: assume all three. */
-function offered(ctx: Ctx, repo?: string): string[] {
-  const live = ctx.tasks.workers().filter((w: any) => ctx.now() - w.seenAt < 180);
+function offered(ctx: Ctx, repo?: string, host?: string | null): string[] {
+  const live = ctx.tasks.workers().filter((w: any) => host ? w.host === host : ctx.now() - w.seenAt < 180);
   if (!live.length) return [...VENDORS];
   const out = new Set<string>();
   for (const w of live) if (!repo || (w.repos ?? []).includes(repo)) for (const v of w.vendors ?? []) out.add(v);
   return [...out];
 }
 /** How many parts may run at once: the task slots of the live workers that have the repo. */
-function capacity(ctx: Ctx, repo: string): number {
-  const live = ctx.tasks.workers().filter((w: any) => ctx.now() - w.seenAt < 180 && (w.repos ?? []).includes(repo));
+function capacity(ctx: Ctx, repo: string, host?: string | null): number {
+  const live = ctx.tasks.workers().filter((w: any) => (host ? w.host === host : ctx.now() - w.seenAt < 180) && (w.repos ?? []).includes(repo));
   return live.length ? Math.max(1, live.reduce((a: number, w: any) => a + (Number(w.maxRunning) || 1), 0)) : 2;
 }
 const stillRunning = (ctx: Ctx, id: number) => ctx.tasks.workers().some((w: any) => ctx.now() - w.seenAt < 180 && (w.running ?? []).map(Number).includes(id));
@@ -416,10 +416,12 @@ function textUpload(ctx: Ctx, name: string, body: string): number | null {
   } catch { return null; }
 }
 
+const chosenHost = (parent: Task) => parent.hostChosen ? parent.hostPin : undefined;
+
 /** Queue a child task. The onSubmit hook below records it as this parent's child the moment it exists. */
 async function spawn(ctx: Ctx, parent: Task, body: Record<string, unknown>, meta: { role: string; slot?: string; title: string; hold?: boolean; data?: any }): Promise<Task | null> {
   try {
-    return await ctx.submit({ class: parent.taskClass, mode: parent.mode, tools: 'none', ...body, parent: parent.id, _multi: meta });
+    return await ctx.submit({ class: parent.taskClass, mode: parent.mode, tools: 'none', ...body, host: chosenHost(parent), parent: parent.id, _multi: meta });
   } catch (e: any) {
     note(ctx, parent.id, `couldn't start ${meta.title}: ${e?.message ?? e}`);
     return null;
@@ -559,7 +561,7 @@ async function startRace(ctx: Ctx, parent: Task, o: any) {
   if (parent.also?.length) return stay('it changes several projects at once, which one agent does with a worktree in each');
   if (parent.tools.length) return stay(`it uses ${parent.tools.join(', ')}, which only Claude has, so Claude runs it alone`);
   if (parent.vendorPin && !VENDORS.includes(parent.vendorPin as Vendor)) return stay('it is pinned to a model outside Claude, Codex and Antigravity, which does not race');
-  const vendors = pickContenders(verdicts(ctx), offered(ctx, parent.repo), { vendors: o.vendors, pin: parent.vendorPin });
+  const vendors = pickContenders(verdicts(ctx), offered(ctx, parent.repo, chosenHost(parent)), { vendors: o.vendors, pin: parent.vendorPin });
   if (vendors.length < 2) return stay('fewer than two agents have quota to spare right now, so one runs it as a normal task');
   const swapped = Array.isArray(o.vendors) ? (o.vendors as string[]).filter((x) => !vendors.includes(x)) : [];
   if (swapped.length) ctx.tasks.addEvent(parent.id, 'info', `${swapped.map(who).join(' and ')} can't work on ${parent.repo} (no Mac has both), so ${vendors.filter((x) => !(o.vendors as string[]).includes(x)).map(who).join(' and ')} races instead`, ctx.now());
@@ -651,7 +653,7 @@ async function race(ctx: Ctx, g: Group) {
 
 async function startJudge(ctx: Ctx, g: Group, parent: Task, pair: Child[]) {
   const tasks = pair.map((c) => ctx.tasks.get(c.task)!);
-  const pick = pickJudge(verdicts(ctx), offered(ctx), tasks.map((t) => ({ vendor: t.vendor, model: t.model })), ctx.routing(), g.opts.judge);
+  const pick = pickJudge(verdicts(ctx), offered(ctx, undefined, chosenHost(parent)), tasks.map((t) => ({ vendor: t.vendor, model: t.model })), ctx.routing(), g.opts.judge);
   if (!pick) return hold(ctx, g, 'No agent has quota left to judge the two attempts. Both are kept: pick one yourself.');
   const files: number[] = [];
   const sides = pair.map((c, i) => {
@@ -765,7 +767,7 @@ async function split(ctx: Ctx, g: Group) {
   if (g.phase === 'parts') {
     const parts: any[] = g.data.parts ?? [];
     // Start as many parts as there are free task slots on the Macs that have this project.
-    const cap = Math.min(parts.length, capacity(ctx, parent.repo));
+    const cap = Math.min(parts.length, capacity(ctx, parent.repo, chosenHost(parent)));
     let running = parts.filter((p) => p.task && look(ctx, p.task).state === 'working').length;
     for (const p of parts) {
       if (p.task || running >= cap) continue;

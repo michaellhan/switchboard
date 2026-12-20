@@ -245,7 +245,10 @@ The dashboard and the apps share one set of features:
   `node bin/guess-eval.ts` measures the guess against your own past requests (the first message of each past
   conversation, labelled with the project it happened in) and the hand-labelled cases in `test/guess-cases.json`;
   `--chain` asks the way the daemon does, second model included, and times it.
-- **Which Mac**: say it and the task runs there: "on this Mac" is the Mac you send it from (from the phone, `home_mac`
+- **Run on a device**. In New task, open **Options → Auto device** and choose a worker. The choice
+  applies to this task, including race and split steps. If the worker is paused or offline, the task waits for it.
+  If the worker lacks the project or agent, choose a different device or Auto. The next task starts on Auto.
+- **Automatic routing**. You can also name a device in the prompt. "on this Mac" is the Mac you send it from (from the phone, `home_mac`
   in `config/repos.json`), "on the mini" or "on my MacBook" is that one. Said in a follow-up, it moves the task: the
   agent there gets a recap. A request about your own data (Messages, Downloads...) goes to `home_mac`. If that Mac is
   asleep the task waits and says so. Nothing said: any Mac with room.

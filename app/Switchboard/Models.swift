@@ -287,6 +287,7 @@ struct TaskItem: Decodable, Identifiable, Hashable {
     let workHostAgents: [String]?
     let status: String
     let host: String?
+    let hostPin: String?
     let vendor: String?
     let model: String?
     let branch: String?
@@ -332,7 +333,7 @@ struct TaskItem: Decodable, Identifiable, Hashable {
 
     enum CodingKeys: String, CodingKey {
         case repoMode, also
-        case id, createdAt, updatedAt, repo, prompt, taskClass, vendorPin, modelPin, accountPin, workHostAgents, status, host, vendor, model, branch, result, url
+        case id, createdAt, updatedAt, repo, prompt, taskClass, vendorPin, modelPin, accountPin, workHostAgents, status, host, hostPin, vendor, model, branch, result, url
         case sentMode = "mode", sentTools = "tools", sideSession, modeAuto
         case named = "title", pinned, archived, unread, attachments, usage, diffStat, effort, parent, group
     }
@@ -353,6 +354,7 @@ struct TaskItem: Decodable, Identifiable, Hashable {
         workHostAgents = try c.decodeIfPresent([String].self, forKey: .workHostAgents)
         status = try c.decode(String.self, forKey: .status)
         host = try c.decodeIfPresent(String.self, forKey: .host)
+        hostPin = try c.decodeIfPresent(String.self, forKey: .hostPin)
         vendor = try c.decodeIfPresent(String.self, forKey: .vendor)
         model = try c.decodeIfPresent(String.self, forKey: .model)
         branch = try c.decodeIfPresent(String.self, forKey: .branch)

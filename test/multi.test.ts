@@ -32,7 +32,7 @@ function world(o: { vendors?: string[]; maxRunning?: number } = {}) {
     // What POST /api/tasks does, without the repo guesser.
     submit: async (b: any) => {
       const none = b.repo === 'none';
-      const t = tasks.create({ repo: none ? '' : b.repo, repoMode: none ? 'none' : 'pick', prompt: String(b.prompt), taskClass: b.class ?? 'feature', vendorPin: b.vendor ?? null,
+      const t = tasks.create({ host: b.host, repo: none ? '' : b.repo, repoMode: none ? 'none' : 'pick', prompt: String(b.prompt), taskClass: b.class ?? 'feature', vendorPin: b.vendor ?? null,
         mode: b.mode ?? 'auto', tools: Array.isArray(b.tools) ? b.tools : [], attachments: tasks.freeUploads(b.attachments), parent: b.parent ?? null }, clock);
       multi.onSubmit!(ctx, t, b);
       return tasks.get(t.id)!;
@@ -78,6 +78,18 @@ function world(o: { vendors?: string[]; maxRunning?: number } = {}) {
   const done = () => rmSync(data, { recursive: true, force: true });
   return { ctx, tasks, store, get, kids, upd, take, ready, submit, call, done, tick: (n = 1) => { clock += n; } };
 }
+
+test('race and split children inherit the device selected for the task', async () => {
+  const w = world();
+  try {
+    for (const mode of [{ race: true }, { split: true }]) {
+      const parent = await w.submit({ host: 'mac', ...mode });
+      const children = w.kids(parent.id);
+      assert.ok(children.length);
+      for (const child of children) assert.equal(w.get(child.task).hostPin, 'mac');
+    }
+  } finally { w.done(); }
+});
 
 /** Start a race and bring both attempts to rest. */
 async function raced(w: ReturnType<typeof world>, o: { race?: any; a?: 'passed' | 'failed'; b?: 'passed' | 'failed' } = {}) {

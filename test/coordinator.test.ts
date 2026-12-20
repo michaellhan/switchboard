@@ -306,3 +306,28 @@ test('one task across several projects: kept together, and only a Mac with all o
   assert.equal((await call('POST', '/api/tasks', { repo: 'a/a+b/b+c/c+d/d+e/e', prompt: 'x', vendor: 'codex' })).status, 400);
   assert.equal((await call('POST', '/api/tasks', { repo: 'sites/website+../etc', prompt: 'x', vendor: 'codex' })).status, 400);
 });
+
+test('an explicit device wins over the prompt and never falls back to a different worker', async () => {
+  const beat = async (over: any = {}) => (await call('POST', '/api/worker/heartbeat', worker(over))).body.task;
+  await beat({ host: 'mini', room: false });
+  const request = { repo: 'sites/website', prompt: 'fix the footer on my macbook', host: 'mini', vendor: 'codex' };
+  const { body: t } = await call('POST', '/api/tasks', request);
+  assert.equal(t.hostPin, 'mini');
+  assert.equal(await beat(), undefined);
+  // Even losing a checkout while queued must not release the task to another worker.
+  assert.equal(await beat({ host: 'mini', repos: [] }), undefined);
+  assert.equal(await beat(), undefined);
+  assert.match((await call('GET', `/api/tasks/${t.id}`)).body.task.result, /mini can no longer run/);
+  const before = (await call('GET', '/api/tasks')).body.tasks.length;
+  for (const host of ['mini', 'removed']) {
+    const r = await call('POST', '/api/tasks', { ...request, host });
+    assert.equal(r.status, 400);
+    assert.match(r.body.error, new RegExp(host));
+  }
+  assert.equal((await call('GET', '/api/tasks')).body.tasks.length, before);
+  assert.equal((await beat({ host: 'mini' }))?.id, t.id);
+  await call('POST', `/api/tasks/${t.id}/cancel`);
+  const auto = await call('POST', '/api/tasks', { ...request, host: 'auto' });
+  assert.equal(auto.body.hostPin, 'macbook');
+  await call('POST', `/api/tasks/${auto.body.id}/cancel`);
+});

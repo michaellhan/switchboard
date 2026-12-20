@@ -219,10 +219,12 @@ function stamp(d: any, v: Record<Vendor, VendorVerdict>, t: Task) {
   return d;
 }
 
+type Requirements = Pick<Task, 'repo' | 'repoMode' | 'also' | 'vendorPin' | 'accountPin' | 'tools' | 'taskClass'>;
+
 /** The login the user chose for a task. Its connectors, if it has any, belong to the main one, which wins. */
-const accountFor = (t: Task) => (t.accountPin && t.vendorPin && !t.tools.length ? { vendor: t.vendorPin, account: t.accountPin } : null);
+const accountFor = (t: Requirements) => (t.accountPin && t.vendorPin && !t.tools.length ? { vendor: t.vendorPin, account: t.accountPin } : null);
 /** Whether this worker is signed in to the login the user chose. */
-const hasLogin = (t: Task, w: any) => { const a = accountFor(t); return !a || accountsOf(a.vendor, w).includes(a.account); };
+const hasLogin = (t: Requirements, w: any) => { const a = accountFor(t); return !a || accountsOf(a.vendor, w).includes(a.account); };
 
 function planFor(t: Task, w: any, exclude: string[] = [], without: string[] = []): any {
   const cfg = loadCfg();
@@ -275,22 +277,24 @@ export function hasRepos(q: { repo: string; repoMode: string; also?: string[] },
 
 /** A rented server has only the projects cloned there, so a task about a whole folder would miss some, and a new
  *  project would start out where the user doesn't work. */
-const notOnServer = (q: Task, w: any) => !!w.server && (q.repoMode === 'folder' || q.repoMode === 'new');
+const notOnServer = (q: Requirements, w: any) => !!w.server && (q.repoMode === 'folder' || q.repoMode === 'new');
 
 /** A new task that auto mode took out of the sandbox needs one of the user's computers, or something only they can reach
  *  or install on: the rented server can't get to the Macs. Not when the user said to run it on the server. */
 const needsMac = (q: Task, w: any) => !!w.server && q.modeAuto && q.mode === 'bypass' && !q.host && q.hostPin !== w.host;
 
-/** Whether this worker could run the queued task at all: its project, pinned vendor, connectors and Xcode. */
-function canTake(q: Task, w: any): boolean {
-  if (notOnServer(q, w)) return false;
+/** Check the same requirements when picking a device and when assigning the queued task. */
+function missingRequirement(q: Requirements, w: any): string | null {
+  if (notOnServer(q, w)) return 'a new project or whole folder needs a personal device';
   const repos: string[] = w.repos ?? [];
-  if (!hasRepos(q, repos)) return false;
-  if (q.vendorPin && !(w.vendors ?? []).includes(q.vendorPin)) return false;
-  if (!hasLogin(q, w)) return false;
-  if (q.tools.length && !q.tools.every((c) => (w.connectors ?? []).includes(c))) return false;
-  return q.taskClass !== 'ios' || !!w.xcode;
+  if (!hasRepos(q, repos)) return `missing project: ${[q.repo, ...(q.also ?? [])].filter((r) => !repos.includes(r)).join(', ')}`;
+  if (q.vendorPin && !(w.vendors ?? []).includes(q.vendorPin)) return `${VENDOR_NAME[q.vendorPin] ?? q.vendorPin} is unavailable`;
+  if (!hasLogin(q, w)) return `the ${q.accountPin} account is unavailable`;
+  if (q.tools.length && !q.tools.every((c) => (w.connectors ?? []).includes(c))) return 'required tools are unavailable';
+  if (q.taskClass === 'ios' && !w.xcode) return 'Xcode is unavailable';
+  return null;
 }
+const canTake = (q: Requirements, w: any) => !missingRequirement(q, w);
 
 const BUSY: Record<string, string> = { cpu: 'its CPU load is over its limit', memory: 'it is low on free memory', slots: 'it is running as many tasks as it takes' };
 
@@ -351,10 +355,10 @@ function addressOf(req: IncomingMessage): string {
 }
 const macsKnown = () => decoratedWorkers().filter((w) => now() - w.seenAt < 7 * 86400);
 
-/** The Mac this task has to run on, as the user asked (src/place.ts); null when any will do, or when that Mac
- *  doesn't have what the task needs (its project, the agent it is pinned to). */
-export function pinnedTo(q: Task, macs: any[] = macsKnown()): string | null {
-  const w = q.hostPin ? macs.find((x) => x.host === q.hostPin) : null;
+/** A picker choice is binding. A device inferred from the prompt is only used when it can run the task. */
+export function pinnedTo(q: Task, macs?: any[]): string | null {
+  if (q.hostChosen) return q.hostPin;
+  const w = q.hostPin ? (macs ?? macsKnown()).find((x) => x.host === q.hostPin) : null;
   return w && canTake(q, w) ? w.host : null;
 }
 
@@ -417,6 +421,7 @@ export function switchTo(task: Task, to: Switch, t: number): string | null {
   const can = macsKnown().filter((w) => canSwitchOn(next, w)).map((w) => w.host);
   const host = workHost(task);
   if (host && !can.includes(host)) return `This session has unfinished work on ${host}. Choose an agent and account that can run there. ${loginName(vendor, accountPin)} is unavailable for this session on ${host}.`;
+  if (task.hostChosen && task.hostPin && !can.includes(task.hostPin)) return `${loginName(vendor, accountPin)} is unavailable on ${task.hostPin}. Choose another agent or device.`;
   if (!can.length) return `no machine here has ${loginName(vendor, accountPin)}${task.repo ? ` and ${task.repo}` : ''}`;
   if (task.vendorPin === vendor && task.modelPin === modelPin && task.accountPin === accountPin) return null;
   tasks.update(task.id, { vendorPin: vendor, modelPin, accountPin }, t);
@@ -445,16 +450,14 @@ function switchBy(task: Task, text: string, t: number) {
 const switching = (q: Task) => !!q.vendor && !!q.vendorPin && !q.tools.length && (q.vendorPin !== q.vendor || (!!q.accountPin && q.accountPin !== accountOf(q)));
 
 /** Send a task to the device its words ask for. from: the device the words came from. */
-function place(task: Task, text: string, from: string | null, t: number, explicitHost?: string | null) {
+function place(task: Task, text: string, from: string | null, t: number) {
   const macs = macsKnown();
   const cfgs = workerConfigs(store.db).all();
   const home = homeHost(cfgs, loadRepos());
-  const p = explicitHost && macs.some((w) => w.host === explicitHost)
-    ? { host: explicitHost, why: 'named' as const }
-    : placeOf(text, macs.map((w) => w.host), from, home, aliasesMap(macs, cfgs));
+  const p = placeOf(text, macs.map((w) => w.host), from, home, aliasesMap(macs, cfgs));
   if (!p || p.host === task.hostPin) return;
   // The words "this Mac" in a follow-up move the task; private data named along the way only places a new one.
-  if (task.host && p.why === 'data' && !task.hostPin) return;
+  if (p.why === 'data' && (task.hostChosen || (task.host && !task.hostPin))) return;
   const why = p.why === 'data' ? 'your own data is there' : 'you asked for it';
   if (task.host && task.host !== p.host && unfinished(task)) {
     tasks.addEvent(task.id, 'info', `stays on ${task.host}: its unfinished work is there, not on ${p.host}`, t);
@@ -539,9 +542,12 @@ function heartbeat(b: any) {
   for (const q of tasks.queued()) {
     if (q.repoMode === 'ask' || (q.result && !q.result.startsWith('waiting: '))) continue;
     const pin = workHost(q) ?? pinnedTo(q);
-    const why = loginAway(q, live) ?? (pin && !live.some((w) => w.host === pin) ? `${pin} is off or asleep: it starts when ${pin} is back (or say which other device to use)` : busyReason(q, pin ? live.filter((w) => w.host === pin) : live));
+    const selected = q.hostChosen && live.find((w) => w.host === pin);
+    const missing = selected && missingRequirement(q, selected);
+    const why = missing ? `${pin} can no longer run this task (${missing}). Name another device to move it.`
+      : loginAway(q, live) ?? (pin && !live.some((w) => w.host === pin) ? `${pin} is off or asleep: it starts when ${pin} is back (or say which other device to use)` : busyReason(q, pin ? live.filter((w) => w.host === pin) : live));
     if (why && q.result !== `waiting: ${why}`) tasks.update(q.id, { result: `waiting: ${why}` }, t);
-    else if (!why && q.result?.startsWith('waiting: ') && / (is (busy|paused|off or asleep)|are off or asleep|any more: add it in Quota)/.test(q.result)) tasks.update(q.id, { result: null }, t);
+    else if (!why && q.result?.startsWith('waiting: ') && / (is (busy|paused|off or asleep)|can no longer run this task|are off or asleep|any more: add it in Quota)/.test(q.result)) tasks.update(q.id, { result: null }, t);
   }
   if (me.paused) return extra;
   const repos = new Set<string>(b.repos ?? []);
@@ -554,6 +560,7 @@ function heartbeat(b: any) {
     const pin = workHost(q) ?? pinnedTo(q);
     if (!hasLogin(q, me)) continue;
     const there = !pin && q.host && q.host !== host ? allWorkers.find((x) => x.host === q.host && now() - x.seenAt < 120) ?? null : null;
+    if (q.hostChosen && !canTake(q, me)) continue;
     if (pin ? pin !== host : there && readyFor(q, there)) continue; // prefer the previous worker only while it can start
     if (!pin && serverTakes(q, host, me)) continue;
     // A session stays with the vendor that holds it when that vendor can run at all.
@@ -828,11 +835,20 @@ async function submitTask(b: any, t: number, from: string | null = null): Promis
   if (!effort && b.effort != null && b.effort !== '' && b.effort !== 'auto') throw bad('effort is low, medium, high or max (leave it out for the vendor\'s default)');
   const picked = await picking, mode = picked?.mode ?? (b.mode == null || b.mode === '' ? 'auto' : asMode(b.mode));
   // Connectors only exist in Claude Code, so a task pinned elsewhere gets them only if they were picked by hand.
-  if (pin && repoMode !== 'ask') { const why = cannotRun(pin, repo, repoMode, undefined, also); if (why) throw bad(why); }
+  const requested = typeof b.host === 'string' ? b.host.trim() : '';
+  const host = requested && requested !== 'auto' ? requested : null;
+  if (!host && pin && repoMode !== 'ask') { const why = cannotRun(pin, repo, repoMode, undefined, also); if (why) throw bad(why); }
   const tools = pin && pin !== 'claude' && !Array.isArray(b.tools) ? [] : pickTools(b.tools, prompt, connectors());
   if (tools.length && pin && pin !== 'claude') throw bad(`${tools.join(', ')} only work${tools.length > 1 ? '' : 's'} with Claude: set "Who runs it" to Auto or Claude`);
+  // Validate before creating the task or consuming uploads. An offline worker may still be selected.
+  if (host) {
+    const worker = decoratedWorkers().find((w) => w.host === host);
+    if (!worker) throw bad(`Unknown device "${host}". Choose another device or Auto.`);
+    const reason = missingRequirement({ repo, repoMode, also, taskClass: cls, vendorPin: pin, accountPin: null, tools }, worker);
+    if (reason) throw bad(`Cannot run on ${host} (${reason}). Choose another device or Auto.`);
+  }
   const attachments = tasks.freeUploads(b.attachments);
-  const task = tasks.create({ repo, repoMode, also, prompt: prompt.slice(0, 20000), taskClass: cls, vendorPin: pin, modelPin, effort, mode, modeAuto: smart, tools, attachments, parent: Number.isInteger(b.parent) ? b.parent : null, startedBy: starter?.id ?? null }, t);
+  const task = tasks.create({ host, repo, repoMode, also, prompt: prompt.slice(0, 20000), taskClass: cls, vendorPin: pin, modelPin, effort, mode, modeAuto: smart, tools, attachments, parent: Number.isInteger(b.parent) ? b.parent : null, startedBy: starter?.id ?? null }, t);
   const where = repoMode === 'none' ? 'no repo' : repoMode === 'new' ? `new project ${repo}` : repoMode === 'folder' ? `all of ${repo} (read-only)` : repoMode === 'ask' ? `project to be picked (best guess ${[repo, ...also].join(' + ') || 'no repo'})` : [repo, ...also].join(' + ');
   if (starter) {
     tasks.addEvent(task.id, 'info', `started by task #${starter.id}'s agent`, t);
@@ -842,8 +858,8 @@ async function submitTask(b: any, t: number, from: string | null = null): Promis
   if (repoWhy) tasks.addEvent(task.id, 'info', `${repoMode === 'new' ? 'no existing project fits' : repoMode === 'none' ? 'no repo needed' : repoMode === 'folder' ? `all of ${repo}` : repoMode === 'ask' ? `best guess ${[repo, ...also].join(' + ') || 'no repo'}` : `picked ${[repo, ...also].join(' + ')}`}: ${repoWhy}`, t);
   tasks.addEvent(task.id, 'info', `submitted: ${where}, class ${cls}${pin ? `, pinned to ${pin}${modelPin ? ` · ${modelPin}` : ''}` : ''}${effort ? `, ${effort} effort` : ''}${mode !== 'ask' ? `, ${mode} mode${picked?.why ? ` because ${picked.why}` : ''}` : ''}${tools.length ? `, with ${tools.join(', ')}` : ''}${attachments.length ? `, ${attachments.length} file${attachments.length > 1 ? 's' : ''} attached` : ''}`, t);
   if (!pin && !b.race && !b.split && !b._multi && !b.parent && !b.automation) switchBy(task, task.prompt, t);
-  const explicitHost = typeof b.host === 'string' && b.host.trim() && b.host.trim() !== 'auto' ? b.host.trim() : null;
-  place(tasks.get(task.id)!, task.prompt, from, t, explicitHost);
+  if (host) tasks.addEvent(task.id, 'info', `runs on ${host}: you picked this device`, t);
+  else place(tasks.get(task.id)!, task.prompt, from, t);
   each((f) => f.onStatus?.(ctx, task, ''));
   each((f) => f.onSubmit?.(ctx, task, b));
   return tasks.get(task.id) ?? task;

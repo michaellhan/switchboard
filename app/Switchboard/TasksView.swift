@@ -1268,7 +1268,7 @@ struct TaskDetailView: View {
         // What it has used so far: "12m · 48k tokens · $0.12".
         var bits = (t.effort.map { ["\($0) effort"] } ?? []) + (t.usage?.bits ?? [])
         bits.append(t.place)
-        if let h = t.host { bits.append(h) }
+        if let h = t.status == "queued" ? t.hostPin ?? t.host : t.host { bits.append(h) }
         if let b = t.branch { bits.append(b) }
         if t.mode != "auto" { bits.append(Modes.name[t.mode] ?? t.mode) }
         if !t.tools.isEmpty { bits.append("uses " + t.tools.map(Connectors.short).joined(separator: ", ")) }

@@ -641,6 +641,7 @@
           <button type="button" class="ghost sq" id="slash-new" aria-label="Commands and saved prompts" title="Commands and saved prompts (or type /)">/</button>
           <pick-list id="repo" aria-label="Project"><option value="">Auto project</option><option value="none">No repo</option><option value="new">New project…</option><option value="multi">Several projects…</option><optgroup label="Whole topic folder (reads, changes nothing)" id="folders"></optgroup><optgroup label="Projects" id="repos"></optgroup></pick-list>
           <input id="newname" class="pill" hidden placeholder="topic/name" aria-label="New project folder, as topic/name" autocomplete="off" spellcheck="false">
+          <pick-list id="run-device" aria-label="Run on device" title="Choose the device for this task"><option value="">Auto device</option></pick-list>
           <pick-list id="cls" aria-label="Kind of task"><option value="">Auto kind</option></pick-list>
           <pick-list id="pin" aria-label="Who runs it"><option value="">Auto by quota</option><option value="claude">Claude</option><option value="codex">Codex</option><option value="agy">Antigravity</option></pick-list>
           <pick-list id="mdl" hidden aria-label="Model"></pick-list>
@@ -1047,9 +1048,10 @@ $('ask').onsubmit = async (e) => {
   $('send').disabled = true;
   try {
     const t = await api('/api/tasks', { method: 'POST', body: JSON.stringify({
-      repo, prompt: text, class: $('cls').value || undefined, ...(uncAuto() ? { uncensored: true } : { vendor: chosen()[0] || undefined, model: chosen()[1] }),
+      repo, host: $('run-device').value || undefined, prompt: text, class: $('cls').value || undefined, ...(uncAuto() ? { uncensored: true } : { vendor: chosen()[0] || undefined, model: chosen()[1] }),
       effort: window.ctlEffort ? ctlEffort() : undefined, mode: $('mode').value, tools: toolsValue(), attachments: attIds('new') }) });
     clearAtts('new');
+    $('run-device').value = '';
     $('task').value = ''; $('newname').value = ''; $('repo').value = ''; $('newname').hidden = true;
     preview();
     await loadTasks();
@@ -1155,6 +1157,21 @@ $('quick-repos').addEventListener('click', (e) => {
   $('repo').value = b.dataset.qrepo;
   $('repo').dispatchEvent(new Event('change'));
 });
+// Keep the selection through polling, even if the device disappears while composing.
+function fillDevices({ workers = [], now }) {
+  const picker = $('run-device'), keep = picker.value;
+  const choices = workers.map((w) => {
+    const name = w.label && w.label !== w.host ? `${w.label} (${w.host})` : w.host;
+    const state = w.paused ? 'Paused' : now - w.seenAt < 120 ? 'Online' : 'Offline';
+    return [w.host, `${name} · ${state}`];
+  }).sort(([a], [b]) => a.localeCompare(b));
+  if (keep && !workers.some((w) => w.host === keep)) choices.push([keep, `${keep} · Unavailable`]);
+  const key = JSON.stringify(choices);
+  if (picker.dataset.workers === key) return;
+  picker.dataset.workers = key;
+  picker.replaceChildren(new Option('Auto device', ''), ...choices.map(([host, label]) => new Option(label, host)));
+  picker.value = keep;
+}
 function drawNewStatus() {
   const el = $('new-status');
   if (!el) return;
@@ -1478,7 +1495,8 @@ function usageBits(u) {
 }
 function drawHead(t, messages) {
   const title = titleOf(t), side = messages.filter((m) => m.kind === 'side'), ds = t.diffStat;
-  const bits = [t.effort && `${esc(t.effort)} effort`, t.repoMode === 'ask' ? 'which project? (waiting for you)' : t.repoMode === 'folder' ? `all of ${esc(t.repo)}` : t.repo ? esc(placeOf(t)) : (t.repoMode === 'none' ? 'no repo' : ''), t.host && esc(t.host), t.branch && esc(t.branch), t.mode !== 'auto' && MODE_NAME[t.mode],
+  const device = t.status === 'queued' ? t.hostPin || t.host : t.host;
+  const bits = [t.effort && `${esc(t.effort)} effort`, t.repoMode === 'ask' ? 'which project? (waiting for you)' : t.repoMode === 'folder' ? `all of ${esc(t.repo)}` : t.repo ? esc(placeOf(t)) : (t.repoMode === 'none' ? 'no repo' : ''), device && esc(device), t.branch && esc(t.branch), t.mode !== 'auto' && MODE_NAME[t.mode],
     (t.tools || []).length && `uses ${esc(t.tools.map((c) => c.replace(/^Google /, '')).join(', '))}`, ...usageBits(t.usage), `#${t.id}`].filter(Boolean);
   setHTML($('thead'), `<a class="ghost backb" href="#" aria-label="Back to tasks">${ICON('back')}</a><div class="tt"><h1 title="${esc(title)}">${esc(title)}</h1>
     <div class="tsub">${taskLamp(t)}<b>${STATUS[t.status] || esc(t.status)}</b>${t.vendor ? `<span class="sep">·</span><span>${name(t.vendor)} <code>${esc(t.model || '')}</code>${t.account && t.account !== 'main' ? ` as ${esc(t.account)}` : ''}</span>` : ''}${bits.map((b) => `<span class="sep">·</span><span>${b}</span>`).join('')}</div></div>
@@ -2173,6 +2191,7 @@ async function loadTasks() {
   const folders = $('folders'), haveF = new Set([...folders.children].map((o) => o.value));
   for (const f of new Set(lastTasks.repos.filter((r) => r.includes('/') && !r.startsWith('archive/')).map((r) => r.split('/')[0]))) if (!haveF.has(`folder:${f}`)) folders.append(new Option(`All of ${f}`, `folder:${f}`));
   fillTools(lastTasks.connectors || []);
+  fillDevices(lastTasks);
   announce(before, lastTasks);
   drawList();
   drawQuickRepos();

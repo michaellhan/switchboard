@@ -10,6 +10,7 @@ struct ComposeView: View {
     @State private var newName = ""
     @StateObject private var guessing = Guessing()
     private var guess: RepoGuess? { guessing.guess }
+    @State private var host = ""
     @State private var cls = ""
     @State private var vendor = ""
     @State private var model = ""
@@ -122,6 +123,28 @@ struct ComposeView: View {
     private var repoIcon: String { repo.hasPrefix("folder:") || (repo.isEmpty && guess?.mode == "folder") ? "folder.fill" : repo == "none" || (repo.isEmpty && guess?.mode == "none") ? "bubble.left" : repo == "new" || (repo.isEmpty && guess?.mode == "new") ? "folder.badge.plus" : "folder" }
 
     private var compact: Bool { width == .compact }
+
+    private var workers: [Worker] {
+        (store.tasks?.workers ?? []).sorted { $0.host < $1.host }
+    }
+
+    private var deviceMenu: some View {
+        let selected = workers.first { $0.host == host }
+        let now = store.tasks?.now ?? Date().timeIntervalSince1970
+        return menu("desktopcomputer", host.isEmpty ? "Auto device" : selected?.displayName ?? host, selection: $host) {
+            Text("Auto device").tag("")
+            Divider()
+            ForEach(workers) { worker in
+                let name = worker.displayName == worker.host ? worker.host : "\(worker.displayName) (\(worker.host))"
+                let status = worker.paused == true ? "Paused" : now - worker.seenAt < 120 ? "Online" : "Offline"
+                Text("\(name) · \(status)").tag(worker.host)
+            }
+            if !host.isEmpty && selected == nil {
+                Text("\(host) · Unavailable").tag(host)
+            }
+        }
+        .accessibilityLabel("Run on device")
+    }
 
     private var onlineWorkerCount: Int {
         let now = store.tasks?.now ?? store.state?.now ?? Date().timeIntervalSince1970
@@ -379,6 +402,7 @@ struct ComposeView: View {
                                 .overlay(Capsule().stroke(!newClean.isEmpty && !newOk ? Theme.bad : Theme.rule))
                                 .accessibilityLabel("New project folder, as topic/name")
                         }
+                        if more || !host.isEmpty { deviceMenu }
                         if more || !cls.isEmpty {
                         menu("square.grid.2x2", cls.isEmpty ? "Auto kind" : pretty(cls), selection: $cls) {
                             Text("Auto kind").tag("")
@@ -616,14 +640,17 @@ struct ComposeView: View {
         do {
             let picked: Any
             if let pick = toolsPick { picked = pick.isEmpty ? "none" as Any : pick as Any } else { picked = "auto" }
+            var options = Multi.body(multiPick, ask: raceAsk)
+            if !host.isEmpty { options["host"] = host }
             let made = try await store.submit(repo: repo == "new" ? "new:" + newClean : repo, prompt: typed, cls: cls, vendor: runVendor, model: runModel,
-                                              effort: efforts.contains(effort) ? effort : nil, uncensored: uncAuto, mode: mode, tools: picked, attachments: uploads.ids, extra: Multi.body(multiPick, ask: raceAsk))
+                                              effort: efforts.contains(effort) ? effort : nil, uncensored: uncAuto, mode: mode, tools: picked, attachments: uploads.ids, extra: options)
             prompt = ""
             multi = ""
             raceAsk = false
             Drafts.set("", for: Drafts.new)
             uploads.clear()
             repo = ""
+            host = ""
             newName = ""
             plan = nil
             smart = nil
