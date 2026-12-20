@@ -65,7 +65,9 @@ export interface Driver {
   run(o: RunOpts): Promise<RunResult>;
 }
 
-export const RATE_LIMIT_RE = /usage limit|rate.?limit|quota (exceeded|exhausted|reached)|too many requests|\b429\b|limit reached|out of (credits|usage)/i;
+// Claude Code now says "You've hit your weekly limit · resets 3pm", "…your 5-hour limit…" or "…your monthly spend limit…".
+// Only those quota words count: "hit the context window limit" is no limit another account would lift.
+export const RATE_LIMIT_RE = /usage limit|rate.?limit|quota (exceeded|exhausted|reached)|too many requests|\b429\b|limit reached|out of (credits|usage)|hit your (?:(?:weekly|daily|monthly|session|\d+-hour) )?(?:(?:opus|sonnet|fable|haiku|spend|usage) )?limit\b/i;
 
 export function tryJson(s: string): any {
   if (!s) return undefined;
