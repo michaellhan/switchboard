@@ -281,6 +281,10 @@ struct QuestionCard: View {
             guard let kept else { return }
             (at, picked, typed, problem) = (kept.at, kept.picked, kept.typed, kept.problem)
         }
+        // What is picked and typed goes to the store as it changes, so the card in the sidebar's popover and the one
+        // in the conversation show the same answer, and one closed half answered finds it again when it comes back.
+        .onChange(of: typed) { keep() }
+        .onChange(of: picked) { keep() }
     }
 
     @ViewBuilder private func part(_ i: Int, _ part: AskPart) -> some View {
@@ -366,6 +370,13 @@ struct QuestionCard: View {
             typed[i] = nil
             next()
         }
+    }
+
+    /// Only what the user changed is kept: a card that was merely opened and closed leaves the other one alone.
+    private func keep() {
+        guard !sending, store.questions.contains(where: { $0.id == ask.id }) else { return }
+        let now = UnsentAnswer(at: at, picked: picked, typed: typed, problem: problem)
+        if store.unsent[ask.id] != now { store.unsent[ask.id] = now }
     }
 
     /// On to the next question, or off with the answers after the last.

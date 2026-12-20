@@ -580,8 +580,19 @@ struct Sidebar: View {
         if let d = store.tasks {
             if !d.approvals.isEmpty || !d.questions.isEmpty {
                 SectionLabel("Needs you").sectionSpacing()
-                ForEach(d.approvals) { ApprovalCard(approval: $0).padding(.bottom, 6) }
-                ForEach(store.askCards) { QuestionCard(ask: $0).padding(.bottom, 6).id("q\($0.id)") }
+                // One line each, like the tasks below: the full card opens in a popover beside the sidebar, so a
+                // long question doesn't push the task list down. The task's own conversation shows it in full too.
+                ForEach(d.approvals) { a in
+                    NeedsRow(title: a.summary, task: a.task_id, help: a.summary) { ApprovalCard(approval: a) }
+                }
+                ForEach(store.askCards) { q in
+                    let first = q.questions.first
+                    let title = first.map { $0.header.isEmpty ? $0.question : $0.header } ?? "A question"
+                    // An answer that didn't get through closes the popover with its row; the row says so instead.
+                    NeedsRow(title: title, task: q.task_id, help: first?.question ?? title, problem: store.unsent[q.id]?.problem) {
+                        QuestionCard(ask: q)
+                    }
+                }
             }
             if store.listLoaded {
                 let all = store.listed
@@ -775,6 +786,73 @@ private struct QuotaStripRow: View {
 }
 
 /// A step an agent can't take without you.
+/// A question or approval in the sidebar's "Needs you", as one row: what it is about and whose task. A click opens
+/// its full card in a popover beside the sidebar; answering it there takes the row away, and the popover with it.
+private struct NeedsRow<Card: View>: View {
+    @EnvironmentObject var store: Store
+    let title: String
+    let task: Int
+    let help: String
+    /// Why the last answer didn't get through, shown under the title until it is sent again.
+    var problem: String? = nil
+    @ViewBuilder let card: () -> Card
+    @State private var open = false
+    /// The card's own height in the popover, which scrolls beyond `limit`.
+    @State private var tall: CGFloat = 0
+
+    private var limit: CGFloat {
+        #if os(macOS)
+        max(320, (NSScreen.main?.visibleFrame.height ?? 800) * 0.8)
+        #else
+        560
+        #endif
+    }
+
+    var body: some View {
+        Button { open.toggle() } label: {
+            HStack(spacing: 9) {
+                Lamp(color: problem == nil ? Theme.warn : Theme.bad, live: true).frame(width: 16)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title).lineLimit(1).truncationMode(.tail)
+                    if let problem {
+                        Text("Not sent: \(problem)")
+                            .font(.ui(.caption))
+                            .foregroundStyle(Theme.bad)
+                            .lineLimit(2)
+                    }
+                }
+                Spacer(minLength: 6)
+                Text("#\(task)")
+                    .font(.ui(11.5, design: .monospaced))
+                    .foregroundStyle(Theme.muted)
+            }
+            .font(.ui(13))
+            .rowBackground(selected: open)
+        }
+        .buttonStyle(.plain)
+        .help(problem.map { "\(help)\n\nNot sent: \($0)" } ?? help)
+        .accessibilityLabel("Needs you, task \(task): \(title)\(problem.map { ". Not sent: \($0)" } ?? "")")
+        .popover(isPresented: $open, arrowEdge: .trailing) {
+            ScrollViewReader { proxy in
+                ScrollView {
+                    card()
+                        .frame(width: 380)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(8)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { tall = $0 }
+                }
+                .frame(width: 396, height: tall > 0 ? min(tall, limit) : nil)
+                // The next question starts at its top, as in the sidebar's own scroller.
+                .environment(\.showCard) { id in Task { proxy.scrollTo(id + "-top", anchor: .top) } }
+            }
+            .environmentObject(store)
+                #if os(iOS)
+                .presentationCompactAdaptation(.popover)
+                #endif
+        }
+    }
+}
+
 struct ApprovalCard: View {
     @EnvironmentObject var store: Store
     let approval: Approval

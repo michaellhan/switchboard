@@ -323,7 +323,7 @@ The dashboard and the apps share one set of features:
   asked for, and pick the day of a one-off schedule on a calendar. They are in `web/pick.js` and `web/pick.css`
   (`<pick-list>`, `<pick-time>`, `<pick-date>`, `<pick-num>`, `sure()`, `askFor()`, `tell()`); a test fails if a
   browser-default one comes back.
-- When the agent needs a decision it asks: a card under "Needs you" and above the reply box, with a few options to
+- When the agent needs a decision it asks: a card above the reply box (in the Mac and iPad sidebar's "Needs you" a one-line row that opens the card in a popover), with a few options to
   tap and "Something else" to type an answer. Several questions come one at a time: answering one shows the next, Back
   returns to the one before, and the last answer sends them all. The agent carries on with your answer; the question and the answer stay in the conversation.
 - Usage (from Quota) shows the last 7, 30 or 90 days: tasks or agent time a day by agent, totals, each agent and
