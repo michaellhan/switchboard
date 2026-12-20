@@ -121,32 +121,38 @@ struct ComposeView: View {
     }
     private var repoIcon: String { repo.hasPrefix("folder:") || (repo.isEmpty && guess?.mode == "folder") ? "folder.fill" : repo == "none" || (repo.isEmpty && guess?.mode == "none") ? "bubble.left" : repo == "new" || (repo.isEmpty && guess?.mode == "new") ? "folder.badge.plus" : "folder" }
 
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                HStack(spacing: 10) {
-                    Mark(size: 28)
-                    Text("What should get done?").font(.ui(.title).weight(.semibold))
-                }
-                composer
-                whereLine.padding(.horizontal, 4)
-                if multiOk { MultiHint(pick: $multi, ask: raceAsk, prompt: trimmed).padding(.horizontal, 4) }
-                route.padding(.horizontal, 4)
-                if let note = modeNote {
-                    Text(note).font(.ui(.caption)).foregroundStyle(Theme.muted).padding(.horizontal, 4)
-                }
-                if let problem {
-                    Text(problem).font(.ui(.callout)).foregroundStyle(Theme.bad).padding(.horizontal, 4)
-                }
-                if uploads.failed {
-                    Text(Uploads.failedNote).font(.ui(.callout)).foregroundStyle(Theme.bad).padding(.horizontal, 4)
-                }
+    private var compact: Bool { width == .compact }
+
+    private var onlineWorkerCount: Int {
+        let now = store.tasks?.now ?? store.state?.now ?? Date().timeIntervalSince1970
+        return (store.tasks?.workers ?? []).filter { now - $0.seenAt < 120 && $0.paused != true }.count
+    }
+
+    private var quickRepos: [String] {
+        var seen = Set<String>()
+        var out: [String] = []
+        for t in (store.tasks?.tasks ?? []) where !t.repo.isEmpty && t.repoMode != "none" && t.repoMode != "folder" {
+            if seen.insert(t.repo).inserted {
+                out.append(t.repo)
+                if out.count >= 5 { return out }
             }
-            .frame(maxWidth: 700, alignment: .leading)
-            .padding(.horizontal, 24)
-            .padding(.top, width == .compact ? 20 : 96)
-            .padding(.bottom, 24)
-            .frame(maxWidth: .infinity)
+        }
+        for r in (store.tasks?.repos ?? []) where !r.hasPrefix("archive/") {
+            if seen.insert(r).inserted {
+                out.append(r)
+                if out.count >= 5 { break }
+            }
+        }
+        return out
+    }
+
+    var body: some View {
+        Group {
+            if compact {
+                phoneBody
+            } else {
+                desktopBody
+            }
         }
         .background(Theme.bg)
         .navigationTitle("New task")
@@ -182,6 +188,140 @@ struct ComposeView: View {
             guard !Task.isCancelled else { return }
             if let g = try? await store.mode(for: trimmed), !Task.isCancelled { smart = g }
         }
+    }
+
+    private var desktopBody: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                VStack(alignment: .leading, spacing: 10) {
+                    statusBanner
+                    HStack(spacing: 11) {
+                        Mark(size: 30)
+                        Text("What should get done?").font(.ui(28, weight: .semibold))
+                    }
+                }
+                composer
+                if !quickRepos.isEmpty { quickRepoStrip }
+                previewBlock
+            }
+            .frame(maxWidth: 720, alignment: .leading)
+            .padding(.horizontal, 24)
+            .padding(.top, 84)
+            .padding(.bottom, 28)
+            .frame(maxWidth: .infinity)
+        }
+    }
+
+    private var phoneBody: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                statusBanner
+                if !quickRepos.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        SectionLabel("Project")
+                        quickRepoStrip
+                    }
+                }
+                previewBlock
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 16)
+            .padding(.top, 14)
+            .padding(.bottom, 20)
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            VStack(spacing: 0) {
+                composer
+                    .padding(.horizontal, 12)
+                    .padding(.top, 10)
+                    .padding(.bottom, 10)
+            }
+            .background {
+                Rectangle()
+                    .fill(.ultraThinMaterial)
+                    .overlay(alignment: .top) { Rectangle().fill(Theme.ruleSoft).frame(height: 1) }
+                    .ignoresSafeArea(edges: .bottom)
+            }
+        }
+    }
+
+    @ViewBuilder private var statusBanner: some View {
+        let workers = onlineWorkerCount
+        let readyVendors = ["claude", "codex", "agy"].filter {
+            let st = store.state?.vendors[$0]?.state
+            return st == "green" || st == "surplus" || st == "amber"
+        }
+        HStack(spacing: 8) {
+            Lamp(color: workers > 0 ? Theme.ok : Theme.faint, live: workers > 0, size: 7)
+            Text(workers > 0 ? "\(workers) device\(workers == 1 ? "" : "s") online" : "Waiting for a device")
+                .font(.ui(12, weight: .medium))
+                .foregroundStyle(Theme.muted)
+            if !readyVendors.isEmpty {
+                Text("·").foregroundStyle(Theme.faint)
+                HStack(spacing: 4) {
+                    ForEach(readyVendors, id: \.self) { id in
+                        Circle().fill(Tint.vendor(id)).frame(width: 6, height: 6)
+                    }
+                }
+                Text("\(readyVendors.count) ready")
+                    .font(.ui(12))
+                    .foregroundStyle(Theme.muted)
+            }
+        }
+        .padding(.horizontal, 11)
+        .padding(.vertical, 6)
+        .background(Theme.surface, in: Capsule())
+        .overlay(Capsule().strokeBorder(Theme.rule, lineWidth: 1))
+    }
+
+    private var quickRepoStrip: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 7) {
+                repoPill(label: "Auto", value: "", icon: "sparkles")
+                repoPill(label: "No repo", value: "none", icon: "bubble.left")
+                ForEach(quickRepos, id: \.self) { r in
+                    let short = r.split(separator: "/").last.map(String.init) ?? r
+                    repoPill(label: short, value: r, icon: "folder")
+                }
+            }
+            .padding(.vertical, 1)
+        }
+    }
+
+    private func repoPill(label: String, value: String, icon: String) -> some View {
+        let on = repo == value
+        return Button { withAnimation(.easeOut(duration: 0.14)) { repo = value } } label: {
+            HStack(spacing: 5) {
+                Image(systemName: icon).font(.ui(11, weight: .medium))
+                Text(label).font(.ui(12.5, weight: on ? .semibold : .medium)).lineLimit(1)
+            }
+            .foregroundStyle(on ? Theme.bg : Theme.muted)
+            .padding(.horizontal, 11)
+            .padding(.vertical, 6.5)
+            .background(on ? Theme.text : Theme.surface, in: Capsule())
+            .overlay(Capsule().strokeBorder(on ? Theme.text : Theme.rule, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+    }
+
+    @ViewBuilder private var previewBlock: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            whereLine
+            if multiOk { MultiHint(pick: $multi, ask: raceAsk, prompt: trimmed) }
+            route
+            if let note = modeNote {
+                Text(note).font(.ui(.caption)).foregroundStyle(Theme.muted)
+            }
+            if let problem {
+                Text(problem).font(.ui(.callout)).foregroundStyle(Theme.bad)
+            }
+            if uploads.failed {
+                Text(Uploads.failedNote).font(.ui(.callout)).foregroundStyle(Theme.bad)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .card(padding: 14)
     }
 
     private var composer: some View {

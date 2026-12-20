@@ -119,14 +119,19 @@ struct ProcessRow<Parts: View>: View {
         } else {
             VStack(alignment: .leading, spacing: 0) {
                 Button(action: toggle) {
-                    HStack(spacing: 6) {
+                    HStack(spacing: 7) {
                         line
                         Image(systemName: "chevron.right")
-                            .font(.ui(9, weight: .semibold))
+                            .font(.ui(9.5, weight: .semibold))
                             .rotationEffect(.degrees(open ? 90 : 0))
-                            .opacity(open || over ? 1 : 0.45)
+                            .opacity(open || over ? 0.9 : 0.45)
+                            .animation(.easeOut(duration: 0.15), value: open)
                     }
-                    .foregroundStyle(over ? Theme.text : Theme.muted)
+                    .foregroundStyle(over || open ? Theme.text : Theme.muted)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 7)
+                    .background(over ? Theme.surface2 : Theme.surface, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(open ? Theme.faint.opacity(0.6) : Theme.rule, lineWidth: 1))
                     .roomToTap()
                 }
                 .buttonStyle(.plain)
@@ -138,7 +143,7 @@ struct ProcessRow<Parts: View>: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.leading, 14)
                         .overlay(alignment: .leading) { Rectangle().fill(Theme.rule).frame(width: 1) }
-                        .padding(.leading, 5)
+                        .padding(.leading, 12)
                         .padding(.top, 10)
                         .padding(.bottom, 2)
                 }

@@ -5,6 +5,7 @@ import SwiftUI
 /// A pane of the main window, or a sheet over a task (then `close` and `leave` are set).
 struct MemoryView: View {
     @EnvironmentObject var store: Store
+    @Environment(\.horizontalSizeClass) private var width
     /// The project shown; nil is the overview.
     @State private var current: String?
     @State private var data: MemoryResp?
@@ -23,20 +24,25 @@ struct MemoryView: View {
         self.leave = leave
     }
 
+    private var compact: Bool { width == .compact }
     private var now: Double { store.tasks?.now ?? Date().timeIntervalSince1970 }
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
+            VStack(alignment: .leading, spacing: compact ? 18 : 24) {
                 VStack(alignment: .leading, spacing: 8) {
-                    HStack(spacing: 10) {
-                        Text(current ?? "Memory").font(.ui(.title2).weight(.semibold)).lineLimit(1).truncationMode(.middle)
-                        Spacer(minLength: 8)
-                        if current != nil {
-                            Button("All memory") { show(nil) }.buttonStyle(QuietButton())
-                        }
-                        if let close {
-                            Button("Done", action: close).buttonStyle(InkButton()).keyboardShortcut(.cancelAction)
+                    if !compact || close != nil || current != nil {
+                        HStack(spacing: 10) {
+                            if !compact || close != nil {
+                                Text(current ?? "Memory").font(.ui(.title2).weight(.semibold)).lineLimit(1).truncationMode(.middle)
+                            }
+                            Spacer(minLength: 8)
+                            if current != nil {
+                                Button("All memory") { show(nil) }.buttonStyle(QuietButton())
+                            }
+                            if let close {
+                                Button("Done", action: close).buttonStyle(InkButton()).keyboardShortcut(.cancelAction)
+                            }
                         }
                     }
                     Text("Short notes that agents are given when a task starts, so they already know what earlier tasks learned. When an agent finishes a task it may add up to three. They are background for the agent, not orders: what you ask for in the task always wins.")
@@ -54,7 +60,8 @@ struct MemoryView: View {
                 }
             }
             .frame(maxWidth: 640, alignment: .leading)
-            .padding(24)
+            .padding(.horizontal, compact ? 16 : 24)
+            .padding(.vertical, compact ? 14 : 24)
             .frame(maxWidth: .infinity)
         }
         .background(Theme.bg)

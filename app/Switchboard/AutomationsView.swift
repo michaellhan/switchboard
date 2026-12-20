@@ -56,9 +56,11 @@ struct AutomationsView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
+            VStack(alignment: .leading, spacing: compact ? 18 : 24) {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Automations").font(.ui(.title2).weight(.semibold))
+                    if !compact {
+                        Text("Automations").font(.ui(.title2).weight(.semibold))
+                    }
                     Text("Tasks that start by themselves. They are routed by quota and reviewed like any task.\(auto.list.map { " Times are the switchboard Mac's: \($0.tzLabel)." } ?? "")")
                         .font(.ui(.callout))
                         .foregroundStyle(Theme.muted)
@@ -84,14 +86,15 @@ struct AutomationsView: View {
                 }
             }
             .frame(maxWidth: 860, alignment: .leading)
-            .padding(24)
+            .padding(.horizontal, compact ? 16 : 24)
+            .padding(.vertical, compact ? 14 : 24)
             .frame(maxWidth: .infinity)
         }
         .background(Theme.bg)
         .refreshable { await auto.load(store) }
         .navigationTitle("Automations")
         #if os(iOS)
-        .navigationBarTitleDisplayMode(.inline)
+        .navigationBarTitleDisplayMode(.large)
         #endif
         // The page keeps itself current while it is open.
         .task {

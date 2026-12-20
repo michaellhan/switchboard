@@ -375,10 +375,34 @@ private struct InsightSheets: ViewModifier {
 struct InsightQuotaLinks: View {
     var body: some View {
         HStack(spacing: 10) {
-            RouteLink(route: .insight(.usage)) { Label("Usage history", systemImage: "chart.bar") }
-            RouteLink(route: .insight(.memory(nil))) { Label("Memory", systemImage: "book.closed") }
+            RouteLink(route: .insight(.usage)) {
+                HStack(spacing: 10) {
+                    IconBadge(systemName: "chart.bar.fill", color: Theme.text, size: 30)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Usage").font(.ui(.callout).weight(.semibold)).foregroundStyle(Theme.text)
+                        Text("History & cost").font(.ui(.caption2)).foregroundStyle(Theme.muted)
+                    }
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right").font(.ui(10, weight: .semibold)).foregroundStyle(Theme.faint)
+                }
+                .card(padding: 12)
+            }
+            .buttonStyle(.plain)
+
+            RouteLink(route: .insight(.memory(nil))) {
+                HStack(spacing: 10) {
+                    IconBadge(systemName: "book.closed.fill", color: Theme.text, size: 30)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Memory").font(.ui(.callout).weight(.semibold)).foregroundStyle(Theme.text)
+                        Text("Project notes").font(.ui(.caption2)).foregroundStyle(Theme.muted)
+                    }
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right").font(.ui(10, weight: .semibold)).foregroundStyle(Theme.faint)
+                }
+                .card(padding: 12)
+            }
+            .buttonStyle(.plain)
         }
-        .buttonStyle(QuietButton())
     }
 }
 

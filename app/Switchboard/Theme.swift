@@ -111,7 +111,7 @@ enum Tint {
         case "merged", "deployed", "done_local", "answered": Theme.ok
         case "pr_open", "not_merged", "held", "no_changes": Theme.warn
         case "failed", "deploy_failed": Theme.bad
-        case "queued", "cancelled": Theme.faint
+        case "queued", "cancelled": Theme.muted
         default: t.vendor.map(vendor) ?? Theme.faint
         }
     }
@@ -556,5 +556,111 @@ extension View {
         #else
         self
         #endif
+    }
+
+    /// Hide the iOS tab bar on pushed full-screen detail/compose views.
+    @ViewBuilder func hidePhoneTabBar() -> some View {
+        #if os(iOS)
+        self.toolbar(.hidden, for: .tabBar)
+        #else
+        self
+        #endif
+    }
+}
+
+/// A compact tinted status or vendor badge: subtle translucent fill, crisp hairline, and high-contrast text.
+struct StatusPill: View {
+    let text: String
+    let color: Color
+    var live = false
+    var dot = true
+
+    var body: some View {
+        HStack(spacing: 5) {
+            if dot { Lamp(color: color, live: live, size: 6) }
+            Text(text)
+                .font(.ui(11, weight: .semibold))
+                .foregroundStyle(color)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3.5)
+        .background(color.opacity(0.11), in: Capsule())
+        .overlay(Capsule().strokeBorder(color.opacity(0.22), lineWidth: 0.75))
+    }
+}
+
+/// A subtle rounded-square icon tile for card headers, devices, and navigation rows.
+struct IconBadge: View {
+    let systemName: String
+    var color: Color = Theme.text
+    var size: CGFloat = 30
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: size * 0.3, style: .continuous)
+        Image(systemName: systemName)
+            .font(.ui(size * 0.44, weight: .semibold))
+            .foregroundStyle(color)
+            .frame(width: size, height: size)
+            .background(color.opacity(0.10), in: shape)
+            .overlay(shape.strokeBorder(color.opacity(0.16), lineWidth: 0.75))
+    }
+}
+
+/// Floating primary "New task" action pill for the iPhone Tasks home screen.
+struct FloatingComposeButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 7) {
+                Image(systemName: "plus")
+                    .font(.ui(14, weight: .bold))
+                Text("New task")
+                    .font(.ui(15, weight: .semibold))
+            }
+            .foregroundStyle(Theme.bg)
+            .padding(.horizontal, 18)
+            .padding(.vertical, 13)
+            .background(Theme.text, in: Capsule())
+            .shadow(color: .black.opacity(0.22), radius: 14, y: 6)
+            .shadow(color: .black.opacity(0.08), radius: 3, y: 1)
+        }
+        .buttonStyle(FABPressStyle())
+        .accessibilityLabel("New task")
+    }
+}
+
+private struct FABPressStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.95 : 1)
+            .animation(.spring(response: 0.22, dampingFraction: 0.75), value: configuration.isPressed)
+    }
+}
+
+/// Compact header pill showing the three vendors' live status dots at a glance on iPhone.
+struct QuotaDotsPill: View {
+    @EnvironmentObject var store: Store
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                ForEach(["claude", "codex", "agy"], id: \.self) { id in
+                    let state = store.state?.vendors[id]?.state ?? "unknown"
+                    Circle()
+                        .fill(state == "unknown" ? Theme.faint : Tint.vendor(id))
+                        .opacity(state == "red" ? 0.35 : 1)
+                        .frame(width: 7, height: 7)
+                }
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 6)
+            .background(Theme.surface, in: Capsule())
+            .overlay(Capsule().strokeBorder(Theme.rule, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("View quota and routing")
     }
 }

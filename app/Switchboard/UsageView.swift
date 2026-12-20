@@ -5,20 +5,26 @@ import SwiftUI
 /// per project, and which agent does best at which kind of task.
 struct UsageView: View {
     @EnvironmentObject var store: Store
+    @Environment(\.horizontalSizeClass) private var width
     @AppStorage("usage.days") private var days = 30
     @AppStorage("usage.by") private var by = "tasks"
     @State private var data: UsageResp?
     @State private var problem: String?
 
+    private var compact: Bool { width == .compact }
     private let cards = [GridItem(.adaptive(minimum: 128), spacing: 12, alignment: .top)]
     private static let stats = ["Tasks", "Finished well", "Typical time", "Agent time", "Tokens", "Paid"]
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 12) { title; Spacer(minLength: 12); switches }
-                    VStack(alignment: .leading, spacing: 12) { title; switches }
+            VStack(alignment: .leading, spacing: compact ? 18 : 24) {
+                if compact {
+                    switches
+                } else {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 12) { title; Spacer(minLength: 12); switches }
+                        VStack(alignment: .leading, spacing: 12) { title; switches }
+                    }
                 }
                 if let u = data, u.days == days {
                     if u.totals.tasks == 0, u.vendors.isEmpty { empty(u) } else { filled(u) }
@@ -29,14 +35,15 @@ struct UsageView: View {
                 }
             }
             .frame(maxWidth: 860, alignment: .leading)
-            .padding(24)
+            .padding(.horizontal, compact ? 16 : 24)
+            .padding(.vertical, compact ? 14 : 24)
             .frame(maxWidth: .infinity)
         }
         .background(Theme.bg)
         .refreshable { await load() }
         .navigationTitle("Usage")
         #if os(iOS)
-        .navigationBarTitleDisplayMode(.inline)
+        .navigationBarTitleDisplayMode(.large)
         #endif
         .task(id: days) { await load() }
     }

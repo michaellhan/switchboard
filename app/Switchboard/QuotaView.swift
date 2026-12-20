@@ -3,25 +3,29 @@ import SwiftUI
 /// How much of each plan is left, and who would get each kind of task right now.
 struct QuotaView: View {
     @EnvironmentObject var store: Store
+    @Environment(\.horizontalSizeClass) private var width
     @State private var refreshing = false
     @State private var adding: AddingTo?
     @State private var addingDevice = false
     @State private var editingWorker: Worker?
     private let columns = [GridItem(.adaptive(minimum: 220), spacing: 13, alignment: .top)]
+    private var compact: Bool { width == .compact }
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
-                HStack {
-                    Text("Quota and routing").font(.ui(.title2).weight(.semibold))
-                    Spacer()
-                    Button {
-                        Task { refreshing = true; await store.refreshQuota(); await store.refresh(); refreshing = false }
-                    } label: {
-                        Label(refreshing ? "Reading…" : "Read now", systemImage: "arrow.clockwise")
+            VStack(alignment: .leading, spacing: compact ? 18 : 24) {
+                if !compact {
+                    HStack {
+                        Text("Quota and routing").font(.ui(.title2).weight(.semibold))
+                        Spacer()
+                        Button {
+                            Task { refreshing = true; await store.refreshQuota(); await store.refresh(); refreshing = false }
+                        } label: {
+                            Label(refreshing ? "Reading…" : "Read now", systemImage: "arrow.clockwise")
+                        }
+                        .buttonStyle(QuietButton())
+                        .disabled(refreshing)
                     }
-                    .buttonStyle(QuietButton())
-                    .disabled(refreshing)
                 }
                 InsightQuotaLinks()
                 if let s = store.state {
@@ -39,7 +43,7 @@ struct QuotaView: View {
                     }
                     group("Who gets each kind of task now") {
                         rows(s.routes.keys.sorted()) { cls in
-                            Text(cls.replacingOccurrences(of: "_", with: " ")).font(.ui(.callout))
+                            Text(cls.replacingOccurrences(of: "_", with: " ")).font(.ui(.callout).weight(.medium))
                             PatchLine(pick: s.routes[cls]?.pick, reviewer: s.routes[cls]?.reviewer)
                         }
                     }
@@ -58,33 +62,49 @@ struct QuotaView: View {
                         HStack {
                             SectionLabel("Devices")
                             Spacer()
-                            Button("Add device") { addingDevice = true }
-                                .buttonStyle(QuietButton())
+                            Button { addingDevice = true } label: {
+                                Label("Add device", systemImage: "plus")
+                            }
+                            .buttonStyle(QuietButton())
                         }
                         if let workers = store.tasks?.workers, !workers.isEmpty {
                             rows(workers.map(\.host)) { host in
                                 if let w = workers.first(where: { $0.host == host }) {
                                     let online = (store.tasks?.now ?? s.now) - w.seenAt < 120
-                                    HStack(alignment: .center, spacing: 10) {
-                                        VStack(alignment: .leading, spacing: 4) {
-                                            HStack(spacing: 6) {
-                                                Lamp(color: !online ? Theme.faint : (w.paused == true ? Theme.warn : Theme.ok))
-                                                Text(w.displayName).font(.ui(.callout).weight(.medium))
-                                                if let l = w.label, !l.isEmpty {
-                                                    Text(w.host).font(.ui(.caption).monospaced()).foregroundStyle(Theme.muted)
+                                    let icon = w.role == "server" ? "server.rack" : (w.platform == "darwin" ? "laptopcomputer" : "desktopcomputer")
+                                    let dotColor = !online ? Theme.faint : (w.paused == true ? Theme.warn : Theme.ok)
+                                    VStack(alignment: .leading, spacing: 10) {
+                                        HStack(alignment: .center, spacing: 11) {
+                                            IconBadge(systemName: icon, color: dotColor, size: 32)
+                                            VStack(alignment: .leading, spacing: 3) {
+                                                HStack(spacing: 6) {
+                                                    Text(w.displayName).font(.ui(.callout).weight(.semibold)).lineLimit(1)
+                                                    if let l = w.label, !l.isEmpty {
+                                                        Text(w.host).font(.ui(.caption).monospaced()).foregroundStyle(Theme.muted).lineLimit(1)
+                                                    }
                                                 }
-                                                if let tag = DeviceTags.platform(w.platform) { DeviceBadge(text: tag) }
-                                                if w.role == "server" { DeviceBadge(text: "Server") }
-                                                if w.home == true { DeviceBadge(text: "Home", color: Theme.ok) }
-                                                if w.paused == true { DeviceBadge(text: "Paused", color: Theme.warn) }
+                                                Text(workerLine(w, now: store.tasks?.now ?? s.now, s))
+                                                    .font(.ui(.caption))
+                                                    .foregroundStyle(Theme.muted)
+                                                    .lineLimit(2)
                                             }
-                                            Text(workerLine(w, now: store.tasks?.now ?? s.now, s))
-                                                .font(.ui(.caption))
-                                                .foregroundStyle(Theme.muted)
+                                            Spacer(minLength: 4)
+                                            if !compact {
+                                                Button("Configure") { editingWorker = w }
+                                                    .buttonStyle(QuietButton())
+                                            }
                                         }
-                                        Spacer(minLength: 8)
-                                        Button("Configure") { editingWorker = w }
-                                            .buttonStyle(QuietButton())
+                                        HStack(spacing: 6) {
+                                            if let tag = DeviceTags.platform(w.platform) { DeviceBadge(text: tag) }
+                                            if w.role == "server" { DeviceBadge(text: "Server") }
+                                            if w.home == true { DeviceBadge(text: "Home", color: Theme.ok) }
+                                            if w.paused == true { DeviceBadge(text: "Paused", color: Theme.warn) }
+                                            Spacer(minLength: 4)
+                                            if compact {
+                                                Button("Configure") { editingWorker = w }
+                                                    .buttonStyle(QuietButton())
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -103,7 +123,8 @@ struct QuotaView: View {
                 }
             }
             .frame(maxWidth: 860, alignment: .leading)
-            .padding(24)
+            .padding(.horizontal, compact ? 16 : 24)
+            .padding(.vertical, compact ? 14 : 24)
             .frame(maxWidth: .infinity)
         }
         .background(Theme.bg)
@@ -113,7 +134,22 @@ struct QuotaView: View {
         .sheet(item: $editingWorker) { EditWorkerSheet(worker: $0) }
         .navigationTitle("Quota")
         #if os(iOS)
-        .navigationBarTitleDisplayMode(.inline)
+        .navigationBarTitleDisplayMode(.large)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    Task { refreshing = true; await store.refreshQuota(); await store.refresh(); refreshing = false }
+                } label: {
+                    if refreshing {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Image(systemName: "arrow.clockwise").font(.ui(15, weight: .medium))
+                    }
+                }
+                .disabled(refreshing)
+                .accessibilityLabel("Refresh quota now")
+            }
+        }
         #endif
     }
 
@@ -167,9 +203,7 @@ struct VendorCard: View {
                 Lamp(color: Tint.vendor(verdict.vendor), size: 10)
                 Text(Names.vendors[verdict.vendor] ?? verdict.vendor).font(.ui(.headline))
                 Spacer()
-                Text(Tint.quotaWord(verdict.state))
-                    .font(.ui(.caption).weight(.semibold))
-                    .foregroundStyle(Tint.quota(verdict.state))
+                StatusPill(text: Tint.quotaWord(verdict.state), color: Tint.quota(verdict.state), dot: false)
             }
             if let accounts = verdict.accounts, accounts.count > 1 {
                 // Several logins: each with its own meters, the one the next task goes to first.

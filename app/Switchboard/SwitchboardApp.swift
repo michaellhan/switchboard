@@ -67,29 +67,35 @@ struct SwitchboardApp: App {
     }
 }
 
-/// A task list on the left and one pane on the right, like other coding harnesses. On an iPhone the list is the
-/// first screen and a pane is pushed over it.
+/// Top-level tabs on iPhone: Tasks, Automations, Quota, Settings.
+private enum PhoneTab: Hashable {
+    case tasks, automations, quota, settings
+}
+
+/// A task list on the left and one pane on the right on Mac/iPad; on iPhone a native bottom tab bar
+/// (Tasks, Automations, Quota, Settings) where each tab has its own NavigationStack.
 struct RootView: View {
     @EnvironmentObject var store: Store
     @Environment(\.scenePhase) private var phase
     @Environment(\.horizontalSizeClass) private var width
     // `-startRoute quota` (or settings) on the command line opens that pane first; used when checking the UI.
     @State private var route: Route = Route.start
-    @State private var path: [Route] = []
+    @State private var tab: PhoneTab = .tasks
+    @State private var tasksPath: [Route] = []
+    @State private var autoPath: [Route] = []
+    @State private var quotaPath: [Route] = []
+    @State private var settingsPath: [Route] = []
     @ObservedObject private var notifier = Notifier.shared
 
     private var compact: Bool { width == .compact }
+    private var needsCount: Int {
+        (store.tasks?.approvals.count ?? 0) + (store.tasks?.questions.count ?? 0)
+    }
 
     var body: some View {
         Group {
             if compact {
-                NavigationStack(path: $path) {
-                    Sidebar(current: nil, go: go)
-                        .navigationDestination(for: Route.self) { pane($0) }
-                        #if os(iOS)
-                        .toolbar(.hidden, for: .navigationBar)
-                        #endif
-                }
+                phoneShell
             } else {
                 // Nothing is painted under the sidebar, so its glass shows the desktop through, as a Mac's do.
                 HStack(spacing: 0) {
@@ -127,7 +133,9 @@ struct RootView: View {
             Task { @MainActor in if notifier.opened == spot { notifier.opened = nil } }
             Nav.shared.spot = spot
             // Already in that conversation: it stays, and moves to the spot.
-            if compact ? path != [.task(spot.task)] : route != .task(spot.task) { go(.task(spot.task)) }
+            if compact ? (tab != .tasks || tasksPath != [.task(spot.task)]) : route != .task(spot.task) {
+                go(.task(spot.task))
+            }
         }
         // A link, a widget or the menu bar item asks for a pane.
         .onReceive(Nav.shared.$want) { want in
@@ -141,8 +149,74 @@ struct RootView: View {
         #endif
     }
 
+    private var phoneShell: some View {
+        TabView(selection: $tab) {
+            NavigationStack(path: $tasksPath) {
+                PhoneTasksHome(go: go, openQuota: { tab = .quota })
+                    .navigationDestination(for: Route.self) { phonePane($0) }
+            }
+            .tabItem { Label("Tasks", systemImage: "square.stack.3d.up") }
+            .badge(needsCount)
+            .tag(PhoneTab.tasks)
+
+            NavigationStack(path: $autoPath) {
+                AutomationsView(go: go)
+                    .navigationDestination(for: Route.self) { phonePane($0) }
+            }
+            .tabItem { Label("Automations", systemImage: "clock.arrow.2.circlepath") }
+            .tag(PhoneTab.automations)
+
+            NavigationStack(path: $quotaPath) {
+                QuotaView()
+                    .navigationDestination(for: Route.self) { phonePane($0) }
+            }
+            .tabItem { Label("Quota", systemImage: "gauge.with.needle") }
+            .tag(PhoneTab.quota)
+
+            NavigationStack(path: $settingsPath) {
+                SettingsView()
+                    .navigationDestination(for: Route.self) { phonePane($0) }
+            }
+            .tabItem { Label("Settings", systemImage: "gearshape") }
+            .tag(PhoneTab.settings)
+        }
+    }
+
     private func go(_ r: Route) {
-        if compact { path = [r] } else { route = r }
+        if compact {
+            switch r {
+            case .compose, .task:
+                tab = .tasks
+                tasksPath = [r]
+            case .automations:
+                tab = .automations
+                autoPath = []
+            case .quota:
+                tab = .quota
+                quotaPath = []
+            case .settings:
+                tab = .settings
+                settingsPath = []
+            case .insight:
+                switch tab {
+                case .tasks: tasksPath.append(r)
+                case .automations: autoPath.append(r)
+                case .quota: quotaPath.append(r)
+                case .settings: settingsPath.append(r)
+                }
+            }
+        } else {
+            route = r
+        }
+    }
+
+    @ViewBuilder private func phonePane(_ r: Route) -> some View {
+        switch r {
+        case .compose, .task:
+            pane(r).hidePhoneTabBar()
+        default:
+            pane(r)
+        }
     }
 
     @ViewBuilder private func pane(_ r: Route) -> some View {

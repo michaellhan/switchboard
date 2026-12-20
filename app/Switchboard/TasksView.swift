@@ -1,5 +1,398 @@
 import SwiftUI
 
+/// Dedicated iPhone Tasks home screen: large native title, quick filters, spacious 2-line task cards,
+/// compact quota status pill in the toolbar, and a floating New Task button.
+struct PhoneTasksHome: View {
+    @EnvironmentObject var store: Store
+    let go: (Route) -> Void
+    let openQuota: () -> Void
+    @StateObject private var actions = TaskActions()
+    @State private var search = ""
+    @State private var archived = false
+    @State private var scope: Scope = .all
+    @State private var synced = false
+    @FocusState private var searching: Bool
+
+    private enum Scope: String, CaseIterable {
+        case all = "All"
+        case active = "Active"
+        case needs = "Needs you"
+        case pinned = "Pinned"
+    }
+
+    private var needsCount: Int {
+        (store.tasks?.approvals.count ?? 0) + (store.tasks?.questions.count ?? 0)
+    }
+
+    var body: some View {
+        ZStack(alignment: .bottomTrailing) {
+            List {
+                Group {
+                    searchAndFilters
+                        .padding(.top, 2)
+                        .padding(.bottom, 4)
+
+                    if let e = store.error {
+                        HStack(spacing: 10) {
+                            IconBadge(systemName: "exclamationmark.triangle.fill", color: Theme.bad, size: 28)
+                            Text(e).font(.ui(.callout)).foregroundStyle(Theme.bad)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .card(padding: 12)
+                        .padding(.bottom, 6)
+                    }
+
+                    if let d = store.tasks {
+                        if (!d.approvals.isEmpty || !d.questions.isEmpty) && (scope == .all || scope == .needs) {
+                            phoneSectionHeader("Needs you", count: d.approvals.count + d.questions.count, accent: Theme.warn)
+                            ForEach(d.approvals) { ApprovalCard(approval: $0).padding(.bottom, 8) }
+                            ForEach(store.askCards) { QuestionCard(ask: $0).padding(.bottom, 8).id("q\($0.id)") }
+                        }
+
+                        if store.listLoaded {
+                            let all = store.listed
+                            let shown = all.filter { !$0.archived }
+                            let pinned = shown.filter(\.pinned)
+                            let live = shown.filter { $0.isLive && !$0.pinned }
+                            let rest = shown.filter { !$0.isLive && !$0.pinned }
+                            let put = all.filter(\.archived)
+
+                            switch scope {
+                            case .all:
+                                phoneSection("Pinned", pinned, now: d.now)
+                                phoneSection("Running", live, now: d.now, accent: Theme.ok)
+                                phoneSection(store.query.isEmpty ? "Recent" : "Found", rest, now: d.now)
+                                phoneSection("Archived", put, now: d.now)
+                                if all.isEmpty { emptyState }
+                            case .active:
+                                let active = shown.filter(\.isLive)
+                                if active.isEmpty {
+                                    emptyFiltered("No running tasks", detail: "Tasks you start will appear here while agents work on them.")
+                                } else {
+                                    phoneSection("Running", active, now: d.now, accent: Theme.ok)
+                                }
+                            case .needs:
+                                let needing = shown.filter { store.needsYou($0.id) }
+                                if d.approvals.isEmpty && d.questions.isEmpty && needing.isEmpty {
+                                    emptyFiltered("All caught up", detail: "No approvals or questions are waiting on you.")
+                                } else if !needing.isEmpty {
+                                    phoneSection("Tasks waiting", needing, now: d.now, accent: Theme.warn)
+                                }
+                            case .pinned:
+                                if pinned.isEmpty {
+                                    emptyFiltered("No pinned tasks", detail: "Swipe right on any task to pin it to the top.")
+                                } else {
+                                    phoneSection("Pinned", pinned, now: d.now)
+                                }
+                            }
+
+                            if store.hasMore && scope == .all {
+                                Button { Task { await store.loadMore() } } label: {
+                                    HStack(spacing: 8) {
+                                        if store.loadingMore { ProgressView().controlSize(.small) }
+                                        Text(store.loadingMore ? "Loading…" : "Load older tasks")
+                                    }
+                                    .frame(maxWidth: .infinity)
+                                }
+                                .buttonStyle(QuietButton())
+                                .disabled(store.loadingMore)
+                                .padding(.top, 10)
+                            }
+                        } else {
+                            ProgressView().frame(maxWidth: .infinity).padding(.vertical, 32)
+                        }
+                    } else if !store.configured {
+                        VStack(spacing: 12) {
+                            IconBadge(systemName: "link.badge.plus", color: Theme.muted, size: 42)
+                            Text("Connect to Switchboard").font(.ui(.headline))
+                            Text("Pair this iPhone or enter your server address in Settings.")
+                                .font(.ui(.callout))
+                                .foregroundStyle(Theme.muted)
+                                .multilineTextAlignment(.center)
+                            Button("Open Settings") { go(.settings) }
+                                .buttonStyle(InkButton())
+                                .padding(.top, 4)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .card(padding: 20)
+                        .padding(.top, 12)
+                    } else if store.error == nil {
+                        ProgressView().frame(maxWidth: .infinity).padding(.vertical, 32)
+                    }
+
+                    // Bottom breathing room so the last card scrolls cleanly above the floating New Task button.
+                    Color.clear.frame(height: 84)
+                }
+                .listRowSeparator(.hidden)
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
+            }
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+            .background(Theme.bg)
+            .environment(\.defaultMinListRowHeight, 1)
+            .scrollDismissesKeyboard(.immediately)
+            .refreshable { await store.refresh() }
+
+            if store.configured {
+                FloatingComposeButton { go(.compose) }
+                    .padding(.trailing, 18)
+                    .padding(.bottom, 16)
+            }
+        }
+        .background(Theme.bg)
+        .navigationTitle("Tasks")
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.large)
+        .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                Mark(size: 22)
+            }
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                QuotaDotsPill(action: openQuota)
+                Menu {
+                    Toggle("Show archived", isOn: $archived)
+                } label: {
+                    Image(systemName: archived ? "archivebox.fill" : "line.3.horizontal.decrease.circle")
+                        .font(.ui(16, weight: .medium))
+                        .foregroundStyle(archived ? Theme.text : Theme.muted)
+                }
+                .accessibilityLabel(archived ? "Filter: archived tasks are shown" : "Filter")
+            }
+        }
+        #endif
+        .taskDialogs(actions, store: store, showing: nil, go: go)
+        .onAppear {
+            search = store.query
+            archived = store.showArchived
+            synced = true
+        }
+        .task(id: search) {
+            if !search.isEmpty { try? await Task.sleep(for: .milliseconds(300)) }
+            guard synced, !Task.isCancelled else { return }
+            await store.filter(query: search, archived: archived)
+        }
+        .onChange(of: archived) { if synced { Task { await store.filter(query: search, archived: archived) } } }
+    }
+
+    private var searchAndFilters: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass")
+                    .font(.ui(14, weight: .medium))
+                    .foregroundStyle(Theme.muted)
+                TextField("Search tasks", text: $search)
+                    .textFieldStyle(.plain)
+                    .font(.ui(.body))
+                    .focused($searching)
+                    .autocorrectionDisabled()
+                    #if os(iOS)
+                    .textInputAutocapitalization(.never)
+                    .submitLabel(.search)
+                    #endif
+                if !search.isEmpty {
+                    Button { search = "" } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.ui(15))
+                            .foregroundStyle(Theme.faint)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Clear search")
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(searching ? Theme.text.opacity(0.24) : Theme.rule, lineWidth: 1))
+
+            let shown = store.listed.filter { !$0.archived }
+            let liveCount = shown.filter(\.isLive).count
+            let pinCount = shown.filter(\.pinned).count
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 7) {
+                    filterChip(.all, count: nil)
+                    filterChip(.active, count: liveCount > 0 ? liveCount : nil)
+                    if needsCount > 0 || scope == .needs {
+                        filterChip(.needs, count: needsCount > 0 ? needsCount : nil, tint: Theme.warn)
+                    }
+                    if pinCount > 0 || scope == .pinned {
+                        filterChip(.pinned, count: pinCount > 0 ? pinCount : nil)
+                    }
+                }
+                .padding(.vertical, 1)
+            }
+        }
+    }
+
+    private func filterChip(_ s: Scope, count: Int?, tint: Color? = nil) -> some View {
+        let on = scope == s
+        return Button { withAnimation(.easeOut(duration: 0.16)) { scope = s } } label: {
+            HStack(spacing: 5) {
+                if let tint, !on { Circle().fill(tint).frame(width: 6, height: 6) }
+                Text(s.rawValue).font(.ui(13, weight: on ? .semibold : .medium))
+                if let count {
+                    Text("\(count)")
+                        .font(.ui(11, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(on ? Theme.bg.opacity(0.8) : Theme.muted)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(on ? Theme.bg.opacity(0.18) : Theme.text.opacity(0.07), in: Capsule())
+                }
+            }
+            .foregroundStyle(on ? Theme.bg : Theme.text)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .background(on ? Theme.text : Theme.surface, in: Capsule())
+            .overlay(Capsule().strokeBorder(on ? Theme.text : Theme.rule, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func phoneSectionHeader(_ title: String, count: Int? = nil, accent: Color = Theme.muted) -> some View {
+        HStack(spacing: 6) {
+            Text(title.uppercased())
+                .font(.ui(11, weight: .semibold, design: .monospaced))
+                .tracking(0.8)
+                .foregroundStyle(accent == Theme.muted ? Theme.muted : accent)
+            if let count {
+                Text("\(count)")
+                    .font(.ui(11, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(Theme.muted)
+            }
+            Spacer()
+        }
+        .padding(.top, 14)
+        .padding(.bottom, 7)
+        .padding(.horizontal, 2)
+    }
+
+    @ViewBuilder private func phoneSection(_ title: String, _ tasks: [TaskItem], now: Double, accent: Color = Theme.muted) -> some View {
+        if !tasks.isEmpty {
+            phoneSectionHeader(title, count: tasks.count, accent: accent)
+            ForEach(tasks.map { (key: "\(title) \($0.id)", task: $0) }, id: \.key) { item in
+                phoneRow(item.task, now: now)
+                    .padding(.bottom, 9)
+            }
+        }
+    }
+
+    private func phoneRow(_ t: TaskItem, now: Double) -> some View {
+        let needs = store.needsYou(t.id)
+        let statusColor = needs ? Theme.warn : Tint.task(t)
+        let statusWord = needs ? "Needs you" : (Names.status[t.status] ?? t.status)
+        let isLive = needs || (t.isLive && t.status != "queued")
+        let repoShort = t.place == "no repo" ? nil : t.place.split(separator: "/").last.map(String.init) ?? t.place
+
+        return Button { go(.task(t.id)) } label: {
+            VStack(alignment: .leading, spacing: 9) {
+                HStack(alignment: .top, spacing: 10) {
+                    Text(t.title)
+                        .font(.ui(15.5, weight: .medium))
+                        .foregroundStyle(t.archived ? Theme.muted : Theme.text)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    HStack(spacing: 5) {
+                        if t.pinned {
+                            Image(systemName: "pin.fill")
+                                .font(.ui(10))
+                                .foregroundStyle(Theme.faint)
+                        }
+                        Text(When.short(t.updatedAt, now: now))
+                            .font(.ui(12, design: .monospaced).monospacedDigit())
+                            .foregroundStyle(Theme.muted)
+                    }
+                    .padding(.top, 2)
+                }
+
+                HStack(spacing: 7) {
+                    StatusPill(text: statusWord, color: statusColor, live: isLive)
+                    if let v = t.vendor, !v.isEmpty {
+                        HStack(spacing: 4) {
+                            Circle().fill(Tint.vendor(v)).frame(width: 6, height: 6)
+                            Text(Names.vendor(v, store.state))
+                                .font(.ui(12, weight: .medium))
+                                .foregroundStyle(Theme.muted)
+                                .lineLimit(1)
+                        }
+                    }
+                    if let repoShort {
+                        HStack(spacing: 3.5) {
+                            Image(systemName: "folder").font(.ui(10))
+                            Text(repoShort).lineLimit(1)
+                        }
+                        .font(.ui(12))
+                        .foregroundStyle(Theme.muted)
+                    }
+                    Spacer(minLength: 0)
+                    AutomationBadge(task: t.id)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 13)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background {
+                RoundedRectangle(cornerRadius: 15, style: .continuous)
+                    .fill(Theme.surface)
+                    .shadow(color: .black.opacity(0.045), radius: 8, y: 2)
+            }
+            .overlay(
+                RoundedRectangle(cornerRadius: 15, style: .continuous)
+                    .strokeBorder(needs ? Theme.warn.opacity(0.45) : Theme.rule, lineWidth: needs ? 1.25 : 1)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .contextMenu { TaskMenuItems(task: t) { actions.run($0, t, store: store, go: go) } }
+        .swipeActions(edge: .leading, allowsFullSwipe: true) {
+            Button { actions.run(.pin, t, store: store, go: go) } label: {
+                Label(t.pinned ? "Unpin" : "Pin", systemImage: t.pinned ? "pin.slash" : "pin")
+            }
+            .tint(Theme.muted)
+        }
+        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+            Button { actions.run(.archive, t, store: store, go: go) } label: {
+                Label(t.archived ? "Unarchive" : "Archive", systemImage: "archivebox")
+            }
+            .tint(Theme.muted)
+            Button { actions.run(.delete, t, store: store, go: go) } label: {
+                Label("Delete", systemImage: "trash")
+            }
+            .tint(Theme.bad)
+        }
+    }
+
+    private var emptyState: some View {
+        VStack(spacing: 10) {
+            Mark(size: 36)
+            Text(store.query.isEmpty ? "No tasks yet" : "No matches")
+                .font(.ui(.headline))
+            Text(store.query.isEmpty ? "Start a task and Switchboard will route it to the best available agent." : "No task matches \u{201C}\(store.query)\u{201D}.")
+                .font(.ui(.callout))
+                .foregroundStyle(Theme.muted)
+                .multilineTextAlignment(.center)
+            if store.query.isEmpty {
+                Button("Start a task") { go(.compose) }
+                    .buttonStyle(InkButton())
+                    .padding(.top, 4)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 44)
+        .padding(.horizontal, 20)
+    }
+
+    private func emptyFiltered(_ title: String, detail: String) -> some View {
+        VStack(spacing: 6) {
+            Text(title).font(.ui(.headline))
+            Text(detail).font(.ui(.callout)).foregroundStyle(Theme.muted).multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 44)
+        .padding(.horizontal, 20)
+    }
+}
+
 /// The left column: new task, a search, approvals waiting on you, the tasks, and the vendors' quota at the bottom.
 struct Sidebar: View {
     @EnvironmentObject var store: Store
@@ -374,16 +767,24 @@ struct ApprovalCard: View {
     let approval: Approval
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 7) {
-                Lamp(color: Theme.warn, live: true)
-                Text("\(Names.vendor(approval.vendor, store.state)) asks · #\(approval.task_id)")
-                    .font(.ui(.caption).weight(.medium))
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                StatusPill(text: "\(Names.vendor(approval.vendor, store.state)) asks", color: Theme.warn, live: true)
+                Text("#\(approval.task_id)")
+                    .font(.ui(11.5, design: .monospaced))
                     .foregroundStyle(Theme.muted)
+                Spacer()
             }
-            Text(approval.summary).font(.ui(.callout).weight(.medium)).fixedSize(horizontal: false, vertical: true)
+            Text(approval.summary).font(.ui(.callout).weight(.semibold)).fixedSize(horizontal: false, vertical: true)
             if let d = approval.detail, !d.isEmpty {
-                Text(d).font(.ui(.caption).monospaced()).foregroundStyle(Theme.muted).lineLimit(6).textSelection(.enabled)
+                Text(d)
+                    .font(.ui(.caption).monospaced())
+                    .foregroundStyle(Theme.muted)
+                    .lineLimit(6)
+                    .textSelection(.enabled)
+                    .padding(9)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Theme.inset, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
             }
             HStack(spacing: 8) {
                 Button("Allow") { Task { await store.decide(approval.id, allow: true) } }.buttonStyle(InkButton())
@@ -391,7 +792,13 @@ struct ApprovalCard: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .card(padding: 12)
+        .padding(14)
+        .background {
+            RoundedRectangle(cornerRadius: 15, style: .continuous)
+                .fill(Theme.surface)
+                .shadow(color: .black.opacity(0.05), radius: 10, y: 3)
+        }
+        .overlay(RoundedRectangle(cornerRadius: 15, style: .continuous).strokeBorder(Theme.warn.opacity(0.4), lineWidth: 1.25))
         .landingRing("a\(approval.id)")
     }
 }
@@ -727,19 +1134,50 @@ struct TaskDetailView: View {
     // MARK: The header
 
     @ViewBuilder private func header(_ t: TaskItem) -> some View {
-        HStack(alignment: .top, spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
+        HStack(alignment: compact ? .center : .top, spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
                 if !compact {
-                    Text(t.title).font(.ui(14, weight: .semibold)).lineLimit(1).truncationMode(.tail).titleBarWords().help(t.title)
+                    Text(t.title).font(.ui(14.5, weight: .semibold)).lineLimit(1).truncationMode(.tail).titleBarWords().help(t.title)
                 }
-                HStack(spacing: 6) {
-                    Lamp(color: Tint.task(t), live: t.isLive && t.status != "queued")
-                    Text(sub(t)).lineLimit(1).truncationMode(.tail).titleBarWords()
-                    AutomationMark(task: t.id)
-                    InsightSharedMark(panel: insight)
+                if compact {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 7) {
+                            StatusPill(text: Names.status[t.status] ?? t.status, color: Tint.task(t), live: t.isLive && t.status != "queued")
+                            if let v = t.vendor {
+                                HStack(spacing: 4) {
+                                    Circle().fill(Tint.vendor(v)).frame(width: 6, height: 6)
+                                    Text(Names.vendor(v, store.state)).font(.ui(12, weight: .medium)).foregroundStyle(Theme.text)
+                                    if let m = t.model, !m.isEmpty {
+                                        Text(m).font(.ui(11, design: .monospaced)).foregroundStyle(Theme.muted)
+                                    }
+                                }
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3.5)
+                                .background(Theme.surface, in: Capsule())
+                                .overlay(Capsule().strokeBorder(Theme.rule, lineWidth: 0.75))
+                            }
+                            if t.place != "no repo" {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "folder").font(.ui(10))
+                                    Text(t.place.split(separator: "/").last.map(String.init) ?? t.place)
+                                }
+                                .font(.ui(12))
+                                .foregroundStyle(Theme.muted)
+                            }
+                            AutomationMark(task: t.id)
+                            InsightSharedMark(panel: insight)
+                        }
+                    }
+                } else {
+                    HStack(spacing: 6) {
+                        Lamp(color: Tint.task(t), live: t.isLive && t.status != "queued")
+                        Text(sub(t)).lineLimit(1).truncationMode(.tail).titleBarWords()
+                        AutomationMark(task: t.id)
+                        InsightSharedMark(panel: insight)
+                    }
+                    .font(.ui(12))
+                    .foregroundStyle(Theme.muted)
                 }
-                .font(.ui(12))
-                .foregroundStyle(Theme.muted)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             if !compact {
@@ -785,17 +1223,13 @@ struct TaskDetailView: View {
         // conversation under it keeps its reading width.
         .padding(.leading, gutter)
         .padding(.trailing, compact ? gutter : 14)
-        .padding(.top, compact ? 6 : 12)
-        .padding(.bottom, compact ? 6 : 10)
+        .padding(.top, compact ? 8 : 12)
+        .padding(.bottom, compact ? 9 : 10)
         .frame(maxWidth: .infinity)
         .actsAsTitleBar()
-        .background(Theme.bg)
-        // The transcript slips under the header through a short fade.
+        .background(.ultraThinMaterial)
         .overlay(alignment: .bottom) {
-            LinearGradient(colors: [Theme.bg, Theme.bg.opacity(0)], startPoint: .top, endPoint: .bottom)
-                .frame(height: 14)
-                .offset(y: 14)
-                .allowsHitTesting(false)
+            Rectangle().fill(Theme.ruleSoft).frame(height: 1)
         }
     }
 

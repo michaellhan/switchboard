@@ -3,6 +3,7 @@ import SwiftUI
 
 struct SettingsView: View {
     @EnvironmentObject var store: Store
+    @Environment(\.horizontalSizeClass) private var width
     @ObservedObject private var notifier = Notifier.shared
     @ObservedObject private var push = PushCenter.shared
     @State private var server = ""
@@ -11,13 +12,22 @@ struct SettingsView: View {
     @State private var addDeviceTab: AddDeviceSheet.Tab?
     @State private var promptProblem: String?
 
+    private var compact: Bool { width == .compact }
+
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
-                Text("Settings").font(.ui(.title2).weight(.semibold))
+            VStack(alignment: .leading, spacing: compact ? 16 : 24) {
+                if !compact {
+                    Text("Settings").font(.ui(.title2).weight(.semibold))
+                }
 
-                VStack(alignment: .leading, spacing: 10) {
-                    SectionLabel("Server")
+                VStack(alignment: .leading, spacing: 11) {
+                    HStack(spacing: 9) {
+                        IconBadge(systemName: "server.rack", color: statusColor, size: 28)
+                        SectionLabel("Server")
+                        Spacer()
+                        StatusPill(text: status, color: statusColor, live: store.configured && store.state == nil && store.error == nil)
+                    }
                     TextField("http://your-mac:7788", text: $server)
                         .autocorrectionDisabled()
                         #if os(iOS)
@@ -30,8 +40,6 @@ struct SettingsView: View {
                         Button("Save") { store.save(server: server, token: token) }
                             .buttonStyle(InkButton())
                             .disabled(URL(string: server.trimmingCharacters(in: .whitespaces))?.host == nil)
-                        Lamp(color: statusColor, live: store.configured && store.state == nil && store.error == nil)
-                        Text(status).font(.ui(.callout)).foregroundStyle(Theme.muted).lineLimit(2)
                     }
                     Text(store.fromThisMac
                         ? "Using this Mac's switchboard settings (~/.switchboard/client.json)."
@@ -45,7 +53,10 @@ struct SettingsView: View {
                 .card()
 
                 VStack(alignment: .leading, spacing: 10) {
-                    SectionLabel("Notifications")
+                    HStack(spacing: 9) {
+                        IconBadge(systemName: "bell.badge", color: notifier.on ? Theme.ok : Theme.muted, size: 28)
+                        SectionLabel("Notifications")
+                    }
                     Toggle(isOn: Binding(get: { notifier.on }, set: { on in Task { await notifier.set(on) } })) {
                         Text("Notify me when a task finishes or needs approval").font(.ui(.callout))
                     }
@@ -112,17 +123,35 @@ struct SettingsView: View {
                 if store.configured { InsightSettings() }
 
                 if store.configured {
-                    VStack(alignment: .leading, spacing: 10) {
-                        SectionLabel("Add another device")
+                    VStack(alignment: .leading, spacing: 11) {
+                        HStack(spacing: 9) {
+                            IconBadge(systemName: "qrcode", color: Theme.text, size: 28)
+                            SectionLabel("Add another device")
+                        }
                         Text("Pair another phone, tablet, Mac or browser with a one-time QR code, or get a one-line setup command for a new Mac, Linux server, WSL or Windows worker.")
                             .font(.ui(.caption))
                             .foregroundStyle(Theme.muted)
                             .fixedSize(horizontal: false, vertical: true)
-                        HStack(spacing: 8) {
-                            Button("Pair phone, tablet or browser") { addDeviceTab = .client }
+                        if compact {
+                            VStack(spacing: 8) {
+                                Button { addDeviceTab = .client } label: {
+                                    Label("Pair phone, tablet or browser", systemImage: "iphone.and.arrow.forward")
+                                        .frame(maxWidth: .infinity)
+                                }
                                 .buttonStyle(InkButton())
-                            Button("Add worker machine") { addDeviceTab = .worker }
+                                Button { addDeviceTab = .worker } label: {
+                                    Label("Add worker machine", systemImage: "desktopcomputer")
+                                        .frame(maxWidth: .infinity)
+                                }
                                 .buttonStyle(QuietButton())
+                            }
+                        } else {
+                            HStack(spacing: 8) {
+                                Button("Pair phone, tablet or browser") { addDeviceTab = .client }
+                                    .buttonStyle(InkButton())
+                                Button("Add worker machine") { addDeviceTab = .worker }
+                                    .buttonStyle(QuietButton())
+                            }
                         }
                         Button(showPair ? "Hide direct pairing code" : "Show direct pairing code (contains token)") { showPair.toggle() }
                             .buttonStyle(GhostButton())
@@ -137,14 +166,15 @@ struct SettingsView: View {
                     .card()
                 }
             }
-            .frame(maxWidth: 560, alignment: .leading)
-            .padding(24)
+            .frame(maxWidth: 580, alignment: .leading)
+            .padding(.horizontal, compact ? 16 : 24)
+            .padding(.vertical, compact ? 14 : 24)
             .frame(maxWidth: .infinity)
         }
         .background(Theme.bg)
         .navigationTitle("Settings")
         #if os(iOS)
-        .navigationBarTitleDisplayMode(.inline)
+        .navigationBarTitleDisplayMode(.large)
         #endif
         .onAppear { server = store.server; token = store.token }
         .task { await store.loadPrompts() }
@@ -185,10 +215,10 @@ struct SettingsView: View {
 private extension View {
     func field() -> some View {
         self.textFieldStyle(.plain)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 9)
-            .background(Theme.inset, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(Theme.rule))
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .background(Theme.inset, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Theme.rule))
     }
 }
 
