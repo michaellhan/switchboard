@@ -310,6 +310,9 @@ const decoratedWorkers = () => {
   return tasks.workers().map((w) => decorateWorker(w, cfgs.get(w.host), reposCfg, home, alwaysOn));
 };
 
+const readyFor = (q: Task, w: any): boolean => !w.paused && canTake(q, w)
+  && !needsMac(q, w) && roomFor(q, w) && !!planFor(q, w).pick;
+
 /** Whether this machine leaves a new task to one that should have it: any fresh server worker (role=server or
  *  config/repos.json server/servers) for anything it can run, then for a chat an always-on device (alwaysOn or
  *  config/repos.json server_mac). One that is away, paused, full, without the project or without quota is skipped. */
@@ -317,12 +320,11 @@ function serverTakes(q: Task, host: string, me: any): boolean {
   if (q.host) return false;
   const reposCfg = loadRepos(), cfgs = workerConfigs(store.db).all();
   if (isServerWorker(me, cfgs.get(host), reposCfg)) return false;
-  const fresh = decoratedWorkers().filter((w) => w.host !== host && !w.paused && now() - w.seenAt < 45);
-  const ready = (w: any) => canTake(q, w) && !needsMac(q, w) && roomFor(q, w) && !!planFor(q, w).pick;
-  if (fresh.some((w) => w.server && ready(w))) return true;
+  const fresh = decoratedWorkers().filter((w) => w.host !== host && now() - w.seenAt < 45);
+  if (fresh.some((w) => w.server && readyFor(q, w))) return true;
   if (q.repoMode === 'none') {
     const ao = alwaysOnHosts(cfgs, reposCfg);
-    if (!ao.includes(host) && fresh.some((w) => ao.includes(w.host) && ready(w))) return true;
+    if (!ao.includes(host) && fresh.some((w) => ao.includes(w.host) && readyFor(q, w))) return true;
   }
   return false;
 }
@@ -331,7 +333,9 @@ function serverTakes(q: Task, host: string, me: any): boolean {
 export function busyReason(q: Task, live: any[]): string | null {
   const able = live.filter((w) => canTake(q, w) && !needsMac(q, w));
   if (!able.length || able.some((w) => !w.paused && roomFor(q, w))) return null;
-  return `${able.map((w) => w.paused ? `${w.host} is paused` : `${w.host} is busy${BUSY[w.busy] ? ` (${BUSY[w.busy]})` : ''}`).join('; ')}: it starts when ${able.length > 1 ? 'one has' : 'it has'} room`;
+  const missing = live.filter((w) => !notOnServer(q, w) && !needsMac(q, w) && !hasRepos(q, w.repos ?? []));
+  const other = missing.length ? `. Required project checkouts are missing on ${missing.map((w) => w.host).join(', ')}` : '';
+  return `${able.map((w) => w.paused ? `${w.host} is paused` : `${w.host} is busy${BUSY[w.busy] ? ` (${BUSY[w.busy]})` : ''}`).join('; ')}: it starts when ${able.length > 1 ? 'one has' : 'it has'} room${other}`;
 }
 
 // --- which Mac ---------------------------------------------------------------
@@ -534,7 +538,7 @@ function heartbeat(b: any) {
   const me = allWorkers.find((w) => w.host === host) ?? b;
   for (const q of tasks.queued()) {
     if (q.repoMode === 'ask' || (q.result && !q.result.startsWith('waiting: '))) continue;
-    const pin = pinnedTo(q);
+    const pin = workHost(q) ?? pinnedTo(q);
     const why = loginAway(q, live) ?? (pin && !live.some((w) => w.host === pin) ? `${pin} is off or asleep: it starts when ${pin} is back (or say which other device to use)` : busyReason(q, pin ? live.filter((w) => w.host === pin) : live));
     if (why && q.result !== `waiting: ${why}`) tasks.update(q.id, { result: `waiting: ${why}` }, t);
     else if (!why && q.result?.startsWith('waiting: ') && / (is (busy|paused|off or asleep)|are off or asleep|any more: add it in Quota)/.test(q.result)) tasks.update(q.id, { result: null }, t);
@@ -547,11 +551,10 @@ function heartbeat(b: any) {
     if (!hasRepos(q, repos)) continue;
     if (q.tools.length && !q.tools.every((c) => (b.connectors ?? []).includes(c))) continue;
     if (q.taskClass === 'ios' && !b.xcode) continue;
-    const pin = pinnedTo(q);
+    const pin = workHost(q) ?? pinnedTo(q);
     if (!hasLogin(q, me)) continue;
-    if (q.host && q.host !== host && !transferable(q)) continue; // unpushed worktree stays on the device that holds it
     const there = !pin && q.host && q.host !== host ? allWorkers.find((x) => x.host === q.host && now() - x.seenAt < 120) ?? null : null;
-    if (pin ? pin !== host : there && !there.paused && canTake(q, there)) continue; // the device the user said; else a retry prefers the one with its worktree when it can run it
+    if (pin ? pin !== host : there && readyFor(q, there)) continue; // prefer the previous worker only while it can start
     if (!pin && serverTakes(q, host, me)) continue;
     // A session stays with the vendor that holds it when that vendor can run at all.
     let d = q.sessionId && q.vendor && !q.vendorPin && !q.tools.length ? planFor({ ...q, vendorPin: q.vendor }, me) : planFor(q, me);

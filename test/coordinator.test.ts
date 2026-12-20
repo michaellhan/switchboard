@@ -113,14 +113,15 @@ test('a pinned vendor no Mac with the project has is refused at submit, and one 
   await call('POST', `/api/tasks/${t.id}/cancel`);
 });
 
-test('a task only busy Macs can take says which Mac it waits for and why, and starts once one has room', async () => {
+test('a task starts on another device as soon as it has the project and room', async () => {
   await call('POST', '/api/worker/heartbeat', worker({ room: false, busy: 'cpu' }));
   const { body: t } = await call('POST', '/api/tasks', { repo: 'sites/website', prompt: 'tighten the footer spacing', vendor: 'codex' });
   assert.equal(t.status, 'queued');
   await call('POST', '/api/worker/heartbeat', worker({ room: false, busy: 'cpu' }));
-  assert.equal((await call('GET', `/api/tasks/${t.id}`)).body.task.result, 'waiting: macbook is busy (its CPU load is over its limit): it starts when it has room');
-  const got = await call('POST', '/api/worker/heartbeat', worker({ room: true }));
+  assert.equal((await call('GET', `/api/tasks/${t.id}`)).body.task.result, 'waiting: macbook is busy (its CPU load is over its limit): it starts when it has room. Required project checkouts are missing on mini');
+  const got = await call('POST', '/api/worker/heartbeat', worker({ host: 'mini' }));
   assert.equal(got.body.task?.id, t.id);
+  assert.equal(got.body.task.host, 'mini');
   assert.equal((await call('GET', `/api/tasks/${t.id}`)).body.task.result, null);
   await call('POST', `/api/tasks/${t.id}/cancel`);
 });
@@ -195,6 +196,25 @@ test('the rented server gets every task it can run, and the Macs take the rest',
   assert.equal(await beat({ ...cloud, room: false, busy: 'memory', freeMemPct: 4 }), undefined);
   assert.equal(await beat(), undefined);
   assert.equal(await beat({ ...mini, room: false, busy: 'cpu' }), c.id);
+});
+
+test('a busy previous worker only holds a retry when it has unpushed work', async () => {
+  const beat = async (over: any = {}) => (await call('POST', '/api/worker/heartbeat', worker(over))).body;
+  const cloud = { host: 'cloud', server: true };
+  await beat({ ...cloud, room: false, busy: 'slots' });
+  const { body: t } = await call('POST', '/api/tasks', { repo: 'sites/website', prompt: 'fix the sidebar spacing', vendor: 'codex' });
+  assert.equal((await beat()).task?.id, t.id);
+  await call('POST', `/api/tasks/${t.id}/update`, { status: 'failed', branch: `sb/task-${t.id}`, branchPushed: false, attempts: 1 });
+  await call('POST', `/api/tasks/${t.id}/retry`);
+  await beat({ room: false, busy: 'slots' });
+  assert.equal((await beat(cloud)).task, undefined);
+  assert.match((await call('GET', `/api/tasks/${t.id}`)).body.task.result, /^waiting: macbook is busy/);
+  await call('POST', `/api/tasks/${t.id}/update`, { branchPushed: true });
+  const got = await beat(cloud);
+  assert.equal(got.task?.id, t.id);
+  assert.equal(got.plan.movedHost, true);
+  await call('POST', `/api/tasks/${t.id}/cancel`);
+  await beat({ ...cloud, repos: [], room: false });
 });
 
 test('costs: learned from readings around solo tasks; router skips a vendor the task would run out', async () => {
