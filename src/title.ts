@@ -1,0 +1,38 @@
+// Names for tasks. The user's own name (tasks.title) always wins; otherwise a short name made from what was asked
+// and the latest messages (tasks.auto_title), and the prompt's first line only until that exists.
+export const MAX_TITLE = 60;
+
+const FILLER = /^(?:(?:hey|hi|hello|ok|okay|so|and|also|please|pls|can|could|would|will)\s+(?:you\s+)?)+(?:please\s+)?/i;
+
+/** A name without any model: the first real sentence of the text, with greetings and filler dropped, cut at a word. */
+export function plainTitle(text: string): string {
+  const line = text.split('\n').map((l) => l.replace(/^[#>*\-\d.)\s]+/, '').trim()).find((l) => l.length > 2) ?? '';
+  let s = line.replace(/https?:\/\/\S+/g, (u) => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return ''; } })
+    .replace(/@\S+/g, (m) => m.slice(1)).replace(FILLER, '').replace(/\s+/g, ' ').trim();
+  s = s.split(/(?<=[.!?])\s/)[0].replace(/[.!?:;,\s]+$/, '');
+  if (!s) return line.slice(0, MAX_TITLE);
+  s = s[0].toUpperCase() + s.slice(1);
+  if (s.length <= MAX_TITLE) return s;
+  const cut = s.slice(0, MAX_TITLE + 1), sp = cut.lastIndexOf(' ');
+  return (sp > 25 ? cut.slice(0, sp) : s.slice(0, MAX_TITLE)).replace(/[\s,;:\-–]+$/, '') + '…';
+}
+
+/** What a model says back, reduced to a usable name (or null when it is not one). */
+export function cleanTitle(raw: string): string | null {
+  let s = String(raw ?? '').trim();
+  try { const j = JSON.parse(s); if (j && typeof j.title === 'string') s = j.title; } catch {}
+  s = s.split('\n')[0].replace(/^(?:title|name)\s*:\s*/i, '').replace(/^["'“”‘’`*#\s]+|["'“”‘’`*\s]+$/g, '').replace(/\.+$/, '').replace(/\s+/g, ' ').trim();
+  if (s.length < 3 || s.length > 90) return null;
+  return s.length > MAX_TITLE ? s.slice(0, MAX_TITLE).replace(/\s+\S*$/, '') + '…' : s;
+}
+
+export const TITLE_SYSTEM = `You name chats in a task manager for a software developer. Reply with only the name: 2 to 7 words, under ${MAX_TITLE} characters, no quotes, no trailing period.
+Say what the work is, specifically (the thing being changed or asked about), not how it is phrased. Lead with the subject; use a verb only when it helps ("Fix login redirect loop", "Dictation mic in composer", "Why the deploy is slow").
+When there are later messages, name what the chat is about now, but keep the earlier name if the topic has not really changed.`;
+
+/** The text a model names a task from: the ask, the later messages, and the name so far. */
+export function titleInput(prompt: string, later: string[], current: string | null): string {
+  const clip = (s: string, n: number) => (s.length > n ? s.slice(0, n) + '…' : s);
+  return [`First message:\n${clip(prompt, 1200)}`, ...later.slice(-3).map((m, i, a) => `${i === a.length - 1 ? 'Latest' : 'Later'} message:\n${clip(m, 600)}`),
+    current ? `Current name: ${current}` : ''].filter(Boolean).join('\n\n');
+}

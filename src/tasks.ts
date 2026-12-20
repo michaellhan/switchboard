@@ -47,7 +47,8 @@ export interface Task {
   modeAuto: boolean;     // picked by switchboard (src/mode.ts), not by the user: a later message may take it to bypass
   tools: string[];       // connectors turned on for it (Gmail, Google Calendar, …); these run on Claude
   sideSession: string | null; // the side chat's own session, forked from the task's
-  title: string | null;  // the user's own name for it; otherwise clients show the prompt's first line
+  title: string | null;  // the user's own name for it; otherwise clients show autoTitle, then the prompt's first line
+  autoTitle: string | null;  // a name made for it from what was asked (src/title.ts), kept fresh as messages arrive
   pinned: boolean;
   archived: boolean;
   attachments: Att[];    // files sent with the first prompt
@@ -112,7 +113,7 @@ const row = (r: any): Task => ({
   model: r.model, billing: r.billing, branch: r.branch, branchPushed: !!r.branch_pushed, sessionId: r.session_id, attempts: r.attempts,
   result: withoutFiles(r.result), review: r.review, url: r.url, heartbeat: r.heartbeat,
   mode: r.mode ?? 'ask', modeAuto: !!r.mode_auto, tools: safeList(r.tools), sideSession: r.side_session ?? null,
-  title: r.title ?? null, pinned: !!r.pinned, archived: !!r.archived, attachments: safeAtts(r.attachments),
+  title: r.title ?? null, autoTitle: r.auto_title ?? null, pinned: !!r.pinned, archived: !!r.archived, attachments: safeAtts(r.attachments),
   usage: r.secs || r.tokens_in || r.tokens_out || r.usd ? { secs: Math.round((r.secs ?? 0) * 10) / 10, tokensIn: r.tokens_in ?? 0, tokensOut: r.tokens_out ?? 0, usd: r.usd ?? 0 } : null,
   diffStat: safeObj(r.diff_stat),
   parent: r.parent ?? null, group: r.grp ?? null, startedBy: r.started_by ?? null,
@@ -130,7 +131,7 @@ const COLS: Record<string, string> = {
   status: 'status', host: 'host', hostPin: 'host_pin', vendor: 'vendor', account: 'account', model: 'model', billing: 'billing', branch: 'branch', branchPushed: 'branch_pushed',
   sessionId: 'session_id', attempts: 'attempts', result: 'result', review: 'review', url: 'url',
   heartbeat: 'heartbeat', taskClass: 'task_class', mode: 'mode', modeAuto: 'mode_auto', sideSession: 'side_session',
-  title: 'title', pinned: 'pinned', archived: 'archived', vendorPin: 'vendor_pin', modelPin: 'model_pin', accountPin: 'account_pin', effort: 'effort',
+  title: 'title', autoTitle: 'auto_title', pinned: 'pinned', archived: 'archived', vendorPin: 'vendor_pin', modelPin: 'model_pin', accountPin: 'account_pin', effort: 'effort',
   parent: 'parent', group: 'grp', repo: 'repo', repoMode: 'repo_mode', also: 'also',
 };
 
@@ -170,7 +171,7 @@ export class Tasks {
       CREATE TABLE IF NOT EXISTS diffs (task_id INTEGER PRIMARY KEY, at INTEGER NOT NULL, text TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS prompts (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, text TEXT NOT NULL, at INTEGER NOT NULL);
     `);
-    for (const col of ['title TEXT', 'pinned INTEGER NOT NULL DEFAULT 0', 'archived INTEGER NOT NULL DEFAULT 0', "attachments TEXT NOT NULL DEFAULT '[]'",
+    for (const col of ['title TEXT', 'auto_title TEXT', 'pinned INTEGER NOT NULL DEFAULT 0', 'archived INTEGER NOT NULL DEFAULT 0', "attachments TEXT NOT NULL DEFAULT '[]'",
       'secs REAL NOT NULL DEFAULT 0', 'tokens_in INTEGER NOT NULL DEFAULT 0', 'tokens_out INTEGER NOT NULL DEFAULT 0', 'usd REAL NOT NULL DEFAULT 0', 'diff_stat TEXT', 'effort TEXT', 'mode_auto INTEGER NOT NULL DEFAULT 0']) {
       try { this.db.exec(`ALTER TABLE tasks ADD COLUMN ${col}`); } catch {} // already there
     }

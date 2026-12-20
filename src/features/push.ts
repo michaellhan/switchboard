@@ -70,7 +70,7 @@ export class JwtCache {
 
 // --- what a push carries ------------------------------------------------------------
 const clip = (s: string, n: number) => { const t = String(s ?? '').replace(/\s+/g, ' ').trim(); return t.length > n ? `${t.slice(0, n - 1).trimEnd()}…` : t; };
-export const titleOf = (t: Task) => clip(t.title ?? t.prompt.split('\n')[0], 80) || `Task ${t.id}`;
+export const titleOf = (t: Task) => clip(t.title ?? t.autoTitle ?? t.prompt.split('\n')[0], 80) || `Task ${t.id}`;
 const VENDOR: Record<string, string> = { claude: 'Claude', codex: 'Codex', agy: 'Antigravity' };
 
 /** The statuses worth a notification, in plain words. Stopping a task yourself is not one of them. */

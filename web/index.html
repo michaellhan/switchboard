@@ -1091,7 +1091,7 @@ const approvalCard = (a) => `<div class="card approval">
 
 // A task that waits on the user: an approval to give, or a question to answer (web/control.js draws those).
 const needsYou = (id) => [...((lastTasks || {}).approvals || []), ...((lastTasks || {}).questions || [])].some((a) => a.task_id === id);
-const titleOf = (t) => t.title || t.prompt.split('\n')[0];
+const titleOf = (t) => t.title || t.autoTitle || t.prompt.split('\n')[0];
 let listQ = '', showArchived = false, listLimit = 60, listOrder = [], listScope = 'all';
 function setScope(s) { listScope = s; drawList(); }
 function drawList() {
@@ -2030,7 +2030,7 @@ function taskMenu(e, id) {
   const text = tokenFetch(`/api/tasks/${id}/export`).then((r) => r.text()).then((x) => (menuExport = x));
   showMenu(anchor, [
     { label: t.pinned ? 'Unpin' : 'Pin to the top', icon: 'pin', run: () => tact(id, 'pin', { on: !t.pinned }) },
-    { label: 'Rename…', icon: 'edit', run: async () => { const v = await askFor('Name this task', { note: 'Leave it empty to go back to its first line.', value: titleOf(t) }); if (v !== null) tact(id, 'rename', { title: v.trim() }); } },
+    { label: 'Rename…', icon: 'edit', run: async () => { const v = await askFor('Name this task', { note: 'Leave it empty to go back to the automatic name.', value: titleOf(t) }); if (v !== null) tact(id, 'rename', { title: v.trim() }); } },
     { label: 'Run again as a new task', icon: 'retry', run: async () => { try { const n = await api(`/api/tasks/${id}/fork`, { method: 'POST', body: '{}' }); await loadTasks(); location.hash = `#task/${n.id}`; } catch (err) { oops(err); } } },
     { label: 'Edit as a new task', icon: 'note', run: () => editAsNew(t) },
     null,

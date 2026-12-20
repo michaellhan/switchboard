@@ -3,6 +3,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { readFileSync, existsSync, writeFileSync, mkdirSync, rmSync, copyFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { homedir, networkInterfaces } from 'node:os';
+import { plainTitle, cleanTitle, titleInput, TITLE_SYSTEM } from './title.ts';
 import { execFile, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { Store } from './store.ts';
@@ -670,6 +671,27 @@ async function askPicker(system: string, user: string, second = false, what = 'r
   });
 }
 // What the default mode comes to for a request: auto, or bypass (src/mode.ts).
+// A short name for a task, made at submit and again with every message the user adds. The user's own name is never touched.
+// A model names it when the picker is configured; otherwise (or when it fails) the first sentence stands in.
+const naming = new Set<number>();
+function retitle(id: number) {
+  if (naming.has(id)) return;
+  naming.add(id);
+  (async () => {
+    try {
+      const task = tasks.get(id);
+      if (!task || task.title) return;
+      const later = tasks.messages(id).filter((m) => m.kind !== 'side').map((m) => m.text);
+      let name: string | null = null;
+      if (loadCfg().extra?.repo_picker) {
+        try { name = cleanTitle((await askPicker(TITLE_SYSTEM, titleInput(task.prompt, later, task.autoTitle), false, 'title')).text); } catch (e) { console.error(`title: ${(e as Error).message}`); }
+      }
+      if (!name && !task.autoTitle) name = plainTitle(task.prompt) || null; // a follow-up like "yes do it" says nothing about the topic
+      const cur = tasks.get(id);
+      if (name && cur && !cur.title && name !== cur.autoTitle) tasks.update(id, { autoTitle: name }, cur.updatedAt);
+    } finally { naming.delete(id); }
+  })();
+}
 const judge = new Judge((system, user) => (loadCfg().extra?.mode_judge ? askPicker(system, user, false, 'mode') : Promise.resolve({ text: '{"needs":null}' })));
 judge.about = () => String(loadCfg().extra?.mode_judge?.about ?? '');
 judge.onError = (m) => console.error(m);
@@ -746,7 +768,7 @@ function repoFiles(repo: string): Promise<string[]> {
 }
 /** A task's conversation as Markdown: what was asked, what the agent said and did, and how it ended. */
 function exportMarkdown(task: Task, origin = ''): string {
-  const out = [`# ${task.title ?? task.prompt.split('\n')[0]}`, '',
+  const out = [`# ${task.title ?? task.autoTitle ?? task.prompt.split('\n')[0]}`, '',
     `Task #${task.id} · ${task.repo || 'no repo'} · ${task.status}${task.vendor ? ` · ${task.vendor}/${task.model ?? ''}` : ''} · ${new Date(task.createdAt * 1000).toISOString().slice(0, 16).replace('T', ' ')} UTC`, '',
     '## You', '', task.prompt, ...task.attachments.map((a) => `\n_Attached: ${a.name}_`), ''];
   let steps: string[] = [];
@@ -882,6 +904,8 @@ async function submitTask(b: any, t: number, from: string | null = null): Promis
     tasks.addEvent(task.id, 'info', `started by task #${starter.id}'s agent`, t);
     tasks.addEvent(starter.id, 'info', `the agent started task #${task.id}`, t);
   }
+  task.autoTitle = plainTitle(task.prompt) || null; if (task.autoTitle) tasks.update(task.id, { autoTitle: task.autoTitle }, t);
+  retitle(task.id);
   if (uncNote) tasks.addEvent(task.id, 'info', uncNote, t);
   if (repoWhy) tasks.addEvent(task.id, 'info', `${repoMode === 'new' ? 'no existing project fits' : repoMode === 'none' ? 'no repo needed' : repoMode === 'folder' ? `all of ${repo}` : repoMode === 'ask' ? `best guess ${[repo, ...also].join(' + ') || 'no repo'}` : `picked ${[repo, ...also].join(' + ')}`}: ${repoWhy}`, t);
   tasks.addEvent(task.id, 'info', `submitted: ${where}, class ${cls}${pin ? `, pinned to ${pin}${modelPin ? ` · ${modelPin}` : ''}` : ''}${effort ? `, ${effort} effort` : ''}${mode !== 'ask' ? `, ${mode} mode${picked?.why ? ` because ${picked.why}` : ''}` : ''}${tools.length ? `, with ${tools.join(', ')}` : ''}${attachments.length ? `, ${attachments.length} file${attachments.length > 1 ? 's' : ''} attached` : ''}`, t);
@@ -1041,6 +1065,7 @@ async function handleTasks(req: IncomingMessage, res: ServerResponse, p: string,
       place(tasks.get(id)!, text, hostAt.get(addressOf(req)) ?? null, t);
       const message = tasks.addMessage(id, kind, text, t, attachments);
       runAgain(cur, t);
+      retitle(id);
       send(res, 200, { message, task: tasks.get(id) });
       return true;
     }
@@ -1118,7 +1143,7 @@ async function handleTasks(req: IncomingMessage, res: ServerResponse, p: string,
       if (FINAL.includes(patch.status) || patch.status === 'held') tasks.putBack(id, t); // what its agent never got waits again
       if (FINAL.includes(patch.status) && !FINAL.includes(task.status)) {
         costs.finish(id, vendorsUsed(id, patch.vendor ?? task.vendor), t);
-        if (tasks.waiting(id) === 0 && !task.parent) notify(`switchboard #${id}: ${String(patch.status).replace(/_/g, ' ')}`, (task.title ?? task.prompt.split('\n')[0]).slice(0, 200));
+        if (tasks.waiting(id) === 0 && !task.parent) notify(`switchboard #${id}: ${String(patch.status).replace(/_/g, ' ')}`, (task.title ?? task.autoTitle ?? task.prompt.split('\n')[0]).slice(0, 200));
       }
       const cur = tasks.get(id)!;
       const hw = cur.host && !transferable(cur) && cur.vendorPin ? macsKnown().find((x) => x.host === cur.host) : null;
