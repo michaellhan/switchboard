@@ -1,5 +1,5 @@
 /* The notice shown while the dashboard can't reach the daemon (web/push.js). */
 .offline { position: fixed; top: calc(10px + env(safe-area-inset-top)); left: 50%; translate: -50% 0; z-index: 70; display: flex; align-items: center; gap: 8px; max-width: calc(100vw - 24px);
-  background: var(--surface); color: var(--text); border: 1px solid var(--rule); border-radius: 999px; padding: 6px 14px 6px 12px; font-size: 13px; font-weight: 500; white-space: nowrap; }
+  background: var(--surface); color: var(--text); border: 1px solid var(--rule); border-radius: 999px; box-shadow: var(--shadow-pop); padding: 6.5px 14px 6.5px 12px; font-size: 13px; font-weight: 500; white-space: nowrap; }
 .offline[hidden] { display: none; }
 .offline .lamp { --c: var(--warn); }

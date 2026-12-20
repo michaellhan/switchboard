@@ -4,8 +4,8 @@
 
 /* The button of a menu or a time. In the composer they sit quietly, like the other harnesses' model and mode chips,
    and fill in on hover. */
-pick-list, pick-time { display: inline-flex; align-items: center; gap: 5px; min-width: 0; max-width: 230px; font-size: 14px; line-height: 21px; color: var(--text); cursor: pointer; user-select: none; -webkit-user-select: none;
-  background: transparent; border: 1px solid transparent; border-radius: 9px; padding: 5px 7px 5px 10px; transition: background-color 0.12s; -webkit-tap-highlight-color: transparent; }
+pick-list, pick-time { display: inline-flex; align-items: center; gap: 5px; min-width: 0; max-width: 230px; font-size: 13.5px; line-height: 21px; color: var(--text); cursor: pointer; user-select: none; -webkit-user-select: none;
+  background: transparent; border: 1px solid transparent; border-radius: 9px; padding: 5px 7px 5px 10px; transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease; -webkit-tap-highlight-color: transparent; }
 pick-date, pick-num, .pick-ask { -webkit-tap-highlight-color: transparent; }
 pick-list[hidden], pick-time[hidden], pick-date[hidden], pick-num[hidden] { display: none; }
 pick-list:hover, pick-list:focus-visible, pick-list[aria-expanded="true"] { background: color-mix(in srgb, var(--text) 7%, transparent); }
@@ -13,25 +13,25 @@ pick-list.hot { border-color: var(--warn); color: var(--warn); }
 pick-time { font-variant-numeric: tabular-nums; }
 
 /* The list. */
-.pick-pop { position: fixed; inset: auto; margin: 0; width: max-content; max-width: min(400px, calc(100vw - 16px)); border: 0; padding: 0; border-radius: 12px; overflow: hidden; background: var(--surface); color: var(--text); font-size: 14px; line-height: 20px; box-shadow: 0 0 0 1px var(--rule), 0 8px 30px rgb(0 0 0 / 0.16); }
+.pick-pop { position: fixed; inset: auto; margin: 0; width: max-content; max-width: min(400px, calc(100vw - 16px)); border: 0; padding: 0; border-radius: 14px; overflow: hidden; background: var(--surface); color: var(--text); font-size: 14px; line-height: 20px; box-shadow: var(--shadow-pop); }
 .pick-pop:popover-open { display: flex; flex-direction: column; }
 .pick-rows { position: relative; flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 5px; scrollbar-width: thin; }
-.pick-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 7px 9px; border-radius: 8px; cursor: pointer; font-variant-numeric: tabular-nums; -webkit-tap-highlight-color: transparent; }
+.pick-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 7.5px 10px; border-radius: 9px; cursor: pointer; font-variant-numeric: tabular-nums; transition: background-color 120ms ease; -webkit-tap-highlight-color: transparent; }
 .pick-row span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pick-row.at { background: color-mix(in srgb, var(--text) 7%, transparent); }
 .pick-row[aria-selected="true"] { font-weight: 500; }
 .pick-row svg { flex: none; width: 14px; height: 14px; }
-.pick-head { padding: 10px 9px 4px; font-size: 12px; line-height: 16px; color: var(--muted); }
-.pick-none { padding: 7px 9px; color: var(--muted); font-size: 13px; }
-.pick-find { flex: none; display: flex; align-items: center; gap: 8px; padding: 0 13px; border-bottom: 1px solid var(--rule); color: var(--muted); cursor: text; }
+.pick-head { padding: 10px 10px 4px; font-size: 11.5px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; line-height: 16px; color: var(--muted); }
+.pick-none { padding: 8px 10px; color: var(--muted); font-size: 13px; }
+.pick-find { flex: none; display: flex; align-items: center; gap: 8px; padding: 0 13px; border-bottom: 1px solid var(--rule-soft); color: var(--muted); cursor: text; }
 .pick-find svg { flex: none; width: 14px; height: 14px; }
 .pick-pop .pick-find .pick-q { flex: 1; min-width: 0; width: 100%; font: inherit; color: var(--text); background: none; border: 0; border-radius: 0; outline: 0; padding: 9px 0; }
 .pick-q::placeholder, .pick-ask input::placeholder { color: var(--muted); }
 
 /* The calendar. Six weeks tall, so what is under it doesn't jump from month to month. */
-pick-date { display: block; width: 100%; max-width: 308px; padding: 8px; border: 1px solid var(--rule); border-radius: 12px; background: var(--inset); user-select: none; -webkit-user-select: none; }
+pick-date { display: block; width: 100%; max-width: 308px; padding: 9px; border: 1px solid var(--rule); border-radius: 13px; background: var(--inset); user-select: none; -webkit-user-select: none; }
 .pick-mon { display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px; font-size: 14px; }
-.pick-mon b { font-weight: 600; }
+.pick-mon b { font-weight: 600; letter-spacing: -0.01em; }
 .pick-mon button { display: grid; place-items: center; width: 36px; height: 36px; padding: 0; border: 0; border-radius: 9px; background: none; color: var(--muted); }
 .pick-mon svg { width: 16px; height: 16px; }
 .pick-weeks { min-height: 226px; }
@@ -44,19 +44,19 @@ pick-date { display: block; width: 100%; max-width: 308px; padding: 8px; border:
 .pick-week button[aria-selected="true"] { background: var(--text); color: var(--bg); border-color: var(--text); }
 
 /* A number with − and +. */
-pick-num { display: inline-flex; align-items: stretch; height: 33px; border: 1px solid var(--rule); border-radius: 9px; overflow: hidden; background: var(--inset); }
+pick-num { display: inline-flex; align-items: stretch; height: 34px; border: 1px solid var(--rule); border-radius: 10px; overflow: hidden; background: var(--inset); transition: border-color 140ms ease; }
 pick-num:focus-within { border-color: var(--muted); }
-pick-num button { width: 30px; padding: 0; border: 0; border-radius: 0; background: none; color: var(--muted); font-size: 16px; line-height: 1; touch-action: manipulation; }
+pick-num button { width: 31px; padding: 0; border: 0; border-radius: 0; background: none; color: var(--muted); font-size: 16px; line-height: 1; touch-action: manipulation; }
 pick-num button:not(:disabled):hover { background: color-mix(in srgb, var(--text) 7%, transparent); color: var(--text); }
 pick-num input[type="text"][role="spinbutton"] { width: 40px; min-width: 0; padding: 0; border: 0; border-radius: 0; outline: 0; background: none; color: var(--text); font: inherit; font-size: 14px; text-align: center; font-variant-numeric: tabular-nums; }
 
 /* A question, a name to type, or an error. */
-.pick-ask { width: min(400px, calc(100vw - 24px)); border: 0; border-radius: 16px; padding: 18px; background: var(--surface); color: var(--text); box-shadow: 0 0 0 1px var(--rule), 0 8px 30px rgb(0 0 0 / 0.16); }
-.pick-ask::backdrop { background: rgb(0 0 0 / 0.32); }
-.pick-ask h2 { margin: 0; font-size: 15px; font-weight: 600; line-height: 21px; overflow-wrap: anywhere; text-wrap: pretty; }
+.pick-ask { width: min(410px, calc(100vw - 24px)); border: 0; border-radius: 18px; padding: 20px; background: var(--surface); color: var(--text); box-shadow: var(--shadow-pop); }
+.pick-ask::backdrop { background: rgb(0 0 0 / 0.36); -webkit-backdrop-filter: blur(4px); backdrop-filter: blur(4px); }
+.pick-ask h2 { margin: 0; font-size: 15.5px; font-weight: 600; letter-spacing: -0.01em; line-height: 22px; overflow-wrap: anywhere; text-wrap: pretty; }
 .pick-ask p { margin: 6px 0 0; font-size: 14px; line-height: 20px; color: var(--muted); overflow-wrap: anywhere; text-wrap: pretty; }
-.pick-ask input { width: 100%; margin-top: 12px; font: inherit; color: inherit; background: var(--inset); border: 1px solid var(--rule); border-radius: 8px; padding: 7px 10px; outline: 0; }
-.pick-ask input:focus { border-color: var(--muted); }
+.pick-ask input { width: 100%; margin-top: 12px; font: inherit; color: inherit; background: var(--inset); border: 1px solid var(--rule); border-radius: 10px; padding: 8px 11px; outline: 0; transition: border-color 140ms ease, background-color 140ms ease; }
+.pick-ask input:focus { border-color: var(--muted); background: var(--surface); }
 .pick-acts { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
 
 /* Tick boxes, and the × in the search field. */

@@ -3,9 +3,9 @@
 .accdlg { width: min(460px, calc(100vw - 24px)); }
 .accdlg .body > p:first-child { margin: 10px 0 4px; }
 .accdlg label.label { display: block; }
-.accdlg .seg { display: flex; gap: 4px; padding: 3px; background: var(--inset); border: 1px solid var(--rule); border-radius: 10px; }
-.accdlg .seg button { flex: 1; border: 1px solid transparent; border-radius: 7px; background: none; color: var(--muted); padding: 6px 10px; }
-.accdlg .seg button[aria-checked="true"] { background: var(--surface); border-color: var(--rule); color: var(--text); font-weight: 500; }
+.accdlg .seg { display: flex; gap: 4px; padding: 3px; background: var(--inset); border: 1px solid var(--rule); border-radius: 11px; }
+.accdlg .seg button { flex: 1; border: 1px solid transparent; border-radius: 8px; background: none; color: var(--muted); padding: 6.5px 10px; }
+.accdlg .seg button[aria-checked="true"] { background: var(--surface); border-color: var(--rule); color: var(--text); font-weight: 500; box-shadow: 0 1px 2px rgb(0 0 0 / 0.06); }
 .accdlg a.btn { font-size: 14px; border-radius: 999px; padding: 6px 14px; text-decoration: none; }
 .accdlg .acccode { font-size: 22px; font-weight: 600; letter-spacing: 0.06em; user-select: all; margin-right: 4px; }
 .accdlg .accwait { display: flex; align-items: center; gap: 9px; margin: 14px 0 4px; }

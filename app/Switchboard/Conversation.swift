@@ -29,11 +29,12 @@ struct Bubble: View {
                     if !copies { CopyMark(what: "Copy message") { Clipboard.copy(text) }.opacity(over ? 1 : 0).padding(.top, 5) }
                     #endif
                     words
-                        .padding(.horizontal, 13)
-                        .padding(.vertical, 8)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 9)
                         .frame(maxHeight: shut == true ? 190 : nil, alignment: .top)
-                        .background(Theme.text.opacity(0.07))
-                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .background(Theme.text.opacity(0.06))
+                        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Theme.text.opacity(0.06), lineWidth: 1))
                         .mask {
                             VStack(spacing: 0) {
                                 Rectangle()

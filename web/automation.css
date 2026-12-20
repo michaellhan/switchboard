@@ -28,19 +28,19 @@
 .tsub .autoorg .ic { width: 12px; height: 12px; }
 
 /* Forms: a sheet over the page, with the composer's pickers and the same buttons. */
-.autodlg { border: 0; border-radius: 16px; padding: 0; background: var(--surface); color: var(--text); width: min(580px, calc(100vw - 24px)); max-height: calc(100dvh - 40px); box-shadow: 0 0 0 1px var(--rule), 0 8px 30px rgb(0 0 0 / 0.16); overflow: hidden; }
+.autodlg { border: 0; border-radius: 18px; padding: 0; background: var(--surface); color: var(--text); width: min(580px, calc(100vw - 24px)); max-height: calc(100dvh - 40px); box-shadow: var(--shadow-pop); overflow: hidden; }
 .autodlg[open] { display: flex; }
-.autodlg::backdrop { background: rgb(0 0 0 / 0.32); }
+.autodlg::backdrop { background: rgb(0 0 0 / 0.36); -webkit-backdrop-filter: blur(4px); backdrop-filter: blur(4px); }
 .autodlg form { display: flex; flex-direction: column; min-height: 0; width: 100%; }
-.autodlg header { padding: 16px 18px 2px; font-size: 16px; font-weight: 600; }
-.autodlg .body { padding: 2px 18px 14px; overflow: auto; min-height: 0; }
-.autodlg footer { display: flex; gap: 8px; align-items: center; justify-content: flex-end; padding: 12px 18px calc(14px + env(safe-area-inset-bottom)); border-top: 1px solid var(--rule); }
+.autodlg header { padding: 18px 20px 4px; font-size: 16.5px; font-weight: 600; letter-spacing: -0.015em; }
+.autodlg .body { padding: 2px 20px 16px; overflow: auto; min-height: 0; }
+.autodlg footer { display: flex; gap: 8px; align-items: center; justify-content: flex-end; padding: 12px 20px calc(14px + env(safe-area-inset-bottom)); border-top: 1px solid var(--rule-soft); background: color-mix(in srgb, var(--inset) 45%, var(--surface)); }
 .autodlg footer .err { flex: 1; margin: 0; font-size: 13px; display: block; }
 .autodlg footer .err[hidden] { display: none; }
 .autodlg .label { margin: 16px 0 6px; }
 .autodlg .dim { margin: 6px 0 0; }
-.autodlg input:not([type="checkbox"]), .autodlg textarea { font: inherit; color: inherit; background: var(--inset); border: 1px solid var(--rule); border-radius: 8px; padding: 7px 10px; outline: 0; }
-.autodlg input:focus, .autodlg textarea:focus { border-color: var(--muted); }
+.autodlg input:not([type="checkbox"]), .autodlg textarea { font: inherit; color: inherit; background: var(--inset); border: 1px solid var(--rule); border-radius: 10px; padding: 8px 11px; outline: 0; transition: border-color 140ms ease, background-color 140ms ease; }
+.autodlg input:focus, .autodlg textarea:focus { border-color: var(--muted); background: var(--surface); }
 .autodlg input.full, .autodlg textarea { width: 100%; }
 .autodlg textarea { min-height: 84px; resize: vertical; }
 .autodlg .line { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 14px; }

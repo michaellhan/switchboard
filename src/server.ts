@@ -1225,11 +1225,16 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     await Promise.allSettled([pollCodex(), pollAgy()]);
     return send(res, 200, { readers: status });
   }
-  // Extra dashboard files: web/<name>.js, .css, .svg, .png, .webmanifest (index.html pulls them in).
-  const wf = req.method === 'GET' && /^\/web\/([\w.-]+\.(js|css|svg|png|webmanifest|json))$/.exec(p);
+  // Extra dashboard files: web/<name>.js, .css, .svg, .png, .webmanifest (index.html pulls them in),
+  // and self-hosted fonts under web/fonts/<name>.woff2.
+  const wf = req.method === 'GET' && /^\/web\/((?:fonts\/)?[\w.-]+\.(js|css|svg|png|webmanifest|json|woff2))$/.exec(p);
   if (wf && !wf[1].includes('..') && existsSync(join(ROOT, 'web', wf[1]))) {
-    const type = { js: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8', svg: 'image/svg+xml', png: 'image/png', webmanifest: 'application/manifest+json', json: 'application/json' }[wf[2]]!;
-    res.writeHead(200, { 'content-type': type, 'cache-control': 'no-cache' });
+    const type = {
+      js: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8', svg: 'image/svg+xml',
+      png: 'image/png', webmanifest: 'application/manifest+json', json: 'application/json', woff2: 'font/woff2',
+    }[wf[2]]!;
+    const cache = wf[2] === 'woff2' ? 'public, max-age=31536000, immutable' : 'no-cache';
+    res.writeHead(200, { 'content-type': type, 'cache-control': cache });
     return void res.end(readFileSync(join(ROOT, 'web', wf[1])));
   }
   // Feature modules (src/features): everything of theirs needs the token unless the feature opens a path.

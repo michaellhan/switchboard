@@ -6,19 +6,19 @@ const OFFLINE = `<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#eeeeea" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#0a0a09" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#ecece7" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#090908" media="(prefers-color-scheme: dark)">
 <title>Switchboard</title>
 <style>
-  :root { --bg: #f7f7f5; --rule: #e1e1dc; --text: #1c1c1c; --muted: #6f6f6c; --warn: #c0810b; }
-  @media (prefers-color-scheme: dark) { :root { --bg: #0f0f0e; --rule: #2a2a28; --text: #ededeb; --muted: #9a9a96; --warn: #e5b045; } }
+  :root { --bg: #f6f6f3; --rule: #dfdfd8; --text: #181817; --muted: #656560; --warn: #c0810b; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #0d0d0c; --rule: #272724; --text: #efefec; --muted: #989892; --warn: #e5b045; } }
   html, body { height: 100%; }
   body { margin: 0; display: grid; place-items: center; background: var(--bg); color: var(--text); font: 15px/1.5 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif; -webkit-font-smoothing: antialiased; }
   main { max-width: 340px; padding: 24px; text-align: center; }
-  h1 { font-size: 22px; line-height: 1.25; letter-spacing: -0.01em; margin: 0 0 6px; }
+  h1 { font-size: 22px; line-height: 1.25; letter-spacing: -0.02em; text-wrap: balance; margin: 0 0 8px; }
   h1 i { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--warn); margin-right: 9px; vertical-align: 3px; }
-  p { color: var(--muted); font-size: 14px; margin: 0 0 18px; }
-  button { font: inherit; font-weight: 500; font-size: 14px; color: var(--bg); background: var(--text); border: 0; border-radius: 9px; padding: 8px 16px; cursor: pointer; }
+  p { color: var(--muted); font-size: 14px; margin: 0 0 20px; }
+  button { font: inherit; font-weight: 500; font-size: 14px; color: var(--bg); background: var(--text); border: 0; border-radius: 999px; padding: 9px 18px; cursor: pointer; }
 </style>
 </head>
 <body>

@@ -92,9 +92,10 @@ struct Sidebar: View {
                     .accessibilityLabel("Clear the search")
                 }
             }
-            .padding(.horizontal, 8)
+            .padding(.horizontal, 9)
             .padding(.vertical, Theme.tap - 1)
-            .background(Theme.text.opacity(searching ? 0.09 : 0.06), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .background(searching ? Theme.surface : Theme.text.opacity(0.055), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(searching ? Theme.text.opacity(0.22) : Color.clear, lineWidth: 1))
             Menu {
                 Toggle("Show archived", isOn: $archived)
             } label: {
@@ -293,15 +294,27 @@ struct Sidebar: View {
 
 private extension View {
     func rowBackground(selected: Bool) -> some View {
-        self.padding(.horizontal, 9)
-            .padding(.vertical, 6)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(selected ? Theme.selection : Color.clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        modifier(RowBackgroundModifier(selected: selected))
     }
 
     func sectionSpacing() -> some View {
-        self.padding(.horizontal, 9).padding(.top, 14).padding(.bottom, 4)
+        self.padding(.horizontal, 10).padding(.top, 16).padding(.bottom, 5)
+    }
+}
+
+private struct RowBackgroundModifier: ViewModifier {
+    let selected: Bool
+    @State private var over = false
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
+        content
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6.5)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(selected ? Theme.selection : (over ? Theme.hover : Color.clear), in: shape)
+            .contentShape(shape)
+            .onPointer { over = $0 }
     }
 }
 
@@ -310,6 +323,7 @@ struct QuotaStrip: View {
     @EnvironmentObject var store: Store
     let selected: Bool
     let open: () -> Void
+    @State private var over = false
 
     var body: some View {
         Button(action: open) {
@@ -325,11 +339,12 @@ struct QuotaStrip: View {
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
-            .background(selected ? Theme.selection : Color.clear)
-            .overlay(alignment: .top) { Divider() }
+            .background(selected ? Theme.selection : (over ? Theme.hover : Color.clear))
+            .overlay(alignment: .top) { Rectangle().fill(Theme.rule).frame(height: 1) }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .onPointer { over = $0 }
         .accessibilityLabel("Quota and routing")
     }
 }
@@ -346,7 +361,7 @@ private struct QuotaStripRow: View {
                 .frame(width: 76, alignment: .leading)
             Meter(value: (used ?? 0) / 100, color: Tint.quota(verdict?.state ?? "unknown"))
             Text(used.map { "\(Int($0.rounded()))%" } ?? "–")
-                .font(.ui(.caption2).monospaced())
+                .font(.ui(.caption2).monospaced().monospacedDigit())
                 .foregroundStyle(Theme.muted)
                 .frame(width: 34, alignment: .trailing)
         }

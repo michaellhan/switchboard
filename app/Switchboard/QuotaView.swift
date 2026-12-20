@@ -7,7 +7,7 @@ struct QuotaView: View {
     @State private var adding: AddingTo?
     @State private var addingDevice = false
     @State private var editingWorker: Worker?
-    private let columns = [GridItem(.adaptive(minimum: 210), spacing: 12, alignment: .top)]
+    private let columns = [GridItem(.adaptive(minimum: 220), spacing: 13, alignment: .top)]
 
     var body: some View {
         ScrollView {
@@ -128,11 +128,11 @@ struct QuotaView: View {
     private func rows<V: View>(_ keys: [String], @ViewBuilder row: @escaping (String) -> V) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(keys.enumerated()), id: \.element) { i, key in
-                if i > 0 { Rectangle().fill(Theme.rule).frame(height: 1) }
+                if i > 0 { Rectangle().fill(Theme.ruleSoft).frame(height: 1) }
                 VStack(alignment: .leading, spacing: 4) { row(key) }
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
+                    .padding(.horizontal, 15)
+                    .padding(.vertical, 11)
             }
         }
         .card(padding: 0)
@@ -201,7 +201,7 @@ struct VendorCard: View {
                     Text(w.key.hasSuffix(".limit_hit") ? "Limit reached" : w.label.capitalized).font(.ui(.caption)).foregroundStyle(Theme.muted)
                     Spacer()
                     if let used = w.usedPct {
-                        Text("\(Int(used.rounded()))%").font(.ui(.callout).monospaced().weight(.medium))
+                        Text("\(Int(used.rounded()))%").font(.ui(.callout).monospaced().monospacedDigit().weight(.medium))
                     }
                 }
                 Meter(value: (w.usedPct ?? 0) / 100, color: Tint.quota(w.state))

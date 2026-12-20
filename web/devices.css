@@ -13,11 +13,11 @@
 
 .devdlg { width: min(520px, calc(100vw - 24px)); }
 .devdlg label.label { display: block; }
-.devdlg .seg { display: flex; gap: 4px; padding: 3px; background: var(--inset); border: 1px solid var(--rule); border-radius: 10px; }
-.devdlg .seg button { flex: 1; border: 1px solid transparent; border-radius: 7px; background: none; color: var(--muted); padding: 6px 8px; font-size: 13.5px; }
-.devdlg .seg button[aria-checked="true"] { background: var(--surface); border-color: var(--rule); color: var(--text); font-weight: 500; }
+.devdlg .seg { display: flex; gap: 4px; padding: 3px; background: var(--inset); border: 1px solid var(--rule); border-radius: 11px; }
+.devdlg .seg button { flex: 1; border: 1px solid transparent; border-radius: 8px; background: none; color: var(--muted); padding: 6.5px 8px; font-size: 13.5px; }
+.devdlg .seg button[aria-checked="true"] { background: var(--surface); border-color: var(--rule); color: var(--text); font-weight: 500; box-shadow: 0 1px 2px rgb(0 0 0 / 0.06); }
 
-.devcmd { display: flex; align-items: flex-start; gap: 8px; background: var(--inset); border: 1px solid var(--rule); border-radius: 10px; padding: 10px 12px; margin-top: 8px; }
+.devcmd { display: flex; align-items: flex-start; gap: 8px; background: var(--inset); border: 1px solid var(--rule); border-radius: 11px; padding: 10px 12px; margin-top: 8px; }
 .devcmd code { flex: 1; font-size: 12.5px; line-height: 1.45; word-break: break-all; user-select: all; color: var(--text); }
 .devcmd button { flex: none; font-size: 12.5px; padding: 5px 11px; }
 

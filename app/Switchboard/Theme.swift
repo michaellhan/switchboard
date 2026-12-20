@@ -30,20 +30,23 @@ extension Color {
 }
 
 enum Theme {
-    static let bg = Color(light: 0xF7F7F5, dark: 0x0F0F0E)
-    static let sidebar = Color(light: 0xEEEEEA, dark: 0x0A0A09)
-    static let surface = Color(light: 0xFFFFFF, dark: 0x181817)
-    static let inset = Color(light: 0xF0F0ED, dark: 0x131312)
-    static let rule = Color(light: 0xE1E1DC, dark: 0x2A2A28)
-    static let text = Color(light: 0x1C1C1C, dark: 0xEDEDEB)
-    static let muted = Color(light: 0x6F6F6C, dark: 0x9A9A96)
-    static let faint = Color(light: 0xA6A6A1, dark: 0x5E5E5A)
-    static let ok = Color(light: 0x2F9E63, dark: 0x4CC38A)
-    static let warn = Color(light: 0xC0810B, dark: 0xE5B045)
-    static let bad = Color(light: 0xD1483E, dark: 0xF0685E)
+    static let bg = Color(light: 0xF6F6F3, dark: 0x0D0D0C)
+    static let sidebar = Color(light: 0xECECE7, dark: 0x090908)
+    static let surface = Color(light: 0xFFFFFF, dark: 0x161615)
+    static let surface2 = Color(light: 0xF1F1EC, dark: 0x1C1C1A)
+    static let inset = Color(light: 0xF0F0EB, dark: 0x121211)
+    static let rule = Color(light: 0xDFDFD8, dark: 0x272724)
+    static let ruleSoft = Color(light: 0xEAEAE4, dark: 0x1F1F1D)
+    static let text = Color(light: 0x181817, dark: 0xEFEFEC)
+    static let muted = Color(light: 0x656560, dark: 0x989892)
+    static let faint = Color(light: 0x9C9C96, dark: 0x62625D)
+    static let ok = Color(light: 0x288F59, dark: 0x4CC38A)
+    static let warn = Color(light: 0xB87A08, dark: 0xE5B045)
+    static let bad = Color(light: 0xCB4339, dark: 0xF0685E)
     /// The fill behind the selected row of a list, as a Mac's sidebar greys it: see-through, so it sits on the
     /// sidebar's frosted glass as well as on a flat colour.
-    static let selection = Theme.text.opacity(0.085)
+    static let selection = Theme.text.opacity(0.09)
+    static let hover = Theme.text.opacity(0.05)
 
     /// Vertical padding of buttons and chips: taller on iPhone so they reach a 44pt touch target.
     #if os(iOS)
@@ -200,11 +203,13 @@ struct Meter: View {
     var body: some View {
         GeometryReader { g in
             ZStack(alignment: .leading) {
-                Capsule().fill(Theme.rule)
-                Capsule().fill(color).frame(width: max(3, g.size.width * min(max(value, 0), 1)))
+                Capsule().fill(Theme.text.opacity(0.09))
+                Capsule().fill(color)
+                    .frame(width: max(4, g.size.width * min(max(value, 0), 1)))
+                    .animation(.easeOut(duration: 0.24), value: value)
             }
         }
-        .frame(height: 4)
+        .frame(height: 5)
     }
 }
 
@@ -216,6 +221,7 @@ struct SectionLabel: View {
     var body: some View {
         Text(text)
             .font(.ui(11, weight: .semibold))
+            .tracking(0.25)
             .foregroundStyle(Theme.muted)
     }
 }
@@ -435,6 +441,7 @@ struct InkButton: ButtonStyle {
 
     private struct Face: View {
         @Environment(\.isEnabled) private var enabled
+        @State private var over = false
         let configuration: Configuration
 
         var body: some View {
@@ -443,8 +450,11 @@ struct InkButton: ButtonStyle {
                 .foregroundStyle(Theme.bg)
                 .padding(.horizontal, 14)
                 .padding(.vertical, Theme.tap)
-                .background(Theme.text.opacity(enabled ? (configuration.isPressed ? 0.75 : 1) : 0.25), in: Capsule())
+                .background(Theme.text.opacity(enabled ? (configuration.isPressed ? 0.78 : over ? 0.88 : 1) : 0.25), in: Capsule())
+                .scaleEffect(configuration.isPressed ? 0.98 : 1)
+                .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
                 .contentShape(Capsule())
+                .onPointer { over = $0 }
         }
     }
 }
@@ -453,15 +463,26 @@ struct InkButton: ButtonStyle {
 struct QuietButton: ButtonStyle {
     var tint: Color = Theme.text
 
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.ui(.callout).weight(.medium))
-            .foregroundStyle(tint)
-            .padding(.horizontal, 14)
-            .padding(.vertical, Theme.tap)
-            .background(Theme.inset.opacity(configuration.isPressed ? 0.5 : 1), in: Capsule())
-            .overlay(Capsule().stroke(Theme.rule))
-            .contentShape(Capsule())
+    func makeBody(configuration: Configuration) -> some View { Face(configuration: configuration, tint: tint) }
+
+    private struct Face: View {
+        @State private var over = false
+        let configuration: Configuration
+        let tint: Color
+
+        var body: some View {
+            configuration.label
+                .font(.ui(.callout).weight(.medium))
+                .foregroundStyle(tint)
+                .padding(.horizontal, 14)
+                .padding(.vertical, Theme.tap)
+                .background((over ? Theme.surface2 : Theme.inset).opacity(configuration.isPressed ? 0.6 : 1), in: Capsule())
+                .overlay(Capsule().stroke(over ? Theme.faint : Theme.rule))
+                .scaleEffect(configuration.isPressed ? 0.98 : 1)
+                .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+                .contentShape(Capsule())
+                .onPointer { over = $0 }
+        }
     }
 }
 
@@ -498,20 +519,26 @@ struct GhostButton: ButtonStyle {
 }
 
 extension View {
-    func card(padding: CGFloat = 14) -> some View {
-        self.padding(padding)
-            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Theme.rule))
+    func card(padding: CGFloat = 15) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        return self.padding(padding)
+            .background {
+                shape.fill(Theme.surface)
+                    .shadow(color: .black.opacity(0.045), radius: 8, y: 2)
+            }
+            .overlay(shape.strokeBorder(Theme.rule, lineWidth: 1))
     }
 
     /// The box a composer's text and chips sit in: a hairline that darkens while it has the keyboard, and a soft
     /// shadow that lifts it off the page.
     func composerBox(focused: Bool, hearing: Bool = false) -> some View {
-        let outline = RoundedRectangle(cornerRadius: hearing ? 26 : 16, style: .continuous)
+        let outline = RoundedRectangle(cornerRadius: hearing ? 26 : 18, style: .continuous)
         return self.background {
-            outline.fill(Theme.surface).shadow(color: .black.opacity(0.05), radius: 16, y: 6)
+            outline.fill(Theme.surface)
+                .shadow(color: .black.opacity(focused ? 0.08 : 0.05), radius: focused ? 22 : 16, y: 6)
         }
-        .overlay(outline.strokeBorder(focused ? Theme.faint : Theme.rule, lineWidth: 1))
+        .overlay(outline.strokeBorder(focused ? Theme.text.opacity(0.20) : Theme.rule, lineWidth: 1))
+        .animation(.easeOut(duration: 0.16), value: focused)
     }
 
     /// A small text button's touch area: grown to about 44pt on an iPhone, without moving what is around it.
