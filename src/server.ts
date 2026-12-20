@@ -3,7 +3,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { readFileSync, existsSync, writeFileSync, mkdirSync, rmSync, copyFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { homedir, networkInterfaces } from 'node:os';
-import { plainTitle, cleanTitle, titleInput, TITLE_SYSTEM } from './title.ts';
+import { plainTitle, cleanTitle, titleInput, shownTitle, TITLE_SYSTEM } from './title.ts';
 import { TRIAGE_SYSTEM, triageInput, parseTriage } from './review.ts';
 import { execFile, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -796,24 +796,40 @@ async function askPicker(system: string, user: string, second = false, what = 'r
 // What the default mode comes to for a request: auto, or bypass (src/mode.ts).
 // A short name for a task, made at submit and again with every message the user adds. The user's own name is never touched.
 // A model names it when the picker is configured; otherwise (or when it fails) the first sentence stands in.
-const naming = new Set<number>();
-function retitle(id: number) {
-  if (naming.has(id)) return;
+const naming = new Set<number>(), nameAgain = new Set<number>();
+function retitle(id: number): Promise<void> {
+  // A message that arrives while a name is being made was not read for it: name it once more when that one is done.
+  if (naming.has(id)) { nameAgain.add(id); return Promise.resolve(); }
   naming.add(id);
-  (async () => {
+  return (async () => {
     try {
       const task = tasks.get(id);
       if (!task || task.title) return;
+      // The stand-in cut from the first sentence is not a name worth keeping, so the model is not shown it.
       const later = tasks.messages(id).filter((m) => m.kind !== 'side').map((m) => m.text);
       let name: string | null = null;
       if (loadCfg().extra?.repo_picker) {
-        try { name = cleanTitle((await askPicker(TITLE_SYSTEM, titleInput(task.prompt, later, task.autoTitle), false, 'title')).text); } catch (e) { console.error(`title: ${(e as Error).message}`); }
+        try { name = cleanTitle((await askPicker(TITLE_SYSTEM, titleInput(task.prompt, later, task.autoTitle === plainTitle(task.prompt) ? null : task.autoTitle), false, 'title')).text); } catch (e) { console.error(`title: ${(e as Error).message}`); }
       }
       if (!name && !task.autoTitle) name = plainTitle(task.prompt) || null; // a follow-up like "yes do it" says nothing about the topic
       const cur = tasks.get(id);
       if (name && cur && !cur.title && name !== cur.autoTitle) tasks.update(id, { autoTitle: name }, cur.updatedAt);
     } finally { naming.delete(id); }
+    if (nameAgain.delete(id)) await retitle(id);
   })();
+}
+// Tasks from before automatic names, or whose name is still the stand-in cut from the first sentence: every one gets
+// the stand-in at once, and the newest are named properly one at a time.
+async function nameOlder() {
+  const rows = store.db.prepare('SELECT id, prompt, auto_title FROM tasks WHERE title IS NULL ORDER BY id DESC').all() as any[];
+  const redo: number[] = [];
+  for (const r of rows) {
+    const plain = plainTitle(r.prompt) || null;
+    if (!r.auto_title && plain) { const cur = tasks.get(r.id); if (cur) tasks.update(r.id, { autoTitle: plain }, cur.updatedAt); }
+    if ((!r.auto_title || r.auto_title === plain) && redo.length < 80) redo.push(r.id);
+  }
+  if (!loadCfg().extra?.repo_picker) return;
+  for (const id of redo) { await retitle(id); await new Promise((ok) => setTimeout(ok, 300)); }
 }
 const judge = new Judge((system, user) => (loadCfg().extra?.mode_judge ? askPicker(system, user, false, 'mode') : Promise.resolve({ text: '{"needs":null}' })));
 judge.about = () => String(loadCfg().extra?.mode_judge?.about ?? '');
@@ -1148,6 +1164,8 @@ async function handleTasks(req: IncomingMessage, res: ServerResponse, p: string,
       const copy = tasks.create({ repo: task.repo, also: task.also, repoMode: task.repoMode === 'ask' ? (task.repo ? 'guess' : 'none') : task.repoMode, prompt, taskClass: task.taskClass, vendorPin: task.vendorPin, modelPin: task.modelPin, effort: task.effort, accountPin: task.accountPin,
         mode: picked?.mode ?? task.mode, modeAuto: task.modeAuto, tools: task.tools, attachments: copyUploads(task.attachments, t) }, t);
       tasks.addEvent(copy.id, 'info', `submitted: a new run of #${id}`, t);
+      const stand = plainTitle(prompt) || null; if (stand) tasks.update(copy.id, { autoTitle: stand }, t);
+      retitle(copy.id);
       place(copy, prompt, hostAt.get(addressOf(req)) ?? null, t);
       each((f) => f.onSubmit?.(ctx, copy, { fork: id }));
       send(res, 200, tasks.get(copy.id) ?? copy);
@@ -1384,9 +1402,12 @@ async function handleTasks(req: IncomingMessage, res: ServerResponse, p: string,
 }
 
 // --- http ----------------------------------------------------------------
+// Every task that leaves here carries its automatic name as its title when the user gave it none, so apps built
+// before autoTitle (and the widgets) show it too. autoTitle goes along, which is how a client tells the two apart.
+const asShown = (_k: string, v: any) => (v && typeof v === 'object' && typeof v.autoTitle === 'string' && typeof v.prompt === 'string' && 'title' in v ? shownTitle(v) : v);
 function send(res: ServerResponse, code: number, body: any, type = 'application/json') {
   res.writeHead(code, { 'content-type': type, 'cache-control': 'no-store' });
-  res.end(type === 'application/json' ? JSON.stringify(body) : body);
+  res.end(type === 'application/json' ? JSON.stringify(body, asShown) : body);
 }
 
 const readBody = (req: IncomingMessage, limit = 4 << 20): Promise<string> => readBytes(req, limit).then((b) => b.toString('utf8'));
@@ -1522,6 +1543,7 @@ function main() {
     setInterval(sync, 600000);
   }
   each((f) => f.init?.(ctx));
+  setTimeout(() => nameOlder().catch((e) => console.error(`title: ${e?.message ?? e}`)), 5000);
   setInterval(() => each((f) => f.tick?.(ctx)), 60000);
   // Read in what a project guess needs before someone starts typing, and again when the projects change.
   const warm = async () => { try { await pastChats().load(); } catch (e: any) { console.error(`past chats: ${e?.message ?? e}`); } await guesser.warm(knownRepos()).catch(() => {}); };

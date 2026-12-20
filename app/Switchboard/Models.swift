@@ -366,7 +366,12 @@ struct TaskItem: Decodable, Identifiable, Hashable {
         sentTools = try c.decodeIfPresent([String].self, forKey: .sentTools)
         sideSession = try c.decodeIfPresent(String.self, forKey: .sideSession)
         // Newer daemons add these. One of them in a shape the app doesn't know must not hide the task.
-        named = (try? c.decodeIfPresent(String.self, forKey: .named)) ?? nil
+        // The daemon sends the automatic name as the title too, for apps from before autoTitle. Only a name that
+        // differs is the user's own, so Rename opens empty for an automatic name and saving it unchanged pins nothing.
+        let auto = (try? c.decodeIfPresent(String.self, forKey: .autoTitle)) ?? nil
+        let sent = (try? c.decodeIfPresent(String.self, forKey: .named)) ?? nil
+        autoTitle = auto
+        named = sent == auto ? nil : sent
         pinned = flag(c, .pinned)
         archived = flag(c, .archived)
         unread = flag(c, .unread)

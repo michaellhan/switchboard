@@ -73,6 +73,7 @@ struct ShareView: View {
                     .foregroundStyle(Palette.text)
                     .lineLimit(3...8)
                     .focused($typing)
+                    .newlineKeys()
                     .disabled(model.busy || model.phase == .sent)
                 if !model.files.isEmpty {
                     ScrollView(.horizontal, showsIndicators: false) {

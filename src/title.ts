@@ -23,15 +23,24 @@ export function plainTitle(text: string): string {
 /** What a model says back, reduced to a usable name (or null when it is not one). */
 export function cleanTitle(raw: string): string | null {
   let s = String(raw ?? '').trim();
-  try { const j = JSON.parse(s); if (j && typeof j.title === 'string') s = j.title; } catch {}
+  // The answer is asked for as {"title": "…"} (the picker only takes JSON), possibly inside a code fence or after a word or two.
+  const a = s.indexOf('{'), b = s.lastIndexOf('}');
+  if (a >= 0 && b > a) {
+    try { const j = JSON.parse(s.slice(a, b + 1)); const t = j?.title ?? j?.name; if (typeof t !== 'string') return null; s = t; } catch { return null; }
+  }
   s = s.split('\n')[0].replace(/^(?:title|name)\s*:\s*/i, '').replace(/^["'“”‘’`*#\s]+|["'“”‘’`*\s]+$/g, '').replace(/\.+$/, '').replace(/\s+/g, ' ').trim();
   if (s.length < 3 || s.length > 120) return null;
   return s.length > MAX_TITLE ? s.split(' ').reduce((o, w) => ((o + ' ' + w).trim().length <= MAX_TITLE ? (o + ' ' + w).trim() : o), '') || null : s;
 }
 
-export const TITLE_SYSTEM = `You name chats in a task manager for a software developer. Reply with only the name: 2 to 4 words, at most ${MAX_TITLE} characters (it must fit a narrow list row whole), no quotes, no trailing period.
-Say what the work is, specifically (the thing being changed or asked about), not how it is phrased. Lead with the subject; use a verb only when it helps ("Fix login loop", "Composer mic", "Slow deploy").
-When there are later messages, name what the chat is about now, but keep the earlier name if the topic has not really changed.`;
+export const TITLE_SYSTEM = `You name chats in a task manager for a software developer. Reply with only JSON: {"title": "the name"}. The name is 2 to 4 words, at most ${MAX_TITLE} characters (it must fit a narrow list row whole), with no quotes inside it and no trailing period.
+Say what the work is, specifically (the thing being changed or asked about), not how it is phrased. Lead with the subject; use a verb only when it helps ("Fix login loop", "Composer mic", "Slow deploy"). Fix typos; never copy the message's opening words as the name.
+When there are later messages, name what the chat is about now, but keep the current name if the topic has not really changed.`;
+
+/** What clients are sent as a task's name: the user's own, else the automatic one. Apps built before autoTitle only read title. */
+export function shownTitle<T extends { title: string | null; autoTitle: string | null }>(t: T): T {
+  return t.title || !t.autoTitle ? t : { ...t, title: t.autoTitle };
+}
 
 /** The text a model names a task from: the ask, the later messages, and the name so far. */
 export function titleInput(prompt: string, later: string[], current: string | null): string {
