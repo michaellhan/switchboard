@@ -149,7 +149,7 @@ enum SBWords {
         "no_changes": "No changes", "answered": "Answered", "held": "Held", "failed": "Failed", "cancelled": "Cancelled",
     ]
     private static let doing = [
-        "queued": "Waiting for a free Mac", "running": "Working", "testing": "Running the tests",
+        "queued": "Queued", "running": "Working", "testing": "Running the tests",
         "reviewing": "Getting a second opinion", "merging": "Merging", "deploying": "Deploying",
     ]
 

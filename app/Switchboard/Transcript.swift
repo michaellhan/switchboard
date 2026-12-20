@@ -286,7 +286,7 @@ struct Block: Identifiable, Equatable {
 
 enum Transcript {
     private static let doing = [
-        "queued": "Waiting for a free Mac", "running": "Working", "testing": "Running the tests",
+        "queued": "Queued", "running": "Working", "testing": "Running the tests",
         "reviewing": "Getting a second opinion", "merging": "Merging", "deploying": "Deploying",
     ]
     private static let trouble: Set<String> = ["failed", "held", "deploy_failed", "not_merged", "cancelled"]
@@ -302,12 +302,11 @@ enum Transcript {
             let last = i == turns.count - 1
             var now: Doing?
             if last, t.isLive {
-                // A queued task only waits for a Mac when the daemon says so; otherwise one picks it up within seconds.
-                let soon = t.status == "queued" && !(t.result ?? "").hasPrefix("waiting: ")
+                let queued = t.status == "queued" ? queueLabel(t.result) : nil
                 let since = events.last { $0.kind == "status" || $0.kind == "user" }?.at ?? t.createdAt
                 now = !approvals.isEmpty ? Doing(word: "Waiting for your OK", waits: true, since: since)
                     : asking ? Doing(word: "Waiting for your answer", waits: true, since: since)
-                    : Doing(word: soon ? "Starting" : thinking && t.status == "running" ? "Thinking" : doing[t.status] ?? "Working", since: since)
+                    : Doing(word: queued?.word ?? (thinking && t.status == "running" ? "Thinking" : doing[t.status] ?? "Working"), since: since)
             }
             // Once the answer is in, what is left (tests, the merge, the deploy) goes on in the line under it.
             if !u.parts.isEmpty || (now != nil && !u.ended) {
@@ -329,11 +328,21 @@ enum Transcript {
         return out
     }
 
+    // A worker can be idle while its subscriptions are out of quota. Older daemons send the raw router reason.
+    private static func queueLabel(_ result: String?) -> (word: String, detail: String) {
+        guard let result, result.hasPrefix("waiting: ") else { return ("Starting", "") }
+        let why = String(result.dropFirst("waiting: ".count))
+        let prefix = "Quota · "
+        if why.hasPrefix(prefix) { return ("Waiting for quota", String(why.dropFirst(prefix.count))) }
+        if why.hasPrefix("all subscriptions red") { return ("Waiting for quota", "Retries automatically after reset") }
+        return ("Queued", why)
+    }
+
     private static func process(_ t: TaskItem, _ u: Turn, now: Doing?, ident: (TaskEvent) -> String, name: (String) -> String) -> TurnProcess {
         var p = TurnProcess(parts: parts(u.parts, ident: ident, name: name))
         if var now {
             if t.status == "queued", let why = t.result, why.hasPrefix("waiting: ") {
-                now.line = String(why.dropFirst(9))
+                now.line = queueLabel(why).detail
             } else if let words = u.parts.last(where: { $0.kind == "text" })?.text.trimmingCharacters(in: .whitespacesAndNewlines) {
                 now.line = String(words.prefix { !$0.isNewline }.filter { !"*`#".contains($0) }.prefix(200))
             }

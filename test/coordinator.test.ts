@@ -331,3 +331,44 @@ test('an explicit device wins over the prompt and never falls back to a differen
   assert.equal(auto.body.hostPin, 'macbook');
   await call('POST', `/api/tasks/${auto.body.id}/cancel`);
 });
+
+test('idle devices report the first eligible subscription reset and pick up the same task when quota returns', async () => {
+  const beat = async (over: any = {}) => (await call('POST', '/api/worker/heartbeat', worker(over))).body.task;
+  const why = async (id: number) => (await call('GET', `/api/tasks/${id}`)).body.task.result;
+  const now = Math.floor(Date.now() / 1000);
+  const snap = (vendor: string, window: string, seconds: number, account = 'main') =>
+    ({ vendor, window, usedPct: 100, resetsAt: now + seconds, account });
+  const mini = { host: 'mini', vendors: ['agy'] };
+  const laptop = { accounts: { claude: ['main', 'second'] } };
+  await beat(mini);
+  await beat(laptop);
+  await call('POST', '/api/quota/snapshots', { snaps: [
+    snap('claude', 'limit_hit', 60), snap('claude', 'seven_day', 86400),
+    snap('claude', 'five_hour', 2400, 'second'), snap('codex', 'primary', 3600),
+    snap('agy', 'five_hour', 600),
+  ] });
+  await call('POST', '/api/quota/mark-limited', { vendor: 'agy' });
+  const state = (await call('GET', '/api/state')).body;
+  assert.ok(!state.snapshots.some((s: any) => s.vendor === 'agy' && s.window === 'limit_hit'));
+  const request = { repo: 'sites/website', prompt: 'fix the footer' };
+  const { body: auto } = await call('POST', '/api/tasks', request);
+  const { body: pinned } = await call('POST', '/api/tasks', { ...request, host: 'macbook' });
+  assert.equal(await beat(laptop), undefined);
+  const reason = await why(auto.id);
+  assert.match(reason, /^waiting: Quota · Antigravity resets .* · Retrying automatically$/);
+  assert.match(await why(pinned.id), /^waiting: Quota · Claude \(second\) resets /);
+  assert.equal(await beat(mini), undefined);
+  assert.equal(await why(auto.id), reason); // same message regardless of who checked in last
+  await beat({ ...mini, repos: [] });
+  await beat(laptop);
+  assert.equal(await why(auto.id), await why(pinned.id));
+  await beat(mini);
+  await call('POST', '/api/quota/snapshots', { snaps: [snap('agy', 'five_hour', -1)] });
+  assert.equal(await beat(laptop), undefined);
+  assert.equal(await why(auto.id), null);
+  const running = await beat(mini);
+  assert.deepEqual([running.id, running.vendor, running.result], [auto.id, 'agy', null]);
+  assert.match(await why(pinned.id), /Claude \(second\)/);
+  await call('POST', `/api/tasks/${auto.id}/cancel`);
+  await call('POST', `/api/tasks/${pinned.id}/cancel`);
+});

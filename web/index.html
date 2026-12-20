@@ -1340,7 +1340,7 @@ function work(rows) {
   const took = did.length ? rows.at(-1).at - rows[0].at : 0;
   return { k, cls: '', html: `<details class="work" data-w="${k}"${openWork.has(k) ? ' open' : ''}><summary><span>${label}</span>${took >= 2 ? `<span class="wt">${dur(took)}</span>` : ''}${ICON('chev').replace('"ic"', '"ic chev"')}</summary><div class="steps">${steps.map((s) => s.html).join('')}</div></details>` };
 }
-const NOW_DOING = { queued: 'Waiting for a free Mac', running: 'Working', testing: 'Running the tests', reviewing: 'Getting a second opinion', merging: 'Merging', deploying: 'Deploying' };
+const NOW_DOING = { queued: 'Queued', running: 'Working', testing: 'Running the tests', reviewing: 'Getting a second opinion', merging: 'Merging', deploying: 'Deploying' };
 // What you said, with Copy beside it under the pointer.
 const mine = (k, text, shut = false) => (raw.set(k, text), `<div class="mine"><button type="button" class="cp" data-cp="${k}" data-as-is aria-label="Copy this message" title="Copy">${ICON('copy')}</button><div class="you${shut ? ' clip' : ''}">${markdown.typed(text)}</div></div>`);
 function bubble(k, text, atts) {
@@ -1369,10 +1369,16 @@ function waitingBubble(t, m) {
 let outbox = [], outKey = 0;
 const unsent = (id) => [...lastMessages.filter((m) => m.kind !== 'side' && (m.state === 'pending' || m.delivering)), ...outbox.filter((m) => m.task === id)];
 // What a live task is doing: a word for it, or what it waits for from you. Other scripts add to it (control.js, follow.js).
-// A queued task only waits for a Mac when the daemon says so; otherwise one picks it up within seconds.
+function queueLabel(result) {
+  if (!result?.startsWith('waiting: ')) return { word: 'Starting', detail: '' };
+  const why = result.slice('waiting: '.length), prefix = 'Quota · ';
+  if (why.startsWith(prefix)) return { word: 'Waiting for quota', detail: why.slice(prefix.length) };
+  if (why.startsWith('all subscriptions red')) return { word: 'Waiting for quota', detail: 'Retries automatically after reset' };
+  return { word: 'Queued', detail: why };
+}
 function nowDoing(t, approvals) {
   if (approvals.length) return { wait: 'Waiting for your OK' };
-  return { word: t.status === 'queued' && !(t.result || '').startsWith('waiting: ') ? 'Starting' : NOW_DOING[t.status] || 'Working' };
+  return { word: t.status === 'queued' ? queueLabel(t.result).word : NOW_DOING[t.status] || 'Working' };
 }
 function doingHTML(t, approvals) {
   const d = nowDoing(t, approvals);
@@ -1384,7 +1390,7 @@ function doingHTML(t, approvals) {
 function procLine(t, u, k, now) {
   let label = now;
   if (now) {
-    const words = u.parts.findLast((e) => e.kind === 'text'), why = t.status === 'queued' && (t.result || '').startsWith('waiting: ') ? t.result.slice(9) : '';
+    const words = u.parts.findLast((e) => e.kind === 'text'), why = t.status === 'queued' ? queueLabel(t.result).detail : '';
     const line = why || (words ? words.text.trim().split('\n')[0].replace(/[*`#]/g, '').slice(0, 200) : '');
     if (line) label += `<span${why ? ' class="why"' : ''}>· ${esc(line)}</span>`;
   } else {

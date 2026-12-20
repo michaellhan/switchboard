@@ -111,7 +111,7 @@ export function route(
       pick = resolve(ref === 'claude.deep' ? 'claude.default' : ref, cfg, 'api');
       reasons.push(`all subscriptions red: API overflow ($${overflowLeftUsd.toFixed(2)} left this month)`);
     } else {
-      reasons.push('all subscriptions red and overflow is off or spent: queue until the first reset');
+      reasons.push('No subscription has enough quota for this task. Switchboard will retry automatically.');
     }
   }
 

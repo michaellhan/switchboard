@@ -207,7 +207,7 @@ final class Multi: ObservableObject {
     }
 
     private static let doing = [
-        "queued": "Waiting for a free Mac", "running": "Working", "testing": "Running the tests",
+        "queued": "Queued", "running": "Working", "testing": "Running the tests",
         "reviewing": "Getting a second opinion", "merging": "Merging", "deploying": "Deploying",
     ]
 
@@ -217,7 +217,7 @@ final class Multi: ObservableObject {
         switch r.state {
         case "waiting": return "Not started yet"
         case "working":
-            if status == "queued" { return "Waiting for a free Mac" }
+            if status == "queued" { return "Queued" }
             if chosen { return doing[status] ?? "Working" }
             return status == "testing" ? "Running the tests" : "Working on it"
         case "ready": return "Ready, not merged"

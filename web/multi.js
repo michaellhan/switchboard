@@ -97,7 +97,7 @@
   // How one attempt, part or step stands, in a few words.
   function stateOf(r, chosen) {
     if (r.state === 'waiting') return 'Not started yet';
-    if (r.state === 'working') return r.status === 'queued' ? 'Waiting for a free Mac' : chosen ? doing(r.status) : r.status === 'testing' ? 'Running the tests' : 'Working on it';
+    if (r.state === 'working') return r.status === 'queued' ? 'Queued' : chosen ? doing(r.status) : r.status === 'testing' ? 'Running the tests' : 'Working on it';
     if (r.state === 'ready') return 'Ready, not merged';
     if (r.state === 'empty') return 'Changed nothing';
     if (r.state === 'done') return r.n ? 'In the combined change' : STATUS[r.status] || r.status; // r.n: a split's part
@@ -147,7 +147,7 @@
       p.state === 'gone' && !v.integration.task && p.task ? `<button type="button" class="quiet" onclick="multiRetry(${v.parent},${p.n})">Retry this part</button>` : '');
     const it = v.integration;
     const together = line(it, 'Put together and checked as one change',
-      it.state === 'waiting' ? (n ? 'Starts when every part is done' : 'After the parts') : `${by(it)}${it.state === 'working' ? (it.status === 'queued' ? 'Waiting for a free Mac' : doing(it.status)) : stateOf(it)}${it.state === 'gone' && it.why ? `: ${esc(it.why)}` : ''}`);
+      it.state === 'waiting' ? (n ? 'Starts when every part is done' : 'After the parts') : `${by(it)}${it.state === 'working' ? (it.status === 'queued' ? 'Queued' : doing(it.status)) : stateOf(it)}${it.state === 'gone' && it.why ? `: ${esc(it.why)}` : ''}`);
     const plan = v.planner ? line(v.planner, 'Plan', `${by(v.planner)}${v.planner.state === 'working' ? 'Working out the parts' : v.reason ? esc(v.reason) : stateOf(v.planner)}`) : '';
     const canDrop = ['planning', 'parts', 'integrating', 'held'].includes(v.phase) && !(it.task && ['merging', 'deploying'].includes(it.status));
     const head = para(t.result, 0), tail = v.phase === 'done' ? para(t.result, -1) : '';

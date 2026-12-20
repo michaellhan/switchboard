@@ -342,6 +342,38 @@ export function busyReason(q: Task, live: any[]): string | null {
   return `${able.map((w) => w.paused ? `${w.host} is paused` : `${w.host} is busy${BUSY[w.busy] ? ` (${BUSY[w.busy]})` : ''}`).join('; ')}: it starts when ${able.length > 1 ? 'one has' : 'it has'} room${other}`;
 }
 
+const resetTime = new Intl.DateTimeFormat('en-US', {
+  weekday: 'short', hour: 'numeric', minute: '2-digit', timeZoneName: 'short',
+});
+
+/** Auto routing found no subscription on this worker. Consider every eligible idle device so the explanation
+ *  doesn't change with the order of heartbeats. A login has to clear ALL its blocking windows. */
+function quotaWait(q: Task, live: any[], pin: string | null, host: string): string | null {
+  const eligible = live.filter((w) => (!pin || pin === w.host) && !w.paused && !needsMac(q, w) && canTake(q, w) && roomFor(q, w));
+  const cfg = loadCfg(), snaps = store.latest(), t = now();
+  const resets: { at: number; label: string }[] = [];
+  let hasSubscription = false, mayHaveRoom = !!cfg.overflow?.enabled;
+  for (const vendor of VENDORS) {
+    const accounts = eligible.filter((w) => w.vendors.includes(vendor)).flatMap((w) => accountsOf(vendor, w));
+    if (!accounts.length) continue;
+    hasSubscription = true;
+    for (const a of judgeVendor(vendor, snaps, cfg, t, { accounts }).accounts ?? []) {
+      if (a.state !== 'red') mayHaveRoom = true;
+      const blocked = a.windows.filter((w) => !w.stale && w.state === 'red');
+      if (!blocked.length || blocked.some((w) => w.resetsAt == null)) continue;
+      const at = Math.max(...blocked.map((w) => w.resetsAt!));
+      const label = VENDOR_NAME[vendor] + (a.account === MAIN ? '' : ` (${a.account})`);
+      resets.push({ at, label });
+    }
+  }
+  if (!hasSubscription) return 'No subscription agent is signed in on a compatible device';
+  // Another worker may already have quota. Let it claim the task without showing a spurious wait.
+  if (mayHaveRoom && eligible.some((w) => w.host !== host && planFor(q, w).pick)) return null;
+  const next = resets.sort((a, b) => a.at - b.at || a.label.localeCompare(b.label))[0];
+  const detail = next ? `${next.label} resets ${resetTime.format(next.at * 1000)}` : 'Not enough quota for this task';
+  return `Quota · ${detail} · Retrying automatically`;
+}
+
 // --- which Mac ---------------------------------------------------------------
 // The address each worker checks in from, so a request from the same address is known to come from that Mac.
 const hostAt = new Map<string, string>();
@@ -550,24 +582,20 @@ function heartbeat(b: any) {
     else if (!why && q.result?.startsWith('waiting: ') && / (is (busy|paused|off or asleep)|can no longer run this task|are off or asleep|any more: add it in Quota)/.test(q.result)) tasks.update(q.id, { result: null }, t);
   }
   if (me.paused) return extra;
-  const repos = new Set<string>(b.repos ?? []);
   for (const q of tasks.queued()) {
-    if (!roomFor(q, me) || notOnServer(q, me) || needsMac(q, me)) continue;
+    if (!roomFor(q, me) || needsMac(q, me)) continue;
     if (q.repoMode === 'ask') continue; // waiting for the user to say which project
-    if (!hasRepos(q, repos)) continue;
-    if (q.tools.length && !q.tools.every((c) => (b.connectors ?? []).includes(c))) continue;
-    if (q.taskClass === 'ios' && !b.xcode) continue;
+    if (!canTake(q, me)) continue;
     const pin = workHost(q) ?? pinnedTo(q);
-    if (!hasLogin(q, me)) continue;
     const there = !pin && q.host && q.host !== host ? allWorkers.find((x) => x.host === q.host && now() - x.seenAt < 120) ?? null : null;
-    if (q.hostChosen && !canTake(q, me)) continue;
     if (pin ? pin !== host : there && readyFor(q, there)) continue; // prefer the previous worker only while it can start
     if (!pin && serverTakes(q, host, me)) continue;
     // A session stays with the vendor that holds it when that vendor can run at all.
     let d = q.sessionId && q.vendor && !q.vendorPin && !q.tools.length ? planFor({ ...q, vendorPin: q.vendor }, me) : planFor(q, me);
     if (!d.pick && q.sessionId && !q.vendorPin) d = planFor(q, me);
     if (!d.pick) {
-      const why = `waiting: ${d.reasons.at(-1) ?? 'no vendor available'}`;
+      const reason = q.vendorPin || q.tools.length ? d.reasons.at(-1) ?? 'no vendor available' : quotaWait(q, live, pin, host);
+      const why = reason ? `waiting: ${reason}` : null;
       if (q.result !== why) tasks.update(q.id, { result: why }, t);
       continue;
     }
@@ -1159,9 +1187,10 @@ async function handleTasks(req: IncomingMessage, res: ServerResponse, p: string,
     const b = await json(), v = String(b.vendor);
     if (!VENDORS.includes(v as Vendor)) { send(res, 400, { error: 'bad vendor' }); return true; }
     const account = okAccount(b.account) ? b.account : MAIN;
-    // A task hit this account's limit: treat it as red for an hour, unless the vendor already said when the limit lifts.
-    const known = store.latest().find((s) => s.vendor === v && accountOf(s) === account && s.window === 'limit_hit');
-    if (!(known?.resetsAt && known.resetsAt > t + 3600)) store.addSnapshot({ vendor: v as Vendor, window: 'limit_hit', usedPct: 100, resetsAt: t + 3600, durationMins: 60, observedAt: t, source: 'task', account });
+    // A task hit this account's limit: treat it as red for an hour, unless a live reading already says when it lifts.
+    const known = store.latest().some((s) => s.vendor === v && accountOf(s) === account
+      && s.usedPct === 100 && s.resetsAt != null && s.resetsAt > t);
+    if (!known) store.addSnapshot({ vendor: v as Vendor, window: 'limit_hit', usedPct: 100, resetsAt: t + 3600, durationMins: 60, observedAt: t, source: 'task', account });
     send(res, 200, { ok: true });
     return true;
   }
