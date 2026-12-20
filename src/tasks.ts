@@ -9,6 +9,9 @@ export type TaskStatus =
 export const ACTIVE: TaskStatus[] = ['running', 'testing', 'reviewing', 'merging', 'deploying'];
 export const FINAL: TaskStatus[] = ['merged', 'deployed', 'deploy_failed', 'pr_open', 'not_merged', 'done_local', 'answered', 'no_changes', 'failed', 'cancelled'];
 
+/** Endings that show as unread until the task is opened: all but one the user cancelled themselves. */
+export const UNREAD: TaskStatus[] = [...FINAL.filter((s) => s !== 'cancelled'), 'held'];
+
 export interface Task {
   id: number;
   createdAt: number;
@@ -52,6 +55,8 @@ export interface Task {
   parent: number | null; // the task this one is a step of (a race's contender, a split's part); such tasks stay out of the list
   group: string | null;  // race or split: this task stands for several child tasks (src/features/multi.ts)
   startedBy: number | null; // the task whose agent started this one (it is a task of its own, in the list)
+  /** It finished (or stopped and needs the user) since the user last opened it: lists show a dot until they do. */
+  unread: boolean;
 }
 
 export interface Usage { secs: number; tokensIn: number; tokensOut: number; usd: number }
@@ -110,6 +115,7 @@ const row = (r: any): Task => ({
   usage: r.secs || r.tokens_in || r.tokens_out || r.usd ? { secs: Math.round((r.secs ?? 0) * 10) / 10, tokensIn: r.tokens_in ?? 0, tokensOut: r.tokens_out ?? 0, usd: r.usd ?? 0 } : null,
   diffStat: safeObj(r.diff_stat),
   parent: r.parent ?? null, group: r.grp ?? null, startedBy: r.started_by ?? null,
+  unread: !!r.unread,
 });
 const safeObj = (s: any) => { try { return s ? JSON.parse(s) : null; } catch { return null; } };
 const safeAtts = (s: any): Att[] => { try { const j = JSON.parse(s ?? '[]'); return Array.isArray(j) ? j.filter((a) => a && Number.isInteger(a.id)) : []; } catch { return []; } };
@@ -171,7 +177,8 @@ export class Tasks {
     // logged: the message is in the task's log, so the agent has it. takes: how often a worker was given it.
     try { this.db.exec('ALTER TABLE messages ADD COLUMN logged INTEGER NOT NULL DEFAULT 0'); this.db.exec("UPDATE messages SET logged=1 WHERE state='sent'"); } catch {}
     try { this.db.exec('ALTER TABLE messages ADD COLUMN takes INTEGER NOT NULL DEFAULT 0'); } catch {}
-    for (const col of ['parent INTEGER', 'grp TEXT', 'account TEXT', 'host_pin TEXT', 'was TEXT', 'account_pin TEXT', 'branch_pushed INTEGER NOT NULL DEFAULT 0', 'started_by INTEGER', "also TEXT NOT NULL DEFAULT '[]'"]) { try { this.db.exec(`ALTER TABLE tasks ADD COLUMN ${col}`); } catch {} }
+    for (const col of ['parent INTEGER', 'grp TEXT', 'account TEXT', 'host_pin TEXT', 'was TEXT', 'account_pin TEXT', 'branch_pushed INTEGER NOT NULL DEFAULT 0', 'started_by INTEGER', "also TEXT NOT NULL DEFAULT '[]'",
+      'unread INTEGER NOT NULL DEFAULT 0']) { try { this.db.exec(`ALTER TABLE tasks ADD COLUMN ${col}`); } catch {} }
   }
 
   create(t: { repo: string; repoMode?: RepoMode; also?: string[]; prompt: string; taskClass: string; vendorPin?: string | null; modelPin?: string | null; accountPin?: string | null; effort?: string | null; mode?: Mode; modeAuto?: boolean; tools?: string[]; attachments?: Att[]; parent?: number | null; startedBy?: number | null }, now: number): Task {
@@ -315,6 +322,8 @@ export class Tasks {
   update(id: number, patch: Partial<Task>, now: number) {
     const sets: string[] = ['updated_at=?'];
     const vals: any[] = [now];
+    // Reaching an ending the user should look at makes it unread, once per ending (not again when the same status is set twice).
+    if (patch.status && UNREAD.includes(patch.status)) { sets.push('unread=CASE WHEN status=? THEN unread ELSE 1 END'); vals.push(patch.status); }
     for (const [k, v] of Object.entries(patch)) {
       const c = COLS[k];
       if (!c) continue;
@@ -322,6 +331,11 @@ export class Tasks {
       vals.push(typeof v === 'boolean' ? Number(v) : Array.isArray(v) ? JSON.stringify(v) : v ?? null);
     }
     this.db.prepare(`UPDATE tasks SET ${sets.join(',')} WHERE id=?`).run(...vals, id);
+  }
+
+  /** The user opened it: it is no longer unread. */
+  markSeen(id: number) {
+    this.db.prepare('UPDATE tasks SET unread=0 WHERE id=? AND unread=1').run(id);
   }
 
   // Atomically move a queued task to running for a host; false if someone else got it.

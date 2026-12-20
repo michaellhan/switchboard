@@ -27,6 +27,34 @@ test('tasks: claim is atomic and stale tasks are held', () => {
   assert.equal(t.get(a.id)?.status, 'held');
 });
 
+test('tasks: a finished task is unread until it is opened, and again after it finishes again', () => {
+  const t = new Tasks(new Store(':memory:').db);
+  const a = t.create({ repo: 'sites/website', prompt: 'x', taskClass: 'feature' }, 100);
+  assert.equal(t.get(a.id)?.unread, false);
+  t.update(a.id, { status: 'running' }, 101);
+  assert.equal(t.get(a.id)?.unread, false);
+  t.update(a.id, { status: 'merged' }, 110);
+  assert.equal(t.get(a.id)?.unread, true);
+  t.markSeen(a.id);
+  assert.equal(t.get(a.id)?.unread, false);
+  t.update(a.id, { status: 'merged', result: 'same ending again' }, 120); // not a new ending
+  assert.equal(t.get(a.id)?.unread, false);
+  t.update(a.id, { pinned: true }, 130);
+  assert.equal(t.get(a.id)?.unread, false);
+  t.update(a.id, { status: 'running' }, 140);
+  t.update(a.id, { status: 'answered' }, 150);
+  assert.equal(t.get(a.id)?.unread, true);
+  assert.equal(t.search({}).tasks[0].unread, true);
+  t.markSeen(a.id);
+  t.update(a.id, { status: 'running' }, 151); // runs and finishes again in the same second it was read
+  t.update(a.id, { status: 'answered' }, 151);
+  assert.equal(t.get(a.id)?.unread, true);
+  t.markSeen(a.id);
+  t.update(a.id, { status: 'queued' }, 160);
+  t.update(a.id, { status: 'cancelled' }, 170); // the user stopped it: nothing new to read
+  assert.equal(t.get(a.id)?.unread, false);
+});
+
 test('tasks: approvals are decided once', () => {
   const t = new Tasks(new Store(':memory:').db);
   const a = t.create({ repo: 'r', prompt: 'x', taskClass: 'feature' }, 1);

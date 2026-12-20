@@ -293,6 +293,7 @@ struct PhoneTasksHome: View {
                         .multilineTextAlignment(.leading)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     HStack(spacing: 5) {
+                        if store.isUnread(t) { UnreadDot(size: Zoom.fit(9)) }
                         if t.pinned {
                             Image(systemName: "pin.fill")
                                 .font(.ui(10))
@@ -638,14 +639,16 @@ struct Sidebar: View {
             // only what wants attention (running, waiting on you, failed); the rest of the status is in the tooltip.
             let needs = store.needsYou(t.id)
             let lit = needs || t.isLive || ["failed", "deploy_failed"].contains(t.status)
+            let unread = store.isUnread(t) && current != .task(t.id)
             let status = "\(Multi.tag(t))\(needs ? "Needs you" : Names.status[t.status] ?? t.status) · \(t.place) · \(When.ago(t.updatedAt, now: now))"
             HStack(spacing: 8) {
                 Group {
                     if lit { Lamp(color: needs ? Theme.warn : Tint.task(t), live: needs || (t.isLive && t.status != "queued"), size: 7) }
                 }
                 .frame(width: 7)
-                Text(t.title).font(.ui(13)).foregroundStyle(Theme.text).lineLimit(1)
+                Text(t.title).font(.ui(13, weight: unread ? .semibold : .regular)).foregroundStyle(Theme.text).lineLimit(1)
                 Spacer(minLength: 4)
+                if unread { UnreadDot(size: Zoom.fit(7)) }
                 AutomationBadge(task: t.id)
                 Text(When.short(t.updatedAt, now: now))
                     .font(.ui(11).monospacedDigit())
@@ -682,6 +685,16 @@ struct Sidebar: View {
         // A race's attempts or a split's parts, while it is unfolded.
         MultiSubRows(task: t, showing: current, go: go)
         }
+    }
+}
+
+/// A task finished since you last opened it.
+private struct UnreadDot: View {
+    let size: CGFloat
+    var body: some View {
+        Circle().fill(Color.blue).frame(width: size, height: size)
+            .accessibilityLabel("Unread")
+            .help("Finished since you last looked")
     }
 }
 

@@ -56,6 +56,11 @@ final class Store: ObservableObject {
     @Published private(set) var loadingMore = false
     /// Prompts kept to use again (the composers' "/" menu).
     @Published private(set) var prompts: [SavedPrompt] = []
+    /// Tasks read here, each with the count of reads so far at the time. A list asked for before a read may still say
+    /// the task is unread; `markRead(in:since:)` corrects only those, so a later ending shows its dot again. Not
+    /// timestamps: an ending can fall in the same second as the read.
+    private var readSeq = 0
+    private var readAt: [Int: Int] = [:]
     /// Approvals and questions answered here: their cards go at the tap, before the daemon has heard, and a list
     /// that was already on its way doesn't bring them back.
     private var goneApprovals: Set<Int> = []
@@ -312,16 +317,17 @@ final class Store: ObservableObject {
     func refresh() async {
         guard configured else { return }
         do {
-            let key = filterKey, filtered = filtering
+            let key = filterKey, filtered = filtering, since = readSeq
             async let s: StateResp = request("/api/state")
             async let t: TasksResp = request("/api/tasks?limit=60")
             async let f: TasksResp? = filtered ? request(listPath()) : nil
             let (ns, nt, nf) = try await (s, t, f)
             state = ns
             Notifier.shared.watch(nt, state: ns)
-            tasks = withoutGone(nt)
+            tasks = withoutGone(markRead(in: nt, since: since))
             // A filter that changed while this was on its way has its own request coming.
-            if filtered, key == filterKey { found = nf }
+            if filtered, key == filterKey { found = nf.map { markRead(in: $0, since: since) } }
+            readAt = readAt.filter { $0.value > since } // the daemon's answer covers the rest
             error = nil
             Task { await openDoor() }
         } catch is CancellationError {
@@ -352,14 +358,14 @@ final class Store: ObservableObject {
         // Pinned tasks ride along on the first page whatever their age, so they don't mark where it ends.
         let all = listed
         guard let last = (all.filter { !$0.pinned }.map(\.id).min() ?? all.map(\.id).min()) else { return }
-        let key = filterKey
+        let key = filterKey, since = readSeq
         loadingMore = true
         defer { loadingMore = false }
         do {
             let next: TasksResp = try await request(listPath(before: last))
             guard key == filterKey else { return }
             let have = Set(older.map(\.id))
-            older += next.tasks.filter { !have.contains($0.id) }
+            older += markRead(in: next, since: since).tasks.filter { !have.contains($0.id) }
             olderMore = next.more
         } catch {
             self.error = error.localizedDescription
@@ -559,9 +565,45 @@ final class Store: ObservableObject {
     }
 
     func detail(_ task: Int, after: Int) async throws -> TaskDetail {
-        let d: TaskDetail = try await request("/api/tasks/\(task)?after=\(after)")
+        // Read only when it is on a screen: a minimized or hidden window keeps polling, and that mustn't clear the dot.
+        let looking = Self.onScreen
+        let d: TaskDetail = try await request("/api/tasks/\(task)?after=\(after)\(looking ? "&seen=1" : "")")
+        if looking { read(task) }
         Surfaces.shared.viewed(d)
         return d
+    }
+
+    /// Whether the app is where you can see it: in front on a phone; on a Mac, a window that isn't minimized and is
+    /// at least partly showing.
+    private static var onScreen: Bool {
+        #if os(iOS)
+        UIApplication.shared.applicationState == .active
+        #else
+        NSApp.windows.contains { MenuBar.ordinary($0) && $0.isVisible && !$0.isMiniaturized && $0.occlusionState.contains(.visible) }
+        #endif
+    }
+
+    /// Finished since you last looked: lists show a blue dot.
+    func isUnread(_ t: TaskItem) -> Bool { t.unread }
+
+    /// The daemon was told it is read (detail with seen=1): the lists here say so too, at once, and a list that was
+    /// already on its way can't bring the dot back.
+    private func read(_ task: Int) {
+        readSeq += 1
+        readAt[task] = readSeq
+        // Only a list that shows it unread changes: this runs on every poll of an open task.
+        let has = { (list: [TaskItem]) in list.contains { $0.id == task && $0.unread } }
+        let clear = { (list: inout [TaskItem]) in for i in list.indices where list[i].id == task { list[i].unread = false } }
+        if var t = tasks, has(t.tasks) { clear(&t.tasks); tasks = t }
+        if var f = found, has(f.tasks) { clear(&f.tasks); found = f }
+        if has(older) { clear(&older) }
+    }
+
+    /// A list asked for when the count of reads was `since`: tasks read after that are read, whatever it says.
+    private func markRead(in r: TasksResp, since: Int) -> TasksResp {
+        var r = r
+        for i in r.tasks.indices where r.tasks[i].unread && (readAt[r.tasks[i].id] ?? 0) > since { r.tasks[i].unread = false }
+        return r
     }
 
     func refreshQuota() async {

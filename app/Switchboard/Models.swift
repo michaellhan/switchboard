@@ -300,6 +300,9 @@ struct TaskItem: Decodable, Identifiable, Hashable {
     let named: String?
     let pinned: Bool
     let archived: Bool
+    /// It finished (or stopped and needs you) since you last opened it; the daemon clears it when you do.
+    /// Set to false here when it is read, so the dot goes before the list is fetched again.
+    var unread: Bool
     /// The files sent with the first prompt.
     let attachments: [Attachment]
     let usage: Usage?
@@ -331,7 +334,7 @@ struct TaskItem: Decodable, Identifiable, Hashable {
         case repoMode, also
         case id, createdAt, updatedAt, repo, prompt, taskClass, vendorPin, modelPin, accountPin, workHostAgents, status, host, vendor, model, branch, result, url
         case sentMode = "mode", sentTools = "tools", sideSession, modeAuto
-        case named = "title", pinned, archived, attachments, usage, diffStat, effort, parent, group
+        case named = "title", pinned, archived, unread, attachments, usage, diffStat, effort, parent, group
     }
 
     init(from decoder: Decoder) throws {
@@ -362,6 +365,7 @@ struct TaskItem: Decodable, Identifiable, Hashable {
         named = (try? c.decodeIfPresent(String.self, forKey: .named)) ?? nil
         pinned = flag(c, .pinned)
         archived = flag(c, .archived)
+        unread = flag(c, .unread)
         modeAuto = flag(c, .modeAuto)
         attachments = (try? c.decodeIfPresent([Attachment].self, forKey: .attachments)) ?? []
         usage = (try? c.decodeIfPresent(Usage.self, forKey: .usage)) ?? nil
@@ -399,7 +403,7 @@ struct Approval: Codable, Identifiable, Hashable {
 }
 
 struct TasksResp: Decodable {
-    let tasks: [TaskItem]
+    var tasks: [TaskItem]
     let workers: [Worker]
     var approvals: [Approval]
     /// Questions agents are waiting on (Control.swift); older daemons send none.

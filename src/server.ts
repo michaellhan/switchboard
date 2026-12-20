@@ -910,6 +910,8 @@ async function handleTasks(req: IncomingMessage, res: ServerResponse, p: string,
     if (!task) { send(res, 404, { error: 'no such task' }); return true; }
     const action = m[2];
     if (req.method === 'GET' && !action) {
+      // seen=1: the task is open on a screen someone is looking at (a hidden window's polling leaves it unread).
+      if (task.unread && url.searchParams.get('seen') === '1') { tasks.markSeen(id); task.unread = false; }
       const after = Number(url.searchParams.get('after') ?? 0);
       const approvals = store.db.prepare('SELECT * FROM approvals WHERE task_id=? ORDER BY id').all(id);
       const events = (tasks.events(id, after) as any[]).map((e) => { if (e.kind !== 'user') return shapeEvent(e); const x = splitAtts(e.text); return x.attachments.length ? { ...e, ...x } : e; });
