@@ -351,7 +351,7 @@ struct ComposeView: View {
         VStack(alignment: .leading, spacing: 8) {
             AttachmentTray(uploads: uploads)
             SuggestionList(suggest: suggest) { take($0) }
-            // Return runs it on a Mac (Option-Return for a new line); on an iPhone Return is a new line and the button runs it.
+            // Return runs it on a Mac (Shift- or Option-Return for a new line); on an iPhone Return is a new line and the button runs it.
             TextField(hearing ? "Listening…" : "Fix the nav overlap on the website's mobile menu…", text: $prompt, axis: .vertical)
                 .lineLimit(Self.lines)
                 .textFieldStyle(.plain)
@@ -361,6 +361,7 @@ struct ComposeView: View {
                 .padding(.top, 2)
                 .accessibilityLabel("What should get done?")
                 .suggestionKeys(suggest, text: $prompt)
+                .newlineKeys()
                 #if os(macOS)
                 .onSubmit {
                     typing = true

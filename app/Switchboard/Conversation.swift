@@ -512,6 +512,7 @@ struct ReplyBox: View {
                         .padding(.top, 2)
                         .accessibilityLabel("Message this session")
                         .suggestionKeys(suggest, text: $draft)
+                        .newlineKeys()
                         #if os(macOS)
                         .onSubmit {
                             typing = true
@@ -861,6 +862,7 @@ struct SideChat: View {
                     .focused($typing)
                     .padding(.vertical, 6)
                     .accessibilityLabel("Ask a side question")
+                    .newlineKeys()
                     #if os(macOS)
                     .onSubmit {
                         typing = true

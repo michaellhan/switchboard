@@ -110,10 +110,13 @@ test('a page: its <main> is the content when it has one, and the title falls bac
 });
 
 test('a page built to be slow to read is still read quickly', () => {
-  const t0 = Date.now();
+  // CPU time, not the clock: with the whole suite running on a small machine most of the clock is spent waiting
+  // for a turn. Backtracking would take minutes of CPU here; reading these in one pass takes about two seconds.
+  const c0 = process.cpuUsage();
   for (const bad of ['<a "'.repeat(200000), '<!--'.repeat(200000), '<title'.repeat(150000), `<pre>${' '.repeat(1_000_000)}x</pre>`, `${'<a href=x>'.repeat(50000)}x${'</a>'.repeat(50000)}`,
     `<ul>${'<li>item '.repeat(50000)}`, '<div '.repeat(200000), '&'.repeat(500000), `<p>${'<'.repeat(500000)}`]) htmlToText(bad);
-  assert.ok(Date.now() - t0 < 5000, `took ${Date.now() - t0} ms`);
+  const c = process.cpuUsage(c0), ms = Math.round((c.user + c.system) / 1000);
+  assert.ok(ms < 5000, `took ${ms} ms of CPU`);
 });
 
 test('GitHub links: issues, pull requests and discussions are recognised and written out from gh\'s answer', () => {

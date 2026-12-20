@@ -180,7 +180,7 @@ const letter = (c: number) => (c | 32) >= 97 && (c | 32) <= 122;
 
 function walk(s: string, base?: string): { text: string; main: string; title: string; og: string; h1: string } {
   const n = s.length, parts: string[] = [];
-  let i = 0, len = 0, tail = '', pre = 0, title = '', og = '', h1 = '', h1At = -1;
+  let i = 0, at = 0, len = 0, tail = '', pre = 0, title = '', og = '', h1 = '', h1At = -1;
   let skip: { name: string; depth: number } | null = null;
   let link: { href: string; at: number; len: number; tail: string } | null = null;
   let mainAt = -1, mainEnd = -1, artAt = -1, artEnd = -1, arts = 0;
@@ -200,13 +200,15 @@ function walk(s: string, base?: string): { text: string; main: string; title: st
     if (!link) return;
     const l = link, raw = parts.slice(l.at).join(''), label = raw.replace(/\s+/g, ' ').trim();
     link = null;
-    const href = l.href && !l.href.startsWith('#') ? abs(l.href) : '';
-    if (!label || !href || href === label || label.length > 300 || raw.includes('\n\n')) return;
+    if (!label || label.length > 300 || raw.includes('\n\n')) return;
+    const href = l.href && !l.href.startsWith('#') ? abs(l.href) : ''; // after the cheap checks: a URL is dear
+    if (!href || href === label) return;
     parts.length = l.at; len = l.len; tail = l.tail;
     put(`${/^\s/.test(raw) && len && !/\s$/.test(tail) ? ' ' : ''}[${label}](${href})`);
   };
   while (i < n) {
-    const lt = s.indexOf('<', i);
+    // A '<' that starts no tag is text: the search goes on past it, and the text is said in one piece.
+    const lt = s.indexOf('<', Math.max(at, i));
     if (lt < 0) { say(s.slice(i)); break; }
     const c = s.charCodeAt(lt + 1);
     if (c === 33) { // <!-- a comment -->, <!doctype>
@@ -215,7 +217,7 @@ function walk(s: string, base?: string): { text: string; main: string; title: st
       i = e < 0 ? n : e + (s.startsWith('<!--', lt) ? 3 : 1);
       continue;
     }
-    if (!(letter(c) || (c === 47 && letter(s.charCodeAt(lt + 2))))) { say(s.slice(i, lt + 1)); i = lt + 1; continue; }
+    if (!(letter(c) || (c === 47 && letter(s.charCodeAt(lt + 2))))) { at = lt + 1; continue; }
     say(s.slice(i, lt));
     // To the end of the tag, minding quotes, as a browser does.
     let j = lt + 1, q = 0;

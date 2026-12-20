@@ -81,7 +81,7 @@ before(async () => {
   proc = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', 'src/server.ts'], {
     env: { ...process.env, SB_DATA: dir, SB_PORT: String(PORT), SB_HOSTS: '127.0.0.1', SB_TOKEN: TOKEN, SB_NO_POLL: '1', SB_BRAIN_SYNC: '', SB_NTFY_TOPIC: '' }, stdio: 'ignore',
   });
-  for (let i = 0; i < 50; i++) { try { await fetch(URL_ + '/api/state'); return; } catch { await new Promise((r) => setTimeout(r, 100)); } }
+  for (let i = 0; i < 300 && proc.exitCode === null; i++) { try { await fetch(URL_ + '/api/state'); return; } catch { await new Promise((r) => setTimeout(r, 100)); } }
   throw new Error('daemon did not start');
 });
 after(() => { proc.kill(); rmSync(dir, { recursive: true, force: true }); });

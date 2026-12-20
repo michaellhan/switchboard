@@ -171,7 +171,7 @@ struct MemoryView: View {
     @ViewBuilder private func row(_ n: MemoryNote) -> some View {
         if editing == n.id {
             VStack(alignment: .trailing, spacing: 8) {
-                TextField("Note", text: $draft, axis: .vertical).lineLimit(2...6).noteField()
+                TextField("Note", text: $draft, axis: .vertical).lineLimit(2...6).noteField().newlineKeys()
                 HStack(spacing: 8) {
                     Button("Cancel") { editing = nil }.buttonStyle(QuietButton())
                     Button("Save") {
@@ -294,6 +294,7 @@ private struct AddNote: View {
                 text: $text, axis: .vertical)
                 .lineLimit(2...5)
                 .noteField()
+                .newlineKeys()
             HStack(spacing: 10) {
                 Toggle(isOn: $pin) { Text("Pin it").font(.ui(.callout)) }
                     #if os(macOS)

@@ -236,6 +236,7 @@ struct JobEditor: View {
                 .lineLimit(3...10)
                 .font(.ui(.callout))
                 .autoField()
+                .newlineKeys()
                 .accessibilityLabel(placeholder)
             Flow(spacing: 2, lineSpacing: 2) {
                 ChipMenu(icon: job.repo == "none" ? "bubble.left" : "folder", text: repoLabel, selection: $job.repo) {
@@ -291,6 +292,7 @@ private struct BlankFields: View {
                     .lineLimit(1...4)
                     .font(.ui(.callout))
                     .autoField()
+                    .newlineKeys()
                     .accessibilityLabel(name)
             }
         }
