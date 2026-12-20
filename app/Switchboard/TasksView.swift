@@ -785,7 +785,6 @@ private struct QuotaStripRow: View {
     }
 }
 
-/// A step an agent can't take without you.
 /// A question or approval in the sidebar's "Needs you", as one row: what it is about and whose task. A click opens
 /// its full card in a popover beside the sidebar; answering it there takes the row away, and the popover with it.
 private struct NeedsRow<Card: View>: View {
@@ -810,8 +809,9 @@ private struct NeedsRow<Card: View>: View {
 
     var body: some View {
         Button { open.toggle() } label: {
-            HStack(spacing: 9) {
-                Lamp(color: problem == nil ? Theme.warn : Theme.bad, live: true).frame(width: 16)
+            // Laid out like a task row below: a small lamp, then the words, then whose task.
+            HStack(spacing: 8) {
+                Lamp(color: problem == nil ? Theme.warn : Theme.bad, live: true, size: 7).frame(width: 7)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(title).lineLimit(1).truncationMode(.tail)
                     if let problem {
@@ -853,6 +853,7 @@ private struct NeedsRow<Card: View>: View {
     }
 }
 
+/// A step an agent can't take without you.
 struct ApprovalCard: View {
     @EnvironmentObject var store: Store
     let approval: Approval
