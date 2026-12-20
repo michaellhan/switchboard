@@ -12,7 +12,7 @@ import { dropLogin, okLogin, readLogin, writeLogin, type Login } from './logins.
 import { MAIN } from './pace.ts';
 import { codexDriver } from './drivers/codex.ts';
 import { agyDriver } from './drivers/agy.ts';
-import { SHOWN, NO_ONE, type Driver, type RunOpts, type RunResult, type SentFile, type Asked } from './drivers/types.ts';
+import { SHOWN, NO_ONE, resetsAtFrom, type Driver, type RunOpts, type RunResult, type SentFile, type Asked } from './drivers/types.ts';
 import { asEffort, nearestEffort, agyModel, parseQuestionBlock, parseProseQuestion, stripQuestionBlock, answerMessage, noAnswer, questionRules, type Question } from './control.ts';
 import { CodexClient } from './readers/codex.ts';
 import * as G from './git.ts';
@@ -819,7 +819,7 @@ async function runScratch(r: Run, t: Task, plan: Plan) {
   await r.set({ sessionId: res.sessionId, attempts: (t.attempts ?? 0) + 1 });
   if (r.ac.signal.aborted) return r.done({});
   if (res.rateLimited) {
-    await api('POST', '/api/quota/mark-limited', { vendor: plan.vendor, account: plan.account }).catch(() => {});
+    await api('POST', '/api/quota/mark-limited', { vendor: plan.vendor, account: plan.account, resetsAt: resetsAtFrom(res.error ?? res.text, Date.now() / 1000) }).catch(() => {});
     const more = (caps.accounts[plan.vendor] ?? []).length > 1;
     return r.done({ status: 'held', result: `${plan.vendor}${more ? ` account ${plan.account ?? MAIN}` : ''} hit its usage limit; press Retry ${more ? 'to carry on with another account' : 'after a reset'}` });
   }
@@ -1018,7 +1018,7 @@ async function runTask(t: Task, plan: Plan) {
       triedAccounts.push(`${vendor}/${was}`);
       if ((caps.accounts[vendor] ?? [MAIN]).every((a) => triedAccounts.includes(`${vendor}/${a}`))) tried.push(vendor);
       r.ev('limit', `${vendor}${(caps.accounts[vendor] ?? []).length > 1 ? ` account ${was}` : ''} hit its usage limit; handing off`);
-      await api('POST', '/api/quota/mark-limited', { vendor, account: was }).catch(() => {});
+      await api('POST', '/api/quota/mark-limited', { vendor, account: was, resetsAt: resetsAtFrom(res.error ?? res.text, Date.now() / 1000) }).catch(() => {});
       const next = await api('POST', `/api/tasks/${t.id}/reroute`, { exclude: tried, excludeAccounts: triedAccounts, vendors: caps.vendors }).catch(() => null);
       if (!next?.pick) { await r.done({ status: 'held', branchPushed: await pushWorktree(), result: `all available vendors are at their limits (${triedAccounts.join(', ')}); press Retry after a reset` }); return; }
       const d = await diffAll(20000);

@@ -141,7 +141,9 @@ function masked(v: Record<Vendor, VendorVerdict>, opts: { exclude?: string[]; on
   for (const k of VENDORS) {
     const off = opts.exclude?.includes(k) || (opts.only && !opts.only.includes(k)) || (opts.pin && opts.pin !== k);
     if (off) out[k] = { ...v[k], state: 'red' };
-    else if (opts.pin === k && v[k].state === 'red') out[k] = { ...v[k], state: 'amber' }; // user insisted
+    // The user insisted, or the task's session is there: run it anyway, unless every account is at its limit and
+    // would refuse the run at once. Then it waits for a reset, or goes to another vendor.
+    else if (opts.pin === k && v[k].state === 'red' && !v[k].out) out[k] = { ...v[k], state: 'amber' };
   }
   return out;
 }
@@ -1383,10 +1385,12 @@ async function handleTasks(req: IncomingMessage, res: ServerResponse, p: string,
     const b = await json(), v = String(b.vendor);
     if (!VENDORS.includes(v as Vendor)) { send(res, 400, { error: 'bad vendor' }); return true; }
     const account = okAccount(b.account) ? b.account : MAIN;
-    // A task hit this account's limit: treat it as red for an hour, unless a live reading already says when it lifts.
+    // A task hit this account's limit: treat it as red until the reset its message named (an hour when it named
+    // none), unless a live reading already says when it lifts.
     const known = store.latest().some((s) => s.vendor === v && accountOf(s) === account
       && s.usedPct === 100 && s.resetsAt != null && s.resetsAt > t);
-    if (!known) store.addSnapshot({ vendor: v as Vendor, window: 'limit_hit', usedPct: 100, resetsAt: t + 3600, durationMins: 60, observedAt: t, source: 'task', account });
+    const r = Number(b.resetsAt), until = r > t && r <= t + 8 * 86400 ? Math.round(r) : t + 3600;
+    if (!known) store.addSnapshot({ vendor: v as Vendor, window: 'limit_hit', usedPct: 100, resetsAt: until, durationMins: Math.ceil((until - t) / 60), observedAt: t, source: 'task', account });
     send(res, 200, { ok: true });
     return true;
   }

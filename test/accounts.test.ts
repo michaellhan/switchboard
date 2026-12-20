@@ -45,6 +45,19 @@ test('accounts: one that was never read counts as unused, and one at its limit g
   assert.equal(judgeVendor('claude', [snap('claude', 'limit_hit', 100, H), snap('claude', 'limit_hit', 100, H, 'fresh')], cfg, NOW, { accounts: ['main', 'fresh'] }).state, 'red');
 });
 
+test('accounts: one that just hit its limit goes after others that are only over their pace', () => {
+  // mao's live windows look light, but a run there was refused; main is red on pace alone and can still run.
+  const snaps = [snap('claude', 'seven_day', 95, 5 * D), snap('claude', 'five_hour', 10, 2 * H, 'mao'), snap('claude', 'limit_hit', 100, 2 * H, 'mao')];
+  const v = judgeVendor('claude', snaps, cfg, NOW, { accounts: ['main', 'mao'] });
+  assert.deepEqual(v.accounts!.map((a) => [a.account, a.state, a.out]), [['main', 'red', false], ['mao', 'red', true]]);
+  assert.equal(v.out, false);
+  // A full window is a limit too; every account at one: nothing can run on the vendor until a reset.
+  const all = judgeVendor('claude', [snap('claude', 'five_hour', 100, H), snap('claude', 'limit_hit', 100, H, 'mao')], cfg, NOW, { accounts: ['main', 'mao'] });
+  assert.equal(all.out, true);
+  // Once the reset time has passed the mark no longer counts.
+  assert.equal(judgeVendor('claude', [snap('claude', 'limit_hit', 100, -60, 'mao')], cfg, NOW, { accounts: ['mao'] }).out, false);
+});
+
 test('accounts: with none named, main and any account with a reading count; one account behaves as before', () => {
   assert.equal(judgeVendor('claude', [], cfg, NOW).account, 'main');
   assert.deepEqual(judgeVendor('claude', [snap('claude', 'five_hour', 50, H, 'work')], cfg, NOW).accounts!.map((a) => a.account), ['main', 'work']);

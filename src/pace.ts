@@ -35,6 +35,7 @@ export interface AccountVerdict {
   state: State;
   windows: WindowVerdict[];
   load: number;            // the most-used live window, 0..100 (0 with no reading); what "lowest usage" compares
+  out: boolean;            // at its limit now (a run was refused, or a window is full): a run here fails at once
 }
 
 export interface VendorVerdict {
@@ -43,6 +44,7 @@ export interface VendorVerdict {
   windows: WindowVerdict[];
   account?: string;        // the account a task would get now: the one with the most room
   accounts?: AccountVerdict[]; // every account, best first
+  out?: boolean;           // every account is at its limit: nothing can run on this vendor until a reset
 }
 
 const RANK: Record<State, number> = { surplus: 0, green: 1, unknown: 2, amber: 3, red: 4 };
@@ -89,16 +91,18 @@ function judgeAccount(vendor: Vendor, account: string, snaps: Snapshot[], cfg: a
   const windows = snaps.map((s) => judgeWindow(s, cfg, now));
   const live = windows.filter((w) => !w.stale && !w.key.endsWith('.limit_hit')).map((w) => w.usedPct);
   const load = live.length ? Math.max(...live) : 0;
-  if (windows.length === 0) return { account, state: cfg.unknown_state?.[vendor] ?? 'unknown', windows, load };
+  const out = windows.some((w) => !w.stale && (w.key.endsWith('.limit_hit') || w.usedPct >= 100));
+  if (windows.length === 0) return { account, state: cfg.unknown_state?.[vendor] ?? 'unknown', windows, load, out };
   // Surplus (weekly balance about to expire) wins only when every other window is green.
   let state: State = 'green';
   for (const w of windows) state = worst(state, w.state === 'surplus' ? 'green' : w.state);
   if (state === 'green' && windows.some((w) => w.state === 'surplus')) state = 'surplus';
-  return { account, state, windows, load };
+  return { account, state, windows, load, out };
 }
 
 // Which account goes first: one whose weekly balance is about to expire, then any with room (least used first),
-// then amber, then red. A task already running on an account counts as a little use the readings don't show yet.
+// then amber, then red, and one at its limit last of all (a run there is refused at once, whatever its other
+// windows say). A task already running on an account counts as a little use the readings don't show yet.
 const BUCKET: Record<State, number> = { surplus: 0, green: 1, unknown: 1, amber: 2, red: 3 };
 const BUSY_PCT = 3;
 
@@ -107,9 +111,9 @@ const BUSY_PCT = 3;
 export function judgeVendor(vendor: Vendor, snaps: Snapshot[], cfg: any, now: number, o: { accounts?: string[]; busy?: Record<string, number> } = {}): VendorVerdict {
   const mine = snaps.filter((s) => s.vendor === vendor);
   const names = o.accounts?.length ? [...new Set(o.accounts)] : [...new Set([MAIN, ...mine.map(accountOf)])];
-  const key = (a: AccountVerdict) => BUCKET[a.state] * 1000 + a.load + BUSY_PCT * (o.busy?.[a.account] ?? 0);
+  const key = (a: AccountVerdict) => (a.out ? 4000 : BUCKET[a.state] * 1000) + a.load + BUSY_PCT * (o.busy?.[a.account] ?? 0);
   const accounts = names.map((a) => judgeAccount(vendor, a, mine.filter((s) => accountOf(s) === a), cfg, now))
     .sort((a, b) => key(a) - key(b) || Number(b.account === MAIN) - Number(a.account === MAIN) || a.account.localeCompare(b.account));
   const best = accounts[0];
-  return { vendor, state: best.state, windows: best.windows, account: best.account, accounts };
+  return { vendor, state: best.state, windows: best.windows, account: best.account, accounts, out: accounts.every((a) => a.out) };
 }

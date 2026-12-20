@@ -69,6 +69,23 @@ export interface Driver {
 // Only those quota words count: "hit the context window limit" is no limit another account would lift.
 export const RATE_LIMIT_RE = /usage limit|rate.?limit|quota (exceeded|exhausted|reached)|too many requests|\b429\b|limit reached|out of (credits|usage)|hit your (?:(?:weekly|daily|monthly|session|\d+-hour) )?(?:(?:opus|sonnet|fable|haiku|spend|usage) )?limit\b/i;
 
+/** When a limit lifts, from Claude Code's "… limit · resets 1:10am (UTC)" (unix seconds), or null when the message
+ *  names no time this can read. The time is in the zone it names (UTC, or the one this machine is in), and is the
+ *  next such time from now. */
+export function resetsAtFrom(text: string, now: number, zone = Intl.DateTimeFormat().resolvedOptions().timeZone): number | null {
+  const m = /\bresets (?:at )?(\d{1,2})(?::(\d{2}))?\s*([ap]m)\b(?:\s*\(([\w/+-]+)\))?/i.exec(text);
+  if (!m) return null;
+  const tz = m[4] ?? zone;
+  if (tz !== 'UTC' && tz !== zone) return null;
+  const h = (Number(m[1]) % 12) + (m[3].toLowerCase() === 'pm' ? 12 : 0), min = Number(m[2] ?? 0);
+  if (Number(m[1]) > 12 || min > 59) return null;
+  const d = new Date(now * 1000);
+  const at = tz === 'UTC'
+    ? Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), h, min) / 1000
+    : new Date(d.getFullYear(), d.getMonth(), d.getDate(), h, min).getTime() / 1000;
+  return at > now ? at : at + 86400;
+}
+
 export function tryJson(s: string): any {
   if (!s) return undefined;
   try { return JSON.parse(s); } catch {}
