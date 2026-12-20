@@ -29,6 +29,21 @@ export function shell(line: string, cwd: string, timeoutMs: number, env?: Record
   });
 }
 
+/** The origin URL in a checkout's .git/config, read from the file so a device with many projects starts no git
+ *  process for each. Null when it has none. */
+export function originUrl(repo: string): string | null {
+  let text = '';
+  try { text = readFileSync(join(repo, '.git', 'config'), 'utf8'); } catch { return null; }
+  let origin = false;
+  for (const raw of text.split('\n')) {
+    const line = raw.trim();
+    if (line.startsWith('[')) { origin = /^\[remote\s+"origin"\]/.test(line); continue; }
+    const m = origin ? /^url\s*=\s*(.+)$/.exec(line) : null;
+    if (m) return m[1].trim().replace(/^"(.*)"$/, '$1');
+  }
+  return null;
+}
+
 export async function hasOrigin(repo: string): Promise<boolean> {
   return (await git(repo, 'remote', 'get-url', 'origin')).code === 0;
 }

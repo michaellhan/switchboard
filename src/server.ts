@@ -16,7 +16,7 @@ import { readAgyUsage } from './readers/agy.ts';
 import { Tasks, ACTIVE, FINAL, diffFiles, attOf, type Task, type RepoMode } from './tasks.ts';
 import { classify } from './router.ts';
 import { placeOf } from './place.ts';
-import { repoRule, matchFiles } from './repos.ts';
+import { repoRule, matchFiles, cleanRemote } from './repos.ts';
 import { modelWarnings } from './models.ts';
 import { Costs } from './costs.ts';
 import { extras, isExtra, planExtra, uncensored, uncensoredFor, readKey, type UncSettings } from './extra.ts';
@@ -257,13 +257,15 @@ function planFor(t: Task, w: any, exclude: string[] = [], without: string[] = []
 const VENDOR_NAME: Record<string, string> = { claude: 'Claude', codex: 'Codex', agy: 'Antigravity' };
 /** Why no Mac can run a task pinned to this vendor in this project right now; null when one can, or when no
  *  worker has reported in lately (nothing to go on). */
-export function cannotRun(vendor: string, repo: string, repoMode: string, live: any[] = tasks.workers().filter((w) => now() - w.seenAt < 180), also: string[] = []): string | null {
+export function cannotRun(vendor: string, repo: string, repoMode: string, live: any[] = tasks.workers().filter((w) => now() - w.seenAt < 180), also: string[] = [], remotes: Record<string, string> = remotesKnown()): string | null {
   if (!VENDORS.includes(vendor as Vendor) || !live.length) return null;
   const name = VENDOR_NAME[vendor];
   const withVendor = live.filter((w) => (w.vendors ?? []).includes(vendor));
   if (!withVendor.length) return `${name} isn't signed in on any Mac right now: pick Auto or another agent`;
   const has = (w: any) => hasRepos({ repo, repoMode, also }, w.repos ?? []);
   if (withVendor.some(has)) return null;
+  // A device without the projects clones them when some device reports where from.
+  if (CHECKOUTS.includes(repoMode) && withVendor.some((w) => !notOnServer({ repoMode } as any, w)) && [repo, ...also].every((r) => remotes[r])) return null;
   const hosts = withVendor.map((w) => w.host);
   return `${name} only runs on ${hosts.join(' and ')}, which ${hosts.length > 1 ? "don't" : "doesn't"} have ${[repo, ...also].join(' and ')}: pick Auto or another agent`;
 }
@@ -284,11 +286,12 @@ const notOnServer = (q: Requirements, w: any) => !!w.server && (q.repoMode === '
  *  or install on: the rented server can't get to the Macs. Not when the user said to run it on the server. */
 const needsMac = (q: Task, w: any) => !!w.server && q.modeAuto && q.mode === 'bypass' && !q.host && q.hostPin !== w.host;
 
-/** Check the same requirements when picking a device and when assigning the queued task. */
-function missingRequirement(q: Requirements, w: any): string | null {
+/** Check the same requirements when picking a device and when assigning the queued task. anyRepos: leave out the
+ *  project checkouts (a device that would clone them). */
+function missingRequirement(q: Requirements, w: any, anyRepos = false): string | null {
   if (notOnServer(q, w)) return 'a new project or whole folder needs a personal device';
   const repos: string[] = w.repos ?? [];
-  if (!hasRepos(q, repos)) return `missing project: ${[q.repo, ...(q.also ?? [])].filter((r) => !repos.includes(r)).join(', ')}`;
+  if (!anyRepos && !hasRepos(q, repos)) return `missing project: ${[q.repo, ...(q.also ?? [])].filter((r) => !repos.includes(r)).join(', ')}`;
   if (q.vendorPin && !(w.vendors ?? []).includes(q.vendorPin)) return `${VENDOR_NAME[q.vendorPin] ?? q.vendorPin} is unavailable`;
   if (!hasLogin(q, w)) return `the ${q.accountPin} account is unavailable`;
   if (q.tools.length && !q.tools.every((c) => (w.connectors ?? []).includes(c))) return 'required tools are unavailable';
@@ -334,13 +337,116 @@ function serverTakes(q: Task, host: string, me: any): boolean {
   return false;
 }
 
-/** Why a queued task waits when every device that could run it has no room; null when one has room or none can. */
-export function busyReason(q: Task, live: any[]): string | null {
+// --- overflow: a device without the project clones it --------------------------------------------------------
+// Most projects are checked out on one device. When every device that has a task's projects is full (or away), a
+// device with room that lacks them clones them from the git remote a device that has them reports, and runs it.
+
+/** Task kinds that work in named project checkouts (a new project, a whole folder or no project don't). */
+const CHECKOUTS = ['pick', 'guess'];
+const projectsOf = (q: { repo: string; repoMode: string; also?: string[] }) => (CHECKOUTS.includes(q.repoMode) ? [q.repo, ...(q.also ?? [])].filter(Boolean) : []);
+
+/** Where each project can be cloned from: the origin URLs the devices that have it report, the latest heartbeat winning. */
+function remotesKnown(workers: any[] = tasks.workers()): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const w of [...workers].filter((x) => now() - x.seenAt < 7 * 86400).sort((a, b) => a.seenAt - b.seenAt)) Object.assign(out, w.remotes ?? {});
+  return out;
+}
+
+function cleanRemotes(m: any, repos: string[]): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(m && typeof m === 'object' ? m : {})) { const u = cleanRemote(v); if (u && repos.includes(k)) out[k] = u; }
+  return out;
+}
+
+/** Clones that failed lately, by device and project: that device isn't sent the project again for an hour. */
+const cloneFailed = new Map<string, { at: number; why: string }>();
+const CLONE_RETRY = 3600;
+const failedClone = (host: string, repo: string, t: number) => { const f = cloneFailed.get(`${host}\n${repo}`); return f && t - f.at < CLONE_RETRY ? f : null; };
+/** A task as it was before it overflowed to a device that went to clone its projects, to put back if that fails. */
+const overflowed = new Map<number, Partial<Task>>();
+
+/** The projects this device would clone to run the task, or null when it can't: one has no known remote or
+ *  failed to clone there lately, or the device misses something other than the checkouts. */
+function clonesFor(q: Task, w: any, remotes: Record<string, string>, t: number): { repo: string; url: string }[] | null {
+  if (!projectsOf(q).length || needsMac(q, w) || missingRequirement(q, w, true)) return null;
+  const miss = projectsOf(q).filter((r) => !(w.repos ?? []).includes(r));
+  if (miss.some((r) => !remotes[r] || failedClone(w.host, r, t))) return null;
+  return miss.map((repo) => ({ repo, url: remotes[repo] }));
+}
+
+/** The devices a queued task overflows to: only when no device that has all its projects can start it, those with
+ *  room that can clone the rest, the ones missing the fewest projects first. */
+function overflowTo(q: Task, live: any[], remotes: Record<string, string>, t: number): { host: string; clone: { repo: string; url: string }[] }[] {
+  if (!projectsOf(q).length || live.some((w) => canTake(q, w) && !needsMac(q, w) && !w.paused && roomFor(q, w))) return [];
+  const out: { host: string; clone: { repo: string; url: string }[] }[] = [];
+  for (const w of live) {
+    if (w.paused || !roomFor(q, w) || canTake(q, w)) continue;
+    const clone = clonesFor(q, w, remotes, t);
+    if (clone?.length) out.push({ host: w.host, clone });
+  }
+  return out.sort((a, b) => a.clone.length - b.clone.length);
+}
+
+const and = (xs: string[]) => (xs.length > 1 ? `${xs.slice(0, -1).join(', ')} and ${xs.at(-1)}` : xs[0] ?? '');
+const isAre = (xs: unknown[]) => (xs.length > 1 ? 'are' : 'is');
+
+/** Which device has which of the task's projects. */
+function whoHas(projects: string[], ws: any[]): string {
+  const has = ws.map((w) => [w.host, projects.filter((r) => (w.repos ?? []).includes(r))] as const).filter(([, rs]) => rs.length)
+    .sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]));
+  return has.length ? has.map(([h, rs]) => `${h} has ${and(rs)}`).join('; ') : 'no device has any of them';
+}
+
+/** Why these devices, which could run the task once they had its projects, can't clone them; '' when nothing stops them. */
+function cloneBlocks(q: Task, ws: any[], remotes: Record<string, string>, t: number): { text: string; noRemote: boolean } {
+  const lack = [...new Set(ws.flatMap((w) => projectsOf(q).filter((r) => !(w.repos ?? []).includes(r))))];
+  const noRemote = lack.filter((r) => !remotes[r]);
+  const failed = ws.flatMap((w) => projectsOf(q).filter((r) => !(w.repos ?? []).includes(r) && remotes[r]).map((r) => [w.host, r, failedClone(w.host, r, t)] as const)).filter(([, , f]) => f);
+  const parts = [
+    ...(noRemote.length ? [`${and(noRemote)} ${noRemote.length > 1 ? 'have' : 'has'} no git remote to clone from`] : []),
+    ...failed.map(([h, r, f]) => `${h} couldn't clone ${r} (${f!.why})`),
+  ];
+  return { text: parts.join('; '), noRemote: noRemote.length > 0 };
+}
+
+/** Why the devices that have a task's projects can't start it: busy or paused, away, or there is no such device. */
+function holders(q: Task, live: any[], known: any[]): { head: string; away: string[]; split: boolean } {
   const able = live.filter((w) => canTake(q, w) && !needsMac(q, w));
-  if (!able.length || able.some((w) => !w.paused && roomFor(q, w))) return null;
-  const missing = live.filter((w) => !notOnServer(q, w) && !needsMac(q, w) && !hasRepos(q, w.repos ?? []));
-  const other = missing.length ? `. Required project checkouts are missing on ${missing.map((w) => w.host).join(', ')}` : '';
-  return `${able.map((w) => w.paused ? `${w.host} is paused` : `${w.host} is busy${BUSY[w.busy] ? ` (${BUSY[w.busy]})` : ''}`).join('; ')}: it starts when ${able.length > 1 ? 'one has' : 'it has'} room${other}`;
+  const away = known.filter((w) => !live.some((x) => x.host === w.host) && canTake(q, w)).map((w) => w.host);
+  if (able.length) return { head: able.map((w) => (w.paused ? `${w.host} is paused` : `${w.host} is busy${BUSY[w.busy] ? ` (${BUSY[w.busy]})` : ''}`)).join('; '), away: [], split: false };
+  if (away.length) return { head: `${and(away)} ${isAre(away)} off or asleep`, away, split: false };
+  const projects = projectsOf(q), have = live.filter((w) => hasRepos(q, w.repos ?? []));
+  if (have.length) return { head: have.map((w) => `${w.host} has ${and(projects)} but can't run it (${needsMac(q, w) ? 'it needs one of your own computers' : missingRequirement(q, w)})`).join('; '), away, split: false };
+  return { head: `no device has all of ${projects.join(' + ')} (${whoHas(projects, live)})`, away, split: true };
+}
+
+/** Why a queued task waits when no device that has its projects can start it; null when one can, or there is nothing
+ *  to say. Says when it moves to a device that clones them, and why it can't when that can't happen.
+ *  known: every device seen lately (to tell one that is away from one that never had the projects); pinned: it stays
+ *  on the devices given. */
+export function busyReason(q: Task, live: any[], o: { remotes?: Record<string, string>; known?: any[]; pinned?: boolean; t?: number } = {}): string | null {
+  const remotes = o.remotes ?? {}, t = o.t ?? now(), projects = projectsOf(q);
+  const able = live.filter((w) => canTake(q, w) && !needsMac(q, w));
+  if (able.some((w) => !w.paused && roomFor(q, w))) return null;
+  if (o.pinned && !able.length) return null;
+  // Devices that could run it once they had its projects.
+  const lacking = o.pinned ? [] : live.filter((w) => !canTake(q, w) && !needsMac(q, w) && !missingRequirement(q, w, true));
+  if (!able.length && !(projects.length && lacking.length)) return null; // something other than the checkouts stops it, and other messages say so
+  const { head, away, split } = holders(q, live, o.known ?? []);
+  const over = o.pinned ? [] : overflowTo(q, live, remotes, t);
+  if (over.length) return `${head}: moving it to ${over[0].host}, which clones ${and(over[0].clone.map((c) => c.repo))} first`;
+  if (!able.length && !away.length && !split) return null; // the devices with the projects lack something else, which other messages name
+  const roomy = lacking.filter((w) => !w.paused && roomFor(q, w));
+  if (able.length) {
+    const when = `it starts when ${able.length > 1 ? 'one has' : 'it has'} room`;
+    const b = cloneBlocks(q, roomy, remotes, t);
+    if (b.text) return `${head}: ${when}. ${and(roomy.map((w) => w.host))} ${roomy.length > 1 ? 'have' : 'has'} room, but ${b.text}`;
+    const missing = live.filter((w) => !notOnServer(q, w) && !needsMac(q, w) && !hasRepos(q, w.repos ?? []));
+    return `${head}: ${when}${missing.length ? `. Required project checkouts are missing on ${missing.map((w) => w.host).join(', ')}` : ''}`;
+  }
+  const b = cloneBlocks(q, lacking, remotes, t);
+  if (b.text) return `${head}, and ${b.text}: ${away.length ? `it starts when ${away.length > 1 ? 'one is' : `${away[0]} is`} back` : b.noRemote ? 'put its projects on one device, or take one out of the task' : 'it tries again within the hour'}`;
+  return `${head}: it moves to the first device with room, which clones what it lacks`;
 }
 
 const resetTime = new Intl.DateTimeFormat('en-US', {
@@ -536,8 +642,9 @@ function heartbeat(b: any) {
   const t = now();
   const role = b.role === 'server' || b.role === 'personal' ? b.role : (b.server ? 'server' : 'personal');
   const platform = typeof b.platform === 'string' && /^(macos|linux|wsl|windows)$/.test(b.platform) ? b.platform : (b.server ? 'linux' : 'macos');
+  const repos: string[] = (Array.isArray(b.repos) ? b.repos : []).slice(0, 2000).map(String);
   tasks.seenWorker(host, {
-    vendors: b.vendors ?? [], repos: (b.repos ?? []).slice(0, 2000), xcode: !!b.xcode, server: role === 'server', role, platform,
+    vendors: b.vendors ?? [], repos, remotes: cleanRemotes(b.remotes, repos), xcode: !!b.xcode, server: role === 'server', role, platform,
     arch: typeof b.arch === 'string' ? b.arch.slice(0, 24) : undefined, running: b.running ?? [],
     load: b.load, freeMemPct: b.freeMemPct, room: !!b.room, busy: BUSY[b.busy] ? b.busy : null, maxRunning: b.maxRunning, apiKey: !!b.apiKey,
     models: cleanModels(b.models), accounts: cleanAccounts(b.accounts), connectors: (Array.isArray(b.connectors) ? b.connectors : []).slice(0, 50).map((x: any) => String(x).slice(0, 60)),
@@ -572,28 +679,38 @@ function heartbeat(b: any) {
   const allWorkers = decoratedWorkers();
   const live = allWorkers.filter((w) => t - w.seenAt < 180);
   const me = allWorkers.find((w) => w.host === host) ?? b;
+  const remotes = remotesKnown(allWorkers), known = allWorkers.filter((w) => t - w.seenAt < 7 * 86400);
   for (const q of tasks.queued()) {
     if (q.repoMode === 'ask' || (q.result && !q.result.startsWith('waiting: '))) continue;
     const pin = workHost(q) ?? pinnedTo(q);
     const selected = q.hostChosen && live.find((w) => w.host === pin);
     const missing = selected && missingRequirement(q, selected);
     const why = missing ? `${pin} can no longer run this task (${missing}). Name another device to move it.`
-      : loginAway(q, live) ?? (pin && !live.some((w) => w.host === pin) ? `${pin} is off or asleep: it starts when ${pin} is back (or say which other device to use)` : busyReason(q, pin ? live.filter((w) => w.host === pin) : live));
+      : loginAway(q, live) ?? (pin && !live.some((w) => w.host === pin) ? `${pin} is off or asleep: it starts when ${pin} is back (or say which other device to use)` : busyReason(q, pin ? live.filter((w) => w.host === pin) : live, { remotes, known, pinned: !!pin, t }));
     if (why && q.result !== `waiting: ${why}`) tasks.update(q.id, { result: `waiting: ${why}` }, t);
-    else if (!why && q.result?.startsWith('waiting: ') && / (is (busy|paused|off or asleep)|can no longer run this task|are off or asleep|any more: add it in Quota)/.test(q.result)) tasks.update(q.id, { result: null }, t);
+    else if (!why && q.result?.startsWith('waiting: ') && / (is (busy|paused|off or asleep)|can no longer run this task|are off or asleep|any more: add it in Quota|no device has all of|but can't run it \()/.test(q.result)) tasks.update(q.id, { result: null }, t);
   }
   if (me.paused) return extra;
   for (const q of tasks.queued()) {
     if (!roomFor(q, me) || needsMac(q, me)) continue;
     if (q.repoMode === 'ask') continue; // waiting for the user to say which project
-    if (!canTake(q, me)) continue;
     const pin = workHost(q) ?? pinnedTo(q);
+    // Without the projects it only takes a task no device that has them can start, and only as the device that
+    // lacks the fewest; it clones them first.
+    let clone: { repo: string; url: string }[] = [];
+    if (!canTake(q, me)) {
+      if (pin) continue;
+      const over = overflowTo(q, live, remotes, t), mine = over.find((o) => o.host === host);
+      if (!mine || over[0].clone.length < mine.clone.length) continue;
+      clone = mine.clone;
+    }
     const there = !pin && q.host && q.host !== host ? allWorkers.find((x) => x.host === q.host && now() - x.seenAt < 120) ?? null : null;
     if (pin ? pin !== host : there && readyFor(q, there)) continue; // prefer the previous worker only while it can start
     if (!pin && serverTakes(q, host, me)) continue;
     // A session stays with the vendor that holds it when that vendor can run at all.
     let d = q.sessionId && q.vendor && !q.vendorPin && !q.tools.length ? planFor({ ...q, vendorPin: q.vendor }, me) : planFor(q, me);
     if (!d.pick && q.sessionId && !q.vendorPin) d = planFor(q, me);
+    if (!d.pick && clone.length) continue; // no quota here: the queue message stays about the devices with the projects
     if (!d.pick) {
       const reason = q.vendorPin || q.tools.length ? d.reasons.at(-1) ?? 'no vendor available' : quotaWait(q, live, pin, host);
       const why = reason ? `waiting: ${reason}` : null;
@@ -604,6 +721,7 @@ function heartbeat(b: any) {
     const more: Record<string, unknown> = {};
     each((f) => f.onPlan?.(ctx, q, d, more, b));
     const prevHost = q.host;
+    const left = clone.length ? holders(q, live, known).head : ''; // before the claim: why it leaves those devices
     const sameSession = (!prevHost || prevHost === host) && (!q.vendor || (q.vendor === d.pick.vendor && accountOf(q) === (d.pick.account ?? MAIN)));
     // An agent that can't open the session gets the conversation instead, and a session and side chat of its own.
     const recap = q.attempts > 0 && (!sameSession || !q.sessionId) ? recapOf(q.prompt, tasks.talk(q.id)) : undefined;
@@ -612,11 +730,15 @@ function heartbeat(b: any) {
     const sent = tasks.takeMessages(q.id);
     const followup = sent.map((x) => x.text), followupFiles = sent.flatMap((x) => x.attachments);
     costs.start(q.id, d.taskClass, store.latest(), t, Object.fromEntries([d.reviewer, d.pick].filter((x) => x?.account).map((x) => [x.vendor, x.account])));
+    if (clone.length) {
+      overflowed.set(q.id, { host: q.host, branchPushed: q.branchPushed, sessionId: q.sessionId, sideSession: q.sideSession, vendor: q.vendor, account: q.account, model: q.model, billing: q.billing });
+      tasks.addEvent(q.id, 'info', `${left}: moved to ${host}, which clones ${and(clone.map((c) => `${c.repo} from ${c.url}`))} first`, t);
+    }
     tasks.addEvent(q.id, 'route', `${host}: ${d.pick.vendor}/${d.pick.model}${d.pick.account && d.pick.account !== MAIN ? ` as ${d.pick.account}` : ''} (${d.pick.billing}); reviewer ${d.reviewer ? `${d.reviewer.vendor}/${d.reviewer.model}` : 'none'}\n${d.reasons.join('\n')}`, t);
     return {
       ...extra,
       task: tasks.get(q.id),
-      plan: { ...d.pick, reviewer: d.reviewer, budgetUsd: d.budgetUsd ?? Math.min(5, overflowLeft(cfg)), followup, followupFiles, sameSession, movedHost: !!prevHost && prevHost !== host, recap, ...more },
+      plan: { ...d.pick, ...(clone.length ? { clone } : {}), reviewer: d.reviewer, budgetUsd: d.budgetUsd ?? Math.min(5, overflowLeft(cfg)), followup, followupFiles, sameSession, movedHost: !!prevHost && prevHost !== host, recap, ...more },
     };
   }
   return extra;
@@ -1125,6 +1247,23 @@ async function handleTasks(req: IncomingMessage, res: ServerResponse, p: string,
       const messages = b.accepting && !moving && ACTIVE.includes(task.status) ? tasks.takeMessages(id, b.opening === false, skip).map((x) => ({ id: x.id, kind: x.kind, text: x.text, files: x.attachments })) : [];
       // The model and effort the user set for the next turn (a model pin only counts on its own vendor).
       send(res, 200, { cancelled: task.status === 'cancelled', mode: task.mode, pin: task.vendorPin && task.modelPin ? { vendor: task.vendorPin, model: task.modelPin } : null, effort: task.effort, messages, back });
+      return true;
+    }
+    // The device a task overflowed to couldn't clone one of its projects: back to the queue, as it was, for the
+    // devices that have it; that device isn't sent the project again for an hour.
+    if (action === 'clonefail') {
+      const b = await json();
+      const repo = String(b.repo ?? '').slice(0, 200), why = String(b.error ?? '').trim().split('\n').filter(Boolean).slice(-3).join(' ').slice(-300) || 'git clone failed';
+      if (task.status !== 'running' || !task.host) { send(res, 200, { ok: false }); return true; }
+      cloneFailed.set(`${task.host}\n${repo}`, { at: t, why });
+      const was = overflowed.get(id) ?? { host: null, sessionId: task.sessionId, branchPushed: !!task.branch };
+      overflowed.delete(id);
+      tasks.update(id, { ...was, status: 'queued', result: null }, t);
+      tasks.putBack(id, t);
+      tasks.addEvent(id, 'error', `${task.host} couldn't clone ${repo}: ${why}. Back in the queue for a device that has it`, t);
+      tasks.addEvent(id, 'status', 'queued', t);
+      each((f) => f.onStatus?.(ctx, tasks.get(id)!, task.status));
+      send(res, 200, { ok: true });
       return true;
     }
     if (action === 'update') {

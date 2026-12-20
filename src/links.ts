@@ -185,7 +185,7 @@ function walk(s: string, base?: string): { text: string; main: string; title: st
   let link: { href: string; at: number; len: number; tail: string } | null = null;
   let mainAt = -1, mainEnd = -1, artAt = -1, artEnd = -1, arts = 0;
   const lists: { ol: boolean; n: number }[] = [];
-  const abs = (href: string) => { try { const u = new URL(href, base); return /^(https?|mailto):$/.test(u.protocol) ? u.href : ''; } catch { return ''; } };
+  const abs = (href: string) => { if (!URL.canParse(href, base)) return ''; try { const u = new URL(href, base); return /^(https?|mailto):$/.test(u.protocol) ? u.href : ''; } catch { return ''; } };
   const put = (t: string) => { if (!t) return; parts.push(t); len += t.length; tail = (tail + t).slice(-2); };
   const block = () => { if (len && tail !== '\n\n') put(tail.endsWith('\n') ? '\n' : '\n\n'); };
   const say = (t: string) => {
@@ -200,13 +200,16 @@ function walk(s: string, base?: string): { text: string; main: string; title: st
     if (!link) return;
     const l = link, raw = parts.slice(l.at).join(''), label = raw.replace(/\s+/g, ' ').trim();
     link = null;
-    const href = l.href && !l.href.startsWith('#') ? abs(l.href) : '';
-    if (!label || !href || href === label || label.length > 300 || raw.includes('\n\n')) return;
+    if (!label || label.length > 300 || raw.includes('\n\n')) return;
+    const href = l.href && !l.href.startsWith('#') ? abs(l.href) : ''; // after the cheap checks: parsing a URL is not
+    if (!href || href === label) return;
     parts.length = l.at; len = l.len; tail = l.tail;
     put(`${/^\s/.test(raw) && len && !/\s$/.test(tail) ? ' ' : ''}[${label}](${href})`);
   };
+  // at: where to look for the next '<'. A '<' that starts no tag is text, said with the text after it.
+  let at = 0;
   while (i < n) {
-    const lt = s.indexOf('<', i);
+    const lt = s.indexOf('<', Math.max(i, at));
     if (lt < 0) { say(s.slice(i)); break; }
     const c = s.charCodeAt(lt + 1);
     if (c === 33) { // <!-- a comment -->, <!doctype>
@@ -215,7 +218,7 @@ function walk(s: string, base?: string): { text: string; main: string; title: st
       i = e < 0 ? n : e + (s.startsWith('<!--', lt) ? 3 : 1);
       continue;
     }
-    if (!(letter(c) || (c === 47 && letter(s.charCodeAt(lt + 2))))) { say(s.slice(i, lt + 1)); i = lt + 1; continue; }
+    if (!(letter(c) || (c === 47 && letter(s.charCodeAt(lt + 2))))) { at = lt + 1; continue; }
     say(s.slice(i, lt));
     // To the end of the tag, minding quotes, as a browser does.
     let j = lt + 1, q = 0;

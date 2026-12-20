@@ -31,3 +31,15 @@ export function matchFiles(files: string[], q: string, max = 40): string[] {
   }
   return scored.sort((a, b) => a[0] - b[0]).slice(0, max).map((x) => x[1]);
 }
+
+/** A project's origin URL a worker reports, if another device could clone from it: https, ssh or git@host:path,
+ *  without a password in it, and nothing git would read as an option or a helper command. */
+export function cleanRemote(u: unknown): string | null {
+  if (typeof u !== 'string' || u.length > 300) return null;
+  const s = u.trim().replace(/^(https:\/\/)[^@/]*@/, '$1');
+  const path = '[\\w.~%+-]+(?:/[\\w.~%+-]+)*/?', name = '\\w[\\w.-]*';
+  if (new RegExp(`^https://${name}(?::\\d+)?/${path}$`).test(s)) return s;
+  if (new RegExp(`^ssh://(?:${name}@)?${name}(?::\\d+)?/${path}$`).test(s)) return s;
+  if (new RegExp(`^${name}@${name}:(?![-/])${path}$`).test(s)) return s;
+  return null;
+}

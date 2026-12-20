@@ -127,7 +127,9 @@ function listRepos(): string[] {
 
 const CODEX_BIN = process.env.SB_CODEX_BIN ?? (onPath('codex') || !existsSync(BUNDLED_CODEX) ? 'codex' : BUNDLED_CODEX);
 
-let caps = { vendors: [] as string[], accounts: {} as Record<string, string[]>, repos: [] as string[], xcode: false, at: 0, models: {} as Record<string, string[]>, connectors: [] as string[], cards: {} as Record<string, Card> };
+// remotes: each project's origin URL, so a device without it can clone it when a task overflows there.
+const remotesOf = (repos: string[]) => Object.fromEntries(repos.map((r) => [r, G.originUrl(join(PROJECTS, r))]).filter(([, u]) => u));
+let caps = { vendors: [] as string[], accounts: {} as Record<string, string[]>, repos: [] as string[], remotes: {} as Record<string, string>, xcode: false, at: 0, models: {} as Record<string, string[]>, connectors: [] as string[], cards: {} as Record<string, Card> };
 // What each repo here is (its README's opening, folders, live address), for the daemon's project guess: sent after
 // every refresh, since the daemon's own Mac may not have the repo.
 let cardsSent = -1;
@@ -149,7 +151,7 @@ async function refreshCaps() {
   } else connectors = [];
   const repos = listRepos(), cards: Record<string, Card> = {};
   for (const r of repos) { try { cards[r] = card(r, PROJECTS); } catch {} }
-  caps = { vendors, accounts, repos, xcode: existsSync('/Applications/Xcode.app'), at: now(), models, connectors, cards };
+  caps = { vendors, accounts, repos, remotes: remotesOf(repos), xcode: existsSync('/Applications/Xcode.app'), at: now(), models, connectors, cards };
   sweepAttachments();
 }
 
@@ -642,6 +644,8 @@ type Plan = { vendor: string; account?: string; model: string; billing: string; 
    *  finish: the work is already on the task's branch; go straight to review, merge and deploy.
    *  merge: branches of a split's parts to bring into the worktree, in order, before the agent starts. */
   hold?: boolean; finish?: boolean; merge?: { branch: string; title: string }[];
+  /** Projects this device doesn't have, to clone before the run: the devices that have them are full. */
+  clone?: { repo: string; url: string }[];
   /** The prompt holds text the user didn't write (what a watcher found, an earlier step's result): naming private data there opens nothing by itself. */
   composed?: boolean };
 
@@ -840,12 +844,59 @@ async function createProject(r: Run, t: Task): Promise<void> {
     ? `new project: private GitHub repo created and pushed (${gh.out.trim().split('\n').pop()})`
     : `new project: couldn't create the GitHub repo, so it stays on this ${MACHINE} for now\n${gh.out.slice(-600)}`);
   caps.repos = listRepos();
+  caps.remotes = remotesOf(caps.repos);
+}
+
+// --- projects this device doesn't have ---------------------------------------
+const cloning = new Map<string, Promise<string | null>>();
+/** Clone a project into ~/projects/<repo>. Null when it is there, else why not. Two tasks that need the same
+ *  project share one clone. */
+export function cloneProject(repo: string, url: string, projects = PROJECTS): Promise<string | null> {
+  const dir = join(projects, repo);
+  if (existsSync(join(dir, '.git'))) return Promise.resolve(null);
+  if (!/^[\w.-]+(\/[\w.-]+)?$/.test(repo) || repo.split('/').some((x) => /^\.+$/.test(x))) return Promise.resolve(`"${repo}" is not a project name`);
+  if (url.startsWith('-')) return Promise.resolve(`"${url}" is not a git remote`);
+  const key = `${projects}\n${repo}`;
+  let p = cloning.get(key);
+  if (!p) {
+    p = (async () => {
+      const existed = existsSync(dir);
+      if (existed && readdirSync(dir).length) return `${dir} is there but isn't a git checkout`;
+      mkdirSync(projects, { recursive: true });
+      const r = await G.sh('git', ['clone', '-q', '--', url, dir], projects, 20 * 60000, { ...process.env, GIT_TERMINAL_PROMPT: '0' });
+      if (r.code === 0 && existsSync(join(dir, '.git'))) return null;
+      if (!existed) rmSync(dir, { recursive: true, force: true }); // half a clone would pass for the project
+      return (r.err.trim() || r.out.trim() || `git clone exited ${r.code}`).split('\n').slice(-3).join(' ');
+    })().finally(() => cloning.delete(key));
+    cloning.set(key, p);
+  }
+  return p;
+}
+
+/** Clone the projects a task needs that aren't here. On a failure the task goes back to the queue for the devices
+ *  that have them, before anything of the run is logged (its follow-ups wait for that run). */
+async function bringProjects(r: Run, t: Task, list: { repo: string; url: string }[]): Promise<boolean> {
+  for (const { repo, url } of list) {
+    if (existsSync(join(PROJECTS, repo, '.git'))) continue;
+    r.ev('info', `${repo} isn't on ${HOST}: cloning it from ${url}`);
+    const t0 = Date.now(), why = await cloneProject(repo, url);
+    if (!why) { r.ev('info', `cloned ${repo} into ${join(PROJECTS, repo)} (${Math.round((Date.now() - t0) / 1000)} s)`); continue; }
+    clearInterval(r.timer);
+    r.follow.stop();
+    await r.flush();
+    await api('POST', `/api/tasks/${t.id}/clonefail`, { repo, error: why }).catch((e) => console.error(`task ${t.id}: couldn't report the failed clone: ${e.message}`));
+    return false;
+  }
+  caps.repos = listRepos();
+  caps.remotes = remotesOf(caps.repos);
+  return true;
 }
 
 async function runTask(t: Task, plan: Plan) {
   const r = new Run(t);
   if (plan.reviewer?.account) r.accounts[plan.reviewer.vendor] = plan.reviewer.account;
   if (plan.account) r.accounts[plan.vendor] = plan.account;
+  if (plan.clone?.length && !(await bringProjects(r, t, plan.clone))) return;
   // First of all, so the message that started this run is in the conversation while the project is made ready.
   logFollowups(r, plan);
   r.flush();
@@ -1497,7 +1548,7 @@ async function tick() {
   const busy = running.size - asking.size >= lim.max_running ? 'slots' : mem < lim.min_free_mem_pct ? 'memory' : load >= lim.max_load_per_core ? 'cpu' : null; // cpu: the CPU and nothing else
   const room = !busy;
   const res = await api('POST', '/api/worker/heartbeat', {
-    host: HOST, platform: PLATFORM, arch: ARCH, role, server: role === 'server', vendors: caps.vendors, accounts: caps.accounts, logins: shared(), repos: caps.repos, xcode: caps.xcode, running: [...running.keys()], models: caps.models,
+    host: HOST, platform: PLATFORM, arch: ARCH, role, server: role === 'server', vendors: caps.vendors, accounts: caps.accounts, logins: shared(), repos: caps.repos, remotes: caps.remotes, xcode: caps.xcode, running: [...running.keys()], models: caps.models,
     load: Number(load.toFixed(2)), freeMemPct: mem, room, busy, maxRunning: lim.max_running, head: gitHead().slice(0, 7),
     apiKey: !!process.env.ANTHROPIC_API_KEY, connectors: caps.connectors,
     ...(cardsSent !== caps.at ? { cards: caps.cards } : {}),
