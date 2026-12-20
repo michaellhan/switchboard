@@ -373,7 +373,6 @@ struct ComposeView: View {
                 ZStack {
                     Flow(spacing: 2, lineSpacing: 4) {
                         AttachButton(uploads: uploads)
-                        MicButton(text: $prompt, hearing: $hearing)
                         OptionsToggle(on: $more)
                         if more { PromptsChip(text: $prompt, commands: commands) }
                         if more || !repo.isEmpty {
@@ -456,11 +455,16 @@ struct ComposeView: View {
                     if hearing { DictationControls() }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                Button { submit() } label: { SendFace(ready: ready, busy: busy) }
-                .buttonStyle(.plain)
-                .disabled(!ready || busy)
-                .keyboardShortcut(.return, modifiers: .command)
-                .accessibilityLabel("Run task")
+                HStack(spacing: hearing ? 0 : 8) {
+                    MicButton(text: $prompt, hearing: $hearing, prominent: true)
+                        .frame(width: hearing ? 0 : nil, height: hearing ? 0 : nil)
+                        .opacity(hearing ? 0 : 1)
+                    Button { submit() } label: { SendFace(ready: ready, busy: busy) }
+                    .buttonStyle(.plain)
+                    .disabled(!ready || busy)
+                    .keyboardShortcut(.return, modifiers: .command)
+                    .accessibilityLabel("Run task")
+                }
             }
         }
         .padding(12)

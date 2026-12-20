@@ -560,6 +560,8 @@ struct MicButton: View {
     @Binding var hearing: Bool
     /// Beside the text rather than under it: it doesn't widen to say what the box says too.
     var brief = false
+    /// A dedicated action beside the New Task send button.
+    var prominent = false
     @EnvironmentObject private var store: Store
     @ObservedObject private var dictation = Dictation.shared
     @State private var id = UUID()
@@ -577,20 +579,34 @@ struct MicButton: View {
 
     var body: some View {
         Button { if !holding { toggle() } } label: {
-            HStack(spacing: 6) {
-                Image(systemName: "mic")
-                if let says, !brief || dictation.fetching { Text(says).fontWeight(.medium) }
+            if prominent {
+                Group {
+                    if says != nil {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Image(systemName: "mic").font(.system(size: 19, weight: .semibold))
+                    }
+                }
+                .foregroundStyle(Theme.text)
+                .frame(width: 48, height: 48)
+                .background(Theme.text.opacity(over || on || tidying ? 0.13 : 0.07), in: Circle())
+                .contentShape(Rectangle())
+            } else {
+                HStack(spacing: 6) {
+                    Image(systemName: "mic")
+                    if let says, !brief || dictation.fetching { Text(says).fontWeight(.medium) }
+                }
+                .frame(minWidth: brief ? 28 : nil, minHeight: brief ? 28 : nil)
+                .font(.callout)
+                .foregroundStyle(Theme.text)
+                .padding(.horizontal, 8)
+                .padding(.vertical, Theme.tap)
+                .background(Theme.text.opacity(on || tidying ? 0.1 : over ? 0.07 : 0), in: shape)
+                .contentShape(shape)
             }
-            .frame(minWidth: brief ? 28 : nil, minHeight: brief ? 28 : nil)
-            .font(.callout)
-            .foregroundStyle(Theme.text)
-            .padding(.horizontal, 8)
-            .padding(.vertical, Theme.tap)
-            .contentShape(shape)
         }
         .buttonStyle(.plain)
         .fixedSize()
-        .background(Theme.text.opacity(on || tidying ? 0.1 : over ? 0.07 : 0), in: shape)
         .onPointer { over = $0 }
         // Held for a moment it listens until let go; a plain tap is the button's own.
         .simultaneousGesture(
@@ -616,8 +632,8 @@ struct MicButton: View {
                     .accessibilityHidden(true)
             }
         }
-        .help(on ? "The microphone is on. Click or press Esc to stop" : "Dictate (click, or hold while you talk)")
-        .accessibilityLabel(on ? "Listening. Stop dictation" : tidying ? "Tidying the dictated text" : "Dictate")
+        .help(says ?? (on ? "The microphone is on. Click or press Esc to stop" : "Dictate (click, or hold while you talk)"))
+        .accessibilityLabel(says ?? (on ? "Listening. Stop dictation" : "Dictate"))
         .accessibilityAddTraits(on ? .isSelected : [])
         .onChange(of: text) { dictation.changed(text, for: id) }
         .onChange(of: showing) { hearing = showing }
