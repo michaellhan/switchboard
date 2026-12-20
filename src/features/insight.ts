@@ -30,7 +30,7 @@ const STATUS: Record<string, string> = {
   deploy_failed: 'Deploy failed', pr_open: 'PR open', done_local: 'Done', no_changes: 'No changes', answered: 'Answered', held: 'Held', failed: 'Failed', cancelled: 'Cancelled',
 };
 const VENDORS: Record<string, string> = { claude: 'Claude', codex: 'Codex', agy: 'Antigravity' };
-const titleOf = (t: Task) => (t.title ?? t.prompt.split('\n')[0]).slice(0, 200);
+const titleOf = (t: Task) => (t.title ?? t.autoTitle ?? t.prompt.split('\n')[0]).slice(0, 200);
 
 function privateBits(ctx: Ctx): Private {
   const hosts = new Set<string>();

@@ -299,6 +299,8 @@ struct TaskItem: Decodable, Identifiable, Hashable {
     let sideSession: String?
     /// The name the user gave it, if any: see `title`.
     let named: String?
+    /// The name Switchboard made for it, kept fresh as messages arrive; the user's own name wins.
+    let autoTitle: String?
     let pinned: Bool
     let archived: Bool
     /// It finished (or stopped and needs you) since you last opened it; the daemon clears it when you do.
@@ -335,7 +337,7 @@ struct TaskItem: Decodable, Identifiable, Hashable {
         case repoMode, also
         case id, createdAt, updatedAt, repo, prompt, taskClass, vendorPin, modelPin, accountPin, workHostAgents, status, host, hostPin, vendor, model, branch, result, url
         case sentMode = "mode", sentTools = "tools", sideSession, modeAuto
-        case named = "title", pinned, archived, unread, attachments, usage, diffStat, effort, parent, group
+        case named = "title", autoTitle, pinned, archived, unread, attachments, usage, diffStat, effort, parent, group
     }
 
     init(from decoder: Decoder) throws {
@@ -388,6 +390,7 @@ struct TaskItem: Decodable, Identifiable, Hashable {
     /// The user's name for it, or the first line of what was asked.
     var title: String {
         if let n = named?.trimmingCharacters(in: .whitespacesAndNewlines), !n.isEmpty { return n }
+        if let n = autoTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !n.isEmpty { return n }
         return prompt.split(separator: "\n").first.map(String.init) ?? prompt
     }
     /// The statuses of a task that is waiting for a worker or being worked on.

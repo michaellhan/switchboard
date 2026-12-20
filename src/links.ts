@@ -180,12 +180,12 @@ const letter = (c: number) => (c | 32) >= 97 && (c | 32) <= 122;
 
 function walk(s: string, base?: string): { text: string; main: string; title: string; og: string; h1: string } {
   const n = s.length, parts: string[] = [];
-  let i = 0, at = 0, len = 0, tail = '', pre = 0, title = '', og = '', h1 = '', h1At = -1;
+  let i = 0, len = 0, tail = '', pre = 0, title = '', og = '', h1 = '', h1At = -1;
   let skip: { name: string; depth: number } | null = null;
   let link: { href: string; at: number; len: number; tail: string } | null = null;
   let mainAt = -1, mainEnd = -1, artAt = -1, artEnd = -1, arts = 0;
   const lists: { ol: boolean; n: number }[] = [];
-  const abs = (href: string) => { try { const u = new URL(href, base); return /^(https?|mailto):$/.test(u.protocol) ? u.href : ''; } catch { return ''; } };
+  const abs = (href: string) => { if (!URL.canParse(href, base)) return ''; try { const u = new URL(href, base); return /^(https?|mailto):$/.test(u.protocol) ? u.href : ''; } catch { return ''; } };
   const put = (t: string) => { if (!t) return; parts.push(t); len += t.length; tail = (tail + t).slice(-2); };
   const block = () => { if (len && tail !== '\n\n') put(tail.endsWith('\n') ? '\n' : '\n\n'); };
   const say = (t: string) => {
@@ -201,14 +201,15 @@ function walk(s: string, base?: string): { text: string; main: string; title: st
     const l = link, raw = parts.slice(l.at).join(''), label = raw.replace(/\s+/g, ' ').trim();
     link = null;
     if (!label || label.length > 300 || raw.includes('\n\n')) return;
-    const href = l.href && !l.href.startsWith('#') ? abs(l.href) : ''; // after the cheap checks: a URL is dear
+    const href = l.href && !l.href.startsWith('#') ? abs(l.href) : ''; // after the cheap checks: parsing a URL is not
     if (!href || href === label) return;
     parts.length = l.at; len = l.len; tail = l.tail;
     put(`${/^\s/.test(raw) && len && !/\s$/.test(tail) ? ' ' : ''}[${label}](${href})`);
   };
+  // at: where to look for the next '<'. A '<' that starts no tag is text, said with the text after it.
+  let at = 0;
   while (i < n) {
-    // A '<' that starts no tag is text: the search goes on past it, and the text is said in one piece.
-    const lt = s.indexOf('<', Math.max(at, i));
+    const lt = s.indexOf('<', Math.max(i, at));
     if (lt < 0) { say(s.slice(i)); break; }
     const c = s.charCodeAt(lt + 1);
     if (c === 33) { // <!-- a comment -->, <!doctype>

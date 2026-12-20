@@ -255,6 +255,13 @@ The dashboard and the apps share one set of features:
 - **Busy Macs**: a task with a project waits for a Mac with a free task slot, enough free memory and a CPU under its
   limit (`limits` in `config/repos.json`). Only normal-priority work counts as CPU load: long jobs run under `heavy` give
   way to a task. A question about a whole topic folder only reads, so it starts on a Mac at once, like a chat.
+- **Overflow**: when every device that has a task's projects is full, paused or away, the task moves at once to a
+  device with room that lacks them. That device clones each missing project into `~/projects/<repo>` from the origin
+  URL the devices that have it report in their heartbeat, then runs the task. Devices with the projects always come
+  first, and a device picked in the composer stays binding. A project with no remote can't move: the queue says so.
+  A failed clone puts the task back in the queue for the devices that have the project, and that device isn't sent
+  the project again for an hour. A task whose projects no single device has says which device has which, and moves
+  to a device that can clone the rest.
 - **Several projects at once**: a change that spans projects, like a backend and its frontend in separate repos, goes to
   all of them in one task. Switchboard picks this when the request names two projects and asks for a change. It also
   picks it when the request names one project and says "backend and frontend", "both ends" or "full stack", and that
