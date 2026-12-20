@@ -4,7 +4,8 @@ import assert from 'node:assert/strict';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Guesser, newProject, repoForProject, parseChoice, resolveTarget, choiceLabel, namedIn, asksOnly, recentRepos } from '../src/guess.ts';
+import { Guesser, newProject, repoForProject, parseChoice, resolveTarget, choiceLabel, namedIn, asksOnly, recentRepos, partnersOf, target, leftAlone } from '../src/guess.ts';
+import { prefixDiff, sideWorktree } from '../src/git.ts';
 
 const root = mkdtempSync(join(tmpdir(), 'sb-guess-'));
 const repos = ['ai/edit-engine', 'ai/switchboard', 'poker/gtosolver', 'sites/website', 'harvard/qviewer', 'harvard/qviewer-app'];
@@ -91,8 +92,10 @@ test('several projects of one topic folder: the whole folder, sure when it only 
   const a = await offline().guess('look over my kalshi/polymarket trading what do you think about it any alpha also think hard', markets);
   assert.deepEqual([a.mode, a.repo, a.sure], ['folder', 'markets', true]);
   assert.equal(a.choices[0], 'folder:markets');
+  // A change to both: both projects, changed in one task (not the read-only folder).
   const b = await offline().guess('fix the kalshi bot and update the polymarket fees', markets);
-  assert.deepEqual([b.mode, b.repo, b.sure], ['folder', 'markets', false]);
+  assert.deepEqual([b.mode, b.repo, b.also, b.sure], ['repo', 'markets/kalshi', ['markets/polymarket'], true]);
+  assert.equal(b.choices[0], 'markets/kalshi+markets/polymarket');
   assert.ok(b.choices.includes('markets/kalshi') && b.choices.includes('markets/polymarket'));
 });
 
@@ -337,6 +340,16 @@ test('which project: a typed answer is worked out or asked again', async () => {
   assert.match(questions(db).pending(b.id)[0].questions[0].question, /couldn't tell which project "the moon" is/);
   await answer(b.id, { picked: ['poker/thayerpoker'], other: '' });
   assert.deepEqual([tasks.get(b.id)!.repo, tasks.get(b.id)!.repoMode], ['poker/thayerpoker', 'pick']);
+  // A combination that takes in a repo closed to switchboard: never set, never offered, asked again.
+  whereHooks.closed = (r) => r === 'poker/thayerpoker';
+  const c = submit('show the poker stats on kalshi');
+  assert.ok(!questions(db).pending(c.id)[0].questions[0].options.some((o: any) => o.label === 'poker/thayerpoker'));
+  await answer(c.id, { picked: [], other: 'markets/kalshi + poker/thayerpoker' });
+  assert.deepEqual([tasks.get(c.id)!.repoMode, tasks.get(c.id)!.also], ['ask', []]);
+  assert.match(questions(db).pending(c.id).at(-1)!.questions[0].question, /thayerpoker is closed to switchboard tasks/);
+  await answer(c.id, { picked: ['markets/kalshi'], other: '' });
+  assert.deepEqual([tasks.get(c.id)!.repo, tasks.get(c.id)!.repoMode], ['markets/kalshi', 'pick']);
+  whereHooks.closed = () => false;
   whereHooks.resolve = null;
 });
 
@@ -381,4 +394,85 @@ test('a draft asks one model, and the finished request does not ask it again', a
   assert.deepEqual([a.n, b.n], [1, 1]);
   assert.equal((await g.draft('fix the edit engine', repos)).sure, true); // named: no model at all
   assert.deepEqual([a.n, b.n], [1, 1]);
+});
+
+// --- one change across several projects (a backend and its frontend) ---
+const stack = ['shop/shop-api', 'shop/shop-web', 'shop/shop-ios', 'shop/ledger', 'sites/website', 'archive/shop-old'];
+
+test('projects that are parts of one product', () => {
+  assert.deepEqual(partnersOf('shop/shop-api', stack), ['shop/shop-web', 'shop/shop-ios']);
+  assert.deepEqual(partnersOf('shop/ledger', stack), []);
+  assert.deepEqual(partnersOf('sites/website', stack), []);
+  assert.deepEqual(partnersOf('ai/app', ['ai/app', 'ai/app-backend', 'ai/apple']), ['ai/app-backend']);
+  assert.deepEqual(partnersOf('ai/kalshi', ['ai/kalshi', 'ai/polymarket']), []);
+});
+
+test('several projects as one target: written, read back, labelled and typed', () => {
+  assert.equal(target({ mode: 'repo', repo: 'shop/shop-api', also: ['shop/shop-web'] }), 'shop/shop-api+shop/shop-web');
+  assert.equal(target({ mode: 'repo', repo: 'shop/shop-api' }), 'shop/shop-api');
+  assert.deepEqual(resolveTarget('shop/shop-api+shop/shop-web', stack), { repo: 'shop/shop-api', repoMode: 'pick', also: ['shop/shop-web'] });
+  assert.equal(resolveTarget('shop/shop-api+shop/nope', stack), null);
+  assert.deepEqual(resolveTarget('shop/shop-api+shop/shop-api', stack), { repo: 'shop/shop-api', repoMode: 'pick' });
+  assert.deepEqual(choiceLabel('shop/shop-api+shop/shop-web', stack).label, 'shop-api + shop-web');
+  assert.match(choiceLabel('shop/shop-api+shop/shop-web', stack).description, /both together/);
+  assert.equal(parseChoice('shop-api and shop-web', stack), 'shop/shop-api+shop/shop-web');
+  assert.equal(parseChoice('shop/shop-api + shop/shop-ios', stack), 'shop/shop-api+shop/shop-ios');
+  assert.equal(parseChoice('shop-api and nothing', stack), null);
+});
+
+test('one of two named projects that may only be the reference: asked, the one to change first', async () => {
+  const g = await offline().guess('Fix shop-web to match shop-api', stack);
+  assert.deepEqual([g.repo, g.sure], ['shop/shop-web', false]);
+  assert.deepEqual(g.choices.slice(0, 2), ['shop/shop-web', 'shop/shop-web+shop/shop-api']);
+  // Both to change, in so many words: sure.
+  assert.equal((await offline().guess('add a wishlist field to shop-api and shop-web', stack)).sure, true);
+});
+
+test('a project the request says to leave alone is never one it changes', async () => {
+  for (const p of ['Only update shop-web. Leave shop-api alone.', "update shop-web but don't touch shop-api", 'fix shop-web, keep shop-api as is', 'add a field to shop-web on both ends, but not shop-api']) {
+    const g = await offline().guess(p, stack);
+    assert.equal(g.repo, 'shop/shop-web', p);
+    assert.ok(!(g.also ?? []).includes('shop/shop-api'), p);
+  }
+  assert.deepEqual(leftAlone('fix shop-web and shop-api', stack), []);
+  // Nor when the model says so.
+  const m = await new Guesser(noEmbed, null, root, async () => '{"kind":"repos","repos":["shop/shop-web","shop/shop-api"],"confidence":0.9}').guess('restyle shop-web and leave shop-api alone', stack);
+  assert.deepEqual([m.repo, m.also ?? []], ['shop/shop-web', []]);
+});
+
+test('a change to a project "on both ends" takes its other parts along', async () => {
+  const g = await offline().guess('add a discount code field to shop-api, both backend and frontend', stack);
+  assert.deepEqual([g.mode, g.repo, g.also, g.sure], ['repo', 'shop/shop-api', ['shop/shop-web', 'shop/shop-ios'], true]);
+  // The same project with no word about the other end: just that one.
+  const h = await offline().guess('add a discount code field to shop-api', stack);
+  assert.deepEqual([h.repo, h.also ?? []], ['shop/shop-api', []]);
+  // Only reading: never several to change.
+  assert.notEqual((await offline().guess('explain how shop-api and shop-web talk to each other', stack)).also?.length, 1);
+});
+
+test('the picker model can file one change into several projects', async () => {
+  let seen = '';
+  const ask = async (_s: string, u: string) => { seen = u; return '{"kind":"repos","repos":["shop/shop-api","shop/shop-web","nope/x"],"confidence":0.9,"why":"api and page"}'; };
+  const g = await new Guesser(noEmbed, null, root, ask).guess('let customers save a wishlist', stack);
+  assert.deepEqual([g.mode, g.repo, g.also, g.sure], ['repo', 'shop/shop-api', ['shop/shop-web'], true]);
+  assert.equal(g.choices[0], 'shop/shop-api+shop/shop-web');
+  assert.match(seen, /shop\/shop-api: \(part of one product with shop\/shop-web, shop\/shop-ios\)/);
+  // A single repo picked for a change, unsure: its other parts together are offered too.
+  const one = await new Guesser(noEmbed, null, root, async () => '{"kind":"repo","repo":"shop/shop-web","confidence":0.6}').guess('fix the checkout', stack);
+  assert.equal(one.sure, false);
+  assert.ok(one.choices.includes('shop/shop-web+shop/shop-api+shop/shop-ios'), one.choices.join(' '));
+  // "repos" with only one listed path is just that repo.
+  const solo = await new Guesser(noEmbed, null, root, async () => '{"kind":"repos","repos":["shop/ledger"],"confidence":0.9}').guess('balance the ledger totals', stack);
+  assert.deepEqual([solo.mode, solo.repo, solo.also ?? []], ['repo', 'shop/ledger', []]);
+});
+
+test('a combined diff puts each project under its name', () => {
+  const d = 'diff --git a/src/a.ts b/src/a.ts\nindex 1..2 100644\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +1 @@\n-x\n+y\n';
+  const p = prefixDiff(d, 'shop/shop-web');
+  assert.match(p, /^diff --git a\/shop\/shop-web\/src\/a\.ts b\/shop\/shop-web\/src\/a\.ts$/m);
+  assert.match(p, /^--- a\/shop\/shop-web\/src\/a\.ts$/m);
+  assert.match(p, /^\+\+\+ b\/shop\/shop-web\/src\/a\.ts$/m);
+  assert.match(p, /^\+y$/m);
+  assert.equal(sideWorktree('/wt', 77, 'shop/shop-web'), '/wt/77-shop+shop-web');
+  assert.notEqual(sideWorktree('/wt', 77, 'shop/api'), sideWorktree('/wt', 77, 'shop-api'));
 });

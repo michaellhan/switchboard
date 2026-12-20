@@ -492,6 +492,7 @@ struct ComposeView: View {
                 let line = g.mode == "none" ? "No repo: it answers here\(why)\(ask)"
                     : g.mode == "new" ? "New project \(g.repo)\(why)\(ask)"
                     : g.mode == "folder" ? "Reads all of \(g.repo), changes nothing\(why)\(ask)"
+                    : !(g.also ?? []).isEmpty ? "Changes \(g.projects) together\(why)\(ask.isEmpty && !g.sure && !open ? " · pick another if that's wrong" : ask)"
                     : "Goes to \(g.repo)\(why)\(ask.isEmpty && !g.sure && !open ? " · pick another if that's wrong" : ask)"
                 return (line, open ? Theme.faint : g.sure ? Theme.ok : Theme.warn, open)
             }

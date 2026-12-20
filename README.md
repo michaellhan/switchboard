@@ -252,6 +252,14 @@ The dashboard and the apps share one set of features:
 - **Busy Macs**: a task with a project waits for a Mac with a free task slot, enough free memory and a CPU under its
   limit (`limits` in `config/repos.json`). Only normal-priority work counts as CPU load: long jobs run under `heavy` give
   way to a task. A question about a whole topic folder only reads, so it starts on a Mac at once, like a chat.
+- **Several projects at once**: a change that spans projects, like a backend and its frontend in separate repos, goes to
+  all of them in one task. Switchboard picks this when the request names two projects and asks for a change. It also
+  picks it when the request names one project and says "backend and frontend", "both ends" or "full stack", and that
+  project has sibling parts (`shop-api`, `shop-web`). The picker model can choose it too. When it isn't sure, it
+  offers the combination as a choice. By hand: "Several projects…" in the composer, or `repo: "shop/api+shop/web"`
+  in the API. One agent works in a worktree of each, on the same branch. Each project with changes is tested,
+  reviewed (one combined diff), committed and merged on its own. Only a Mac that has all of them takes the task.
+  Races and splits run in the first project only. When one named project may only be the reference ("fix web to match api"), it asks.
 - **Chats** (requests without a project) don't wait for a free Mac: they run on the rented server when there is one
   (see A server instead of a Mac). Without it they start within seconds on `server_mac` in
   `config/repos.json`, the Mac that is always on, however busy its CPU or task slots are. They are held only when it has

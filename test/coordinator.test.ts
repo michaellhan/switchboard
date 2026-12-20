@@ -267,3 +267,22 @@ test('a task runs on the Mac its words ask for, and a follow-up can move it ther
   assert.ok((await call('GET', `/api/tasks/${v.id}`)).body.events.some((e: any) => e.text === "can't run on mini: it doesn't have sites/website"));
   await call('POST', `/api/tasks/${v.id}/cancel`);
 });
+
+test('one task across several projects: kept together, and only a Mac with all of them takes it', async () => {
+  for (const x of (await call('GET', '/api/tasks')).body.tasks) if (x.status === 'queued') await call('POST', `/api/tasks/${x.id}/cancel`);
+  const beat = async (over: any = {}) => (await call('POST', '/api/worker/heartbeat', worker(over))).body.task;
+  const { body: t } = await call('POST', '/api/tasks', { repo: 'sites/website+markets/kalshi', prompt: 'show the kalshi P&L on the website', vendor: 'codex' });
+  assert.deepEqual([t.repo, t.repoMode, t.also], ['sites/website', 'pick', ['markets/kalshi']]);
+  // A Mac with only one of them leaves it.
+  assert.equal((await beat({ host: 'mini', repos: ['sites/website'] }))?.id, undefined);
+  const got = await beat();
+  assert.equal(got?.id, t.id);
+  assert.deepEqual(got.also, ['markets/kalshi']);
+  await call('POST', `/api/tasks/${t.id}/cancel`);
+  // The same with an "also" list, and too many or unknown-looking ones are refused.
+  const { body: u } = await call('POST', '/api/tasks', { repo: 'sites/website', also: ['markets/kalshi'], prompt: 'link the P&L page', vendor: 'codex' });
+  assert.deepEqual(u.also, ['markets/kalshi']);
+  await call('POST', `/api/tasks/${u.id}/cancel`);
+  assert.equal((await call('POST', '/api/tasks', { repo: 'a/a+b/b+c/c+d/d+e/e', prompt: 'x', vendor: 'codex' })).status, 400);
+  assert.equal((await call('POST', '/api/tasks', { repo: 'sites/website+../etc', prompt: 'x', vendor: 'codex' })).status, 400);
+});

@@ -556,6 +556,7 @@ async function startRace(ctx: Ctx, parent: Task, o: any) {
   if (parent.repoMode === 'folder') return stay('it reads a whole topic folder and changes nothing, so one agent answers it');
   if (parent.repoMode === 'new') return stay('a new project is set up by its first task, so one agent does that');
   if (parent.mode === 'plan') return stay('a plan-only task changes nothing, so there is nothing to race');
+  if (parent.also?.length) return stay('it changes several projects at once, which one agent does with a worktree in each');
   if (parent.tools.length) return stay(`it uses ${parent.tools.join(', ')}, which only Claude has, so Claude runs it alone`);
   if (parent.vendorPin && !VENDORS.includes(parent.vendorPin as Vendor)) return stay('it is pinned to a model outside Claude, Codex and Antigravity, which does not race');
   const vendors = pickContenders(verdicts(ctx), offered(ctx, parent.repo), { vendors: o.vendors, pin: parent.vendorPin });
@@ -719,6 +720,7 @@ async function startSplit(ctx: Ctx, parent: Task) {
   if (parent.repoMode === 'folder') return stay('it reads a whole topic folder and changes nothing, so there is nothing to split');
   if (parent.repoMode === 'new') return stay('a new project is set up by its first task, so one agent does that');
   if (parent.mode === 'plan') return stay('a plan-only task changes nothing, so there is nothing to split');
+  if (parent.also?.length) return stay('it changes several projects at once, which one agent does with a worktree in each');
   if (parent.tools.length) return stay(`it uses ${parent.tools.join(', ')}, which only one Claude session can hold`);
   const g: Group = { parent: parent.id, kind: 'split', phase: 'planning', opts: {}, data: {}, at: ctx.now() };
   saveGroup(ctx, g);

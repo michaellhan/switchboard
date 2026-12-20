@@ -45,7 +45,11 @@ struct RepoGuess: Codable {
     var choices: [String]? = nil
     /// The picker model's own confidence, when it was asked.
     var conf: Double? = nil
-    var short: String { repo.split(separator: "/").last.map(String.init) ?? repo }
+    /// More projects the change spans beside repo (a backend and its frontend): changed together in one task.
+    var also: [String]? = nil
+    var short: String { ([repo] + (also ?? [])).map { $0.split(separator: "/").last.map(String.init) ?? $0 }.joined(separator: " + ") }
+    /// Every project it changes, in words: "shop/api and shop/web".
+    var projects: String { ([repo] + (also ?? [])).joined(separator: " and ") }
     /// Not sure, so it asks which project before the task starts.
     var willAsk: Bool { !sure && (choices?.count ?? 0) > 1 }
 }
@@ -307,17 +311,24 @@ struct TaskItem: Decodable, Identifiable, Hashable {
     let group: String?
     /// folder: repo is a whole topic folder, read and not changed; ask: waiting for the user to say which project.
     let repoMode: String?
+    /// More projects the same change spans (a backend and its frontend), each changed and merged with repo.
+    let also: [String]
     /// Where it works, in words.
     var place: String {
         switch repoMode {
         case "ask": return "which project?"
         case "folder": return "all of \(repo)"
-        default: return repo.isEmpty ? "no repo" : repo
+        default: return repo.isEmpty ? "no repo" : ([repo] + also).joined(separator: " + ")
         }
+    }
+    /// The same, each project by its last name: "shop-api + shop-web".
+    var shortPlace: String {
+        repoMode == "ask" || repoMode == "folder" || repo.isEmpty ? place
+            : ([repo] + also).map { $0.split(separator: "/").last.map(String.init) ?? $0 }.joined(separator: " + ")
     }
 
     enum CodingKeys: String, CodingKey {
-        case repoMode
+        case repoMode, also
         case id, createdAt, updatedAt, repo, prompt, taskClass, vendorPin, modelPin, accountPin, workHostAgents, status, host, vendor, model, branch, result, url
         case sentMode = "mode", sentTools = "tools", sideSession, modeAuto
         case named = "title", pinned, archived, attachments, usage, diffStat, effort, parent, group
@@ -330,6 +341,7 @@ struct TaskItem: Decodable, Identifiable, Hashable {
         updatedAt = try c.decode(Double.self, forKey: .updatedAt)
         repo = try c.decode(String.self, forKey: .repo)
         repoMode = try c.decodeIfPresent(String.self, forKey: .repoMode)
+        also = (try? c.decodeIfPresent([String].self, forKey: .also)) ?? []
         prompt = try c.decode(String.self, forKey: .prompt)
         taskClass = try c.decode(String.self, forKey: .taskClass)
         vendorPin = try c.decodeIfPresent(String.self, forKey: .vendorPin)

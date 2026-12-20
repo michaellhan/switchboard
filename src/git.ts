@@ -115,3 +115,17 @@ export function commitSubject(text: string | null | undefined): string | null {
   if (s.length < 8) return null;
   return s.length <= 72 ? s : s.slice(0, 71).replace(/\s+\S*$/, '') + '…';
 }
+
+/** A diff whose paths are put under a folder name ("src/a.ts" → "ai/web/src/a.ts"): how a task that changes several
+ *  projects shows one combined change. */
+export function prefixDiff(text: string, dir: string): string {
+  const d = dir.replace(/\/+$/, '');
+  return text
+    .replace(/^diff --git a\/(.*) b\/(.*)$/gm, (_m, a, b) => `diff --git a/${d}/${a} b/${d}/${b}`)
+    .replace(/^(---|\+\+\+) ([ab])\/(.*)$/gm, (_m, s, side, p) => `${s} ${side}/${d}/${p}`)
+    .replace(/^(rename|copy) (from|to) (.*)$/gm, (_m, k, w, p) => `${k} ${w} ${d}/${p}`);
+}
+
+/** Where a task's worktree for another project it changes lives, beside its main one: wt/77-ai+web. The "/" becomes
+ *  "+", which no repo name has, so two repos never share one (ai/web and ai-web are 77-ai+web and 77-ai-web). */
+export const sideWorktree = (root: string, id: number, repo: string) => join(root, `${id}-${repo.replace(/\//g, '+')}`);

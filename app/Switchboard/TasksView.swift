@@ -281,7 +281,7 @@ struct PhoneTasksHome: View {
         let statusColor = needs ? Theme.warn : Tint.task(t)
         let statusWord = needs ? "Needs you" : (Names.status[t.status] ?? t.status)
         let isLive = needs || (t.isLive && t.status != "queued")
-        let repoShort = t.place == "no repo" ? nil : t.place.split(separator: "/").last.map(String.init) ?? t.place
+        let repoShort = t.place == "no repo" ? nil : t.shortPlace
 
         return Button { go(.task(t.id)) } label: {
             VStack(alignment: .leading, spacing: 9) {
@@ -1159,7 +1159,7 @@ struct TaskDetailView: View {
                             if t.place != "no repo" {
                                 HStack(spacing: 4) {
                                     Image(systemName: "folder").font(.ui(10))
-                                    Text(t.place.split(separator: "/").last.map(String.init) ?? t.place)
+                                    Text(t.shortPlace)
                                 }
                                 .font(.ui(12))
                                 .foregroundStyle(Theme.muted)

@@ -634,7 +634,7 @@
           <button type="button" class="ghost sq" id="clip-new" aria-label="Attach images or files" title="Attach images or files (or paste, or drop them here)"><svg class="ic"><use href="#i-clip"/></svg></button>
           <input type="file" id="file-new" multiple hidden>
           <button type="button" class="ghost sq" id="slash-new" aria-label="Commands and saved prompts" title="Commands and saved prompts (or type /)">/</button>
-          <pick-list id="repo" aria-label="Project"><option value="">Auto project</option><option value="none">No repo</option><option value="new">New project…</option><optgroup label="Whole topic folder (reads, changes nothing)" id="folders"></optgroup><optgroup label="Projects" id="repos"></optgroup></pick-list>
+          <pick-list id="repo" aria-label="Project"><option value="">Auto project</option><option value="none">No repo</option><option value="new">New project…</option><option value="multi">Several projects…</option><optgroup label="Whole topic folder (reads, changes nothing)" id="folders"></optgroup><optgroup label="Projects" id="repos"></optgroup></pick-list>
           <input id="newname" class="pill" hidden placeholder="topic/name" aria-label="New project folder, as topic/name" autocomplete="off" spellcheck="false">
           <pick-list id="cls" aria-label="Kind of task"><option value="">Auto kind</option></pick-list>
           <pick-list id="pin" aria-label="Who runs it"><option value="">Auto by quota</option><option value="claude">Claude</option><option value="codex">Codex</option><option value="agy">Antigravity</option></pick-list>
@@ -962,9 +962,12 @@ function toolsValue() {
 }
 function toolsChosen() { const v = toolsValue(); return chosen()[0] && chosen()[0] !== 'claude' && v === 'auto' ? [] : v === 'auto' ? autoTools : v === 'none' ? [] : v; }
 $('repo').addEventListener('change', () => {
-  const nw = $('repo').value === 'new';
-  $('newname').hidden = !nw;
-  if (nw) { if (!$('newname').value && lastGuess && lastGuess.mode === 'new') $('newname').value = lastGuess.repo; $('newname').focus(); }
+  const v = $('repo').value, nw = v === 'new', multi = v === 'multi';
+  $('newname').hidden = !nw && !multi;
+  $('newname').placeholder = multi ? 'topic/api + topic/web' : 'topic/name';
+  $('newname').setAttribute('aria-label', multi ? 'Projects to change together, joined with +' : 'New project folder, as topic/name');
+  if (multi) { if (!$('newname').value.includes('+') && lastGuess && (lastGuess.also || []).length) $('newname').value = [lastGuess.repo, ...lastGuess.also].join(' + '); $('newname').focus(); }
+  else if (nw) { if (!$('newname').value && lastGuess && lastGuess.mode === 'new') $('newname').value = lastGuess.repo; $('newname').focus(); }
   drawQuickRepos();
   preview();
 });
@@ -986,9 +989,19 @@ const guesses = guessing({
     }
   },
 });
-function whereOk() {
-  return $('repo').value !== 'new' || NEW_RE.test($('newname').value.trim().toLowerCase());
+/** The projects typed for "Several projects…": known ones, two to four of them; null when that isn't it. */
+function multiRepos() {
+  const known = (lastTasks || {}).repos || [];
+  const one = (x) => { const by = known.filter((r) => r.split('/').pop() === x); return known.includes(x) ? x : by.length === 1 ? by[0] : x; };
+  const all = [...new Set($('newname').value.split(/\s*[+,]\s*/).map((x) => x.trim().replace(/^~?\/?(projects\/)?/, '')).filter(Boolean).map(one))];
+  return all.length >= 2 && all.length <= 4 && all.every((r) => known.includes(r)) ? all : null;
 }
+function whereOk() {
+  const v = $('repo').value;
+  return v === 'multi' ? !!multiRepos() : v !== 'new' || NEW_RE.test($('newname').value.trim().toLowerCase());
+}
+/** Where a task works, in words: "shop-api + shop-web" for one that changes several projects. */
+const placeOf = (t, short) => [t.repo, ...(t.also || [])].filter(Boolean).map((r) => (short ? r.split('/').pop() : r)).join(' + ');
 let whereNow = '';
 function where(html, c, live) {
   const line = html ? `${lamp(c || 'var(--faint)', live)}<span>${html}</span>` : '';
@@ -997,7 +1010,8 @@ function where(html, c, live) {
 }
 function guessWhere() {
   const v = $('repo').value, task = asked();
-  $('newname').classList.toggle('bad', v === 'new' && !!$('newname').value.trim() && !whereOk());
+  $('newname').classList.toggle('bad', (v === 'new' || v === 'multi') && !!$('newname').value.trim() && !whereOk());
+  if (v === 'multi') { const m = multiRepos(); return where(m ? `Changes ${m.map((r) => `<b>${esc(r)}</b>`).join(' and ')} together: one agent, a worktree in each, each merged on its own.` : 'Name two to four projects joined with +, like shop/api + shop/web.'); }
   if (v === 'none') return where('No repo: it works in a scratch folder and answers here.');
   if (v.startsWith('folder:')) return where(`Reads every project in <b>${esc(v.slice(7))}</b> and changes none of them; the answer comes here.`);
   if (v === 'new') return where(whereOk() ? `New private repo <b>${esc($('newname').value.trim().toLowerCase())}</b>, created in ~/projects and on GitHub.` : 'Name it topic/name, like sites/recipe-scaler.');
@@ -1007,12 +1021,14 @@ function guessWhere() {
 // open: for the text a moment ago, with the pick for what is there now still to come.
 function showGuess(g, open) {
   const short = g.repo.split('/').pop();
-  $('repo').options[0].text = g.mode === 'none' ? 'Auto: no repo' : g.mode === 'new' ? `Auto: new ${short}` : g.mode === 'folder' ? `Auto: all of ${g.repo}` : `Auto: ${short}`;
+  const several = (g.also || []).length ? [g.repo, ...g.also] : null;
+  $('repo').options[0].text = g.mode === 'none' ? 'Auto: no repo' : g.mode === 'new' ? `Auto: new ${short}` : g.mode === 'folder' ? `Auto: all of ${g.repo}` : several ? `Auto: ${placeOf(g, true)}` : `Auto: ${short}`;
   const why = g.why ? ` · ${esc(g.why)}` : '';
   const ask = open || g.sure || (g.choices || []).length < 2 ? '' : ' · not sure, so it will ask you which project before it starts (or pick one above)';
   const line = g.mode === 'none' ? `No repo: it answers here${why}${ask}`
     : g.mode === 'folder' ? `Reads all of <b>${esc(g.repo)}</b>, changes nothing${why}${ask}`
     : g.mode === 'new' ? `New project <b>${esc(g.repo)}</b>${why}${ask}`
+    : several ? `Changes ${several.map((r) => `<b>${esc(r)}</b>`).join(' and ')} together${why}${ask || (g.sure || open ? '' : ' · pick another above if that\'s wrong')}`
     : `Goes to <b>${esc(g.repo)}</b>${why}${ask || (g.sure || open ? '' : ' · pick another above if that\'s wrong')}`;
   where(line, open ? 'var(--faint)' : g.sure ? 'var(--ok)' : 'var(--warn)', open);
 }
@@ -1022,7 +1038,7 @@ $('ask').onsubmit = async (e) => {
   if (window.heardOut && !(await heardOut($('task')))) return; // sent while it was being dictated: the last words first (web/input.js)
   const text = $('task').value.trim(), v = $('repo').value;
   if (!text || slash.run('new', text) || !whereOk()) return;
-  const repo = v === 'new' ? 'new:' + $('newname').value.trim().toLowerCase() : v;
+  const repo = v === 'new' ? 'new:' + $('newname').value.trim().toLowerCase() : v === 'multi' ? multiRepos().join('+') : v;
   $('send').disabled = true;
   try {
     const t = await api('/api/tasks', { method: 'POST', body: JSON.stringify({
@@ -1090,8 +1106,8 @@ function drawList() {
     const sc = needs ? 'var(--warn)' : taskColor(t);
     const sw = needs ? 'Needs you' : (STATUS[t.status] || t.status);
     const isLive = needs || (LIVE.includes(t.status) && t.status !== 'queued');
-    const place = t.repoMode === 'ask' ? 'which project?' : t.repoMode === 'folder' ? `all of ${t.repo}` : t.repo ? t.repo : 'no repo';
-    const shortRepo = t.repo ? t.repo.split('/').pop() : '';
+    const place = t.repoMode === 'ask' ? 'which project?' : t.repoMode === 'folder' ? `all of ${t.repo}` : t.repo ? placeOf(t) : 'no repo';
+    const shortRepo = t.repo ? placeOf(t, true) : '';
     return `<a class="row${t.id === open ? ' on' : ''}${t.archived ? ' gone' : ''}${needs ? ' needs' : ''}" href="#task/${t.id}">${needs ? lamp('var(--warn)', true) : taskLamp(t)}<span><div class="rtop"><b>${esc(titleOf(t))}</b><time class="rtime">${shortAgo(t.updatedAt, d.now)}</time></div>
       <small class="rdesk">${esc(sw)} · ${esc(place)} · ${ago(t.updatedAt, d.now)}${t.archived ? ' · archived' : ''}</small>
       <div class="rmeta"><span class="spill" style="--c:${sc}">${lamp(sc, isLive)}${esc(sw)}</span>${t.vendor ? `<span class="rvend"><i style="--c:${vcolor(t.vendor)}"></i>${name(t.vendor)}</span>` : ''}${shortRepo ? `<span>${esc(shortRepo)}</span>` : ''}</div></span>${
@@ -1456,7 +1472,7 @@ function usageBits(u) {
 }
 function drawHead(t, messages) {
   const title = titleOf(t), side = messages.filter((m) => m.kind === 'side'), ds = t.diffStat;
-  const bits = [t.effort && `${esc(t.effort)} effort`, t.repoMode === 'ask' ? 'which project? (waiting for you)' : t.repoMode === 'folder' ? `all of ${esc(t.repo)}` : t.repo ? esc(t.repo) : (t.repoMode === 'none' ? 'no repo' : ''), t.host && esc(t.host), t.branch && esc(t.branch), t.mode !== 'auto' && MODE_NAME[t.mode],
+  const bits = [t.effort && `${esc(t.effort)} effort`, t.repoMode === 'ask' ? 'which project? (waiting for you)' : t.repoMode === 'folder' ? `all of ${esc(t.repo)}` : t.repo ? esc(placeOf(t)) : (t.repoMode === 'none' ? 'no repo' : ''), t.host && esc(t.host), t.branch && esc(t.branch), t.mode !== 'auto' && MODE_NAME[t.mode],
     (t.tools || []).length && `uses ${esc(t.tools.map((c) => c.replace(/^Google /, '')).join(', '))}`, ...usageBits(t.usage), `#${t.id}`].filter(Boolean);
   setHTML($('thead'), `<a class="ghost backb" href="#" aria-label="Back to tasks">${ICON('back')}</a><div class="tt"><h1 title="${esc(title)}">${esc(title)}</h1>
     <div class="tsub">${taskLamp(t)}<b>${STATUS[t.status] || esc(t.status)}</b>${t.vendor ? `<span class="sep">·</span><span>${name(t.vendor)} <code>${esc(t.model || '')}</code>${t.account && t.account !== 'main' ? ` as ${esc(t.account)}` : ''}</span>` : ''}${bits.map((b) => `<span class="sep">·</span><span>${b}</span>`).join('')}</div></div>
@@ -2008,9 +2024,11 @@ async function tact(id, action, body) {
 // The same request back in the composer, to change before running it again.
 function editAsNew(t) {
   $('task').value = t.prompt;
-  const want = t.repoMode === 'none' ? 'none' : t.repoMode === 'folder' ? `folder:${t.repo}` : t.repoMode === 'guess' || t.repoMode === 'ask' ? '' : t.repo;
+  const several = (t.also || []).length && t.repoMode !== 'guess' && t.repoMode !== 'ask';
+  const want = t.repoMode === 'none' ? 'none' : t.repoMode === 'folder' ? `folder:${t.repo}` : t.repoMode === 'guess' || t.repoMode === 'ask' ? '' : several ? 'multi' : t.repo;
   $('repo').value = [...$('repo').options].some((o) => o.value === want) ? want : '';
-  $('newname').hidden = true;
+  $('newname').value = several ? placeOf(t) : '';
+  $('repo').dispatchEvent(new Event('change'));
   $('mode').value = t.modeAuto ? 'smart' : t.mode;
   location.hash = '#new';
   preview();

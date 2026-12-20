@@ -10,7 +10,9 @@
 // Cards come from the Macs that have the repo checked out (workers send them to the daemon), so a project that is
 // not on the daemon's own disk is still known by more than its name.
 // A request that spans several projects of one topic folder ("my kalshi/polymarket trading") goes to the whole
-// folder: the agent reads every project there and changes none. When the answer isn't clear, the guess is
+// folder: the agent reads every project there and changes none. A change that spans projects that work together
+// (a backend and its frontend in two repos, or two repos the prompt names) goes to all of them at once: the guess
+// is the first, with `also` the rest, and one agent changes them side by side. When the answer isn't clear, the guess is
 // marked not sure and carries the choices to put to the user (the daemon asks before the task runs).
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
@@ -29,6 +31,8 @@ export type Guess = {
   /** The picker model's confidence, when it was asked. */
   conf?: number;
   alternatives: { repo: string; score: number }[];
+  /** More projects the change spans, beside repo (mode 'repo' only): one agent changes them all. */
+  also?: string[];
   /** What to offer when not sure, as the submit form's repo values (markets/kalshi, folder:markets, none,
    *  new:sites/x), the guess itself first. */
   choices: string[];
@@ -40,16 +44,36 @@ type Start = { done: Guess | null; cards: Map<string, Card>; sig: Signals; hist:
 /** A past request and where the user said it belongs: shown to the picker model so it files alike. */
 export type Pick = { prompt: string; target: string };
 
-/** A guess as the submit form's repo value. */
-export const target = (g: { mode: Guess['mode']; repo: string }) =>
-  g.mode === 'none' ? 'none' : g.mode === 'folder' ? `folder:${g.repo}` : g.mode === 'new' ? `new:${g.repo}` : g.repo;
+/** A guess as the submit form's repo value. Several projects at once are joined with "+": ai/api+ai/web. */
+export const target = (g: { mode: Guess['mode']; repo: string; also?: string[] }) =>
+  g.mode === 'none' ? 'none' : g.mode === 'folder' ? `folder:${g.repo}` : g.mode === 'new' ? `new:${g.repo}` : [g.repo, ...(g.also ?? [])].join('+');
+
+/** The most projects one task changes at once. */
+export const MAX_REPOS = 4;
+
+/** What a repo's name says it is part of: "shop-backend", "shop-web" and "shop" are all "shop". */
+const PART = /[-_.](?:backend|frontend|front|back|api|server|web|webapp|app|client|ui|site|ios|android|mobile|admin|dashboard|worker|core|service|svc|bot|cli|desktop|extension)$/;
+const stemOf = (repo: string) => { const b = repo.split('/').pop()!.toLowerCase(); const s = b.replace(PART, ''); return s.length >= 3 ? s : b; };
+/** Repos that look like other parts of one product with this one: same topic folder, same name but for a
+ *  -backend/-frontend/-api/-web/-app kind of ending ("shop-api" and "shop-web", "shop" and "shop-ios"). */
+export function partnersOf(repo: string, repos: string[]): string[] {
+  const top = repo.includes('/') ? repo.split('/')[0] : '', stem = stemOf(repo);
+  return repos.filter((r) => r !== repo && !r.startsWith('archive/') && (r.includes('/') ? r.split('/')[0] : '') === top && stemOf(r) === stem
+    && (PART.test(r.split('/').pop()!.toLowerCase()) || PART.test(repo.split('/').pop()!.toLowerCase()))).slice(0, MAX_REPOS - 1);
+}
 
 /** The topic folders the repos sit in (archive left out). */
 export const topicsOf = (repos: string[]) => [...new Set(repos.filter((r) => r.includes('/')).map((r) => r.split('/')[0]))].filter((t) => t !== 'archive');
 
 /** A submit form's repo value as a task's repo and mode. Null when it doesn't name anything known. */
-export function resolveTarget(v: string, known: string[]): { repo: string; repoMode: 'pick' | 'new' | 'none' | 'folder' } | null {
+export function resolveTarget(v: string, known: string[]): { repo: string; repoMode: 'pick' | 'new' | 'none' | 'folder'; also?: string[] } | null {
   if (v === 'none') return { repo: '', repoMode: 'none' };
+  // Several projects at once: every one has to be known, and the first leads.
+  if (v.includes('+')) {
+    const all = [...new Set(v.split('+').map((x) => x.trim()).filter(Boolean))];
+    if (all.length > MAX_REPOS || !all.every((r) => known.includes(r))) return null;
+    return all.length === 1 ? { repo: all[0], repoMode: 'pick' } : { repo: all[0], repoMode: 'pick', also: all.slice(1) };
+  }
   if (v.startsWith('folder:')) { const f = v.slice(7).toLowerCase(); return topicsOf(known).includes(f) ? { repo: f, repoMode: 'folder' } : null; }
   if (v.startsWith('new:')) { const r = v.slice(4).toLowerCase(); return { repo: r, repoMode: known.includes(r) ? 'pick' : 'new' }; }
   return v ? { repo: v, repoMode: 'pick' } : null;
@@ -63,6 +87,10 @@ export function choiceLabel(t: string, repos: string[]): { label: string; descri
     return { label: `All of ${f}`, description: `Reads ${inside.join(', ') || 'every project there'}; changes nothing.` };
   }
   if (t.startsWith('new:')) return { label: `New project ${t.slice(4)}`, description: 'A new private repo in ~/projects and on GitHub.' };
+  if (t.includes('+')) {
+    const all = t.split('+'), short = all.map((r) => r.split('/').pop()!);
+    return { label: (new Set(short).size === short.length ? short : all).join(' + '), description: `Changes ${all.length === 2 ? 'both' : `all ${all.length}`} together in one task: ${all.join(', ')}.` };
+  }
   return { label: t, description: '' };
 }
 
@@ -73,6 +101,12 @@ export function parseChoice(text: string, repos: string[]): string | null {
   if (/^(none|no( repo| project)?|nothing|scratch)$/.test(x)) return 'none';
   const exact = repos.find((r) => r.toLowerCase() === x);
   if (exact) return exact;
+  // Several at once: "api + web", "shop-api and shop-web", "a, b".
+  const parts = x.split(/\s*(?:\+|,|&|\band\b)\s*/).filter(Boolean);
+  if (parts.length > 1 && parts.length <= MAX_REPOS) {
+    const each = parts.map((p) => repos.find((r) => r.toLowerCase() === p) ?? (() => { const l = repos.filter((r) => r.split('/').pop()!.toLowerCase() === p); return l.length === 1 ? l[0] : null; })());
+    if (each.every(Boolean) && new Set(each).size === each.length) return each.join('+');
+  }
   const m = x.match(/^(?:all(?: of)?|whole|every(?:thing in)?)\s+(\S+)$/);
   const top = topicsOf(repos).find((t) => t === (m ? m[1] : x));
   if (top) return `folder:${top}`;
@@ -287,6 +321,10 @@ const CHANGE = /\b(build|make|create|add|fix|implement|refactor|deploy|rename|de
 const QUESTION = /^(what|who|whom|whose|when|where|why|how|which|is|are|was|were|do|does|did|can|could|should|would|will|explain|summari[sz]e|compare|tell me|give me|recommend|research|find out)\b|\?\s*$/i;
 const BUILD = /\b(build|make|create|write|add|fix|implement|refactor|deploy|code|script|app|site|website|repo|bug|feature|test)\b/i;
 /** "don't change anything", "without editing", "read-only": the user said not to touch the code. */
+/** Another project named as what to go by, not as something to change: "to match", "like", "based on", "from". */
+const REFERENCE = /\b(match(?:es|ing)?|like|same (?:as|way)|based on|similar to|copy|copied|mirror(?:ing)?|port(?:ing)? .{0,40}\b(?:from|to)|from|the way|consistent with|in line with|according to|follow(?:ing)?)\b/i;
+/** The change is said to reach across a product's parts. */
+const ACROSS = /\b(both (?:ends|sides|repos|projects|parts)|(?:back[- ]?end|server|api)\s+(?:and|&|\+|\/)\s+(?:the\s+)?(?:front[- ]?end|client|ui|app|site|web)|(?:front[- ]?end|client|ui|app|site|web)\s+(?:and|&|\+|\/)\s+(?:the\s+)?(?:back[- ]?end|server|api)|full[- ]?stack|end[- ]to[- ]end|across (?:the )?(?:repos|projects|stack))\b/i;
 const HANDS_OFF = /\b(don'?t|do not|dont|never|without|no need to)\s+(\w+\s+){0,2}?(chang|edit|touch|modify|commit|deploy)\w*|\bjust (explain|tell|answer|look|read)\b|\bread[- ]only\b|\bno changes\b/i;
 /** The request only asks for an answer: a question, a review or an explanation, with no change asked for (or one
  *  ruled out in so many words). A task that changed nothing after such a request ended as answered, not empty. */
@@ -301,10 +339,11 @@ type Related = (q: string) => Promise<{ project: string; score: number; title?: 
 export type Ask = (system: string, user: string) => Promise<string | { text: string; by: string }>;
 
 const PICK_SYSTEM = `You file one person's request into the right project folder on their Mac. Reply with JSON only:
-{"kind": "repo" | "folder" | "new" | "none", "repo": "<a listed path, or empty>", "new_topic": "<topic folder>", "new_name": "<short kebab-case name for a new project>", "alternatives": ["<other listed paths that could also be right, likeliest first, at most 3>"], "confidence": <0..1>, "why": "<under 15 words>"}
+{"kind": "repo" | "repos" | "folder" | "new" | "none", "repo": "<a listed path, or empty>", "repos": ["<for kind repos: every listed path the change needs, the main one first>"], "new_topic": "<topic folder>", "new_name": "<short kebab-case name for a new project>", "alternatives": ["<other listed paths that could also be right, likeliest first, at most 3>"], "confidence": <0..1>, "why": "<under 15 words>"}
 How to choose:
 - They write short, with typos, and assume you know their projects. Match what they describe to the project that has it: its description, its folders and pages, its live address, its recent commits, and where their similar past chats happened. A page or feature lives in the project whose folder list has it, or whose deploy publishes it (its live addresses), not in a new one. A site checkout marked as another project's built site is edited in that project.
 - "repo": work on, or a question about, one listed project. Most requests are this. Prefer a listed project over a new one whenever one plausibly has the thing.
+- "repos", with repos listing 2 to ${MAX_REPOS} paths: one change that needs code in several listed projects at once, such as a feature whose backend and frontend are separate projects (an API field and the page that shows it), or two projects the request names and asks to change together. Only when the change itself spans them; a change that fits in one of them is "repo". Projects marked as parts of one product are the usual case.
 - "folder", with new_topic set to the topic folder: a review or question that spans several projects of one topic folder ("look over my trading" when there are markets/kalshi and markets/polymarket). Nothing is changed there.
 - "new", with new_topic and new_name: they ask to build something none of the listed projects has. Never for fixing or changing something that already exists: when it exists but you cannot tell where, give the likeliest listed project with a low confidence.
 - "none": needs none of their code: a general question, writing, a lookup, small talk, an email or calendar errand. So is judging a bet, price or event from public data: Kalshi and Polymarket are outside services as well as project names, and a request that brings its own facts and says which public sources to use is "none" even when a project trades there or past chats did similar research, unless it is about their own bots, code, records or positions.
@@ -395,7 +434,33 @@ export function signals(text: string, repos: string[], cards: Map<string, Card>)
       if (name) weak.push({ repo: r, name, word: w });
     }
   }
-  return { named, folders, links, also: dedupe(also), weak: weak.slice(0, 8) };
+  // A project the request says to leave alone ("leave shop-api alone", "don't touch shop-api") points nowhere.
+  const off = new Set(leftAlone(text, live));
+  if (!off.size) return { named, folders, links, also: dedupe(also), weak: weak.slice(0, 8) };
+  return { named: named.filter((r) => !off.has(r)), folders: folders.filter((f) => !off.has(f.repo)).map((f) => ({ ...f, claimed: f.claimed.filter((r) => !off.has(r)) })),
+    links: links.map((l) => ({ ...l, repos: l.repos.filter((r) => !off.has(r)) })).filter((l) => l.repos.length), also: dedupe(also).filter((r) => !off.has(r)), weak: weak.filter((x) => !off.has(x.repo)).slice(0, 8) };
+}
+
+/** Words just before a project's name that keep it out: "leave", "don't touch", "not", "except", "without changing". */
+const OFF_BEFORE = /\b(?:leave|leaving|keep|keeping|don'?t (?:touch|change|edit|modify|update)|do not (?:touch|change|edit|modify|update)|never (?:touch|change|edit)|without (?:touching|changing|editing)|not|nor|except(?: for)?|but not|other than|ignore|ignoring|skip|skipping)\s+(?:the\s+|my\s+|in\s+)?$/i;
+/** Words just after it: "shop-api alone", "shop-api as is", "shop-api untouched". */
+const OFF_AFTER = /^(?:'s)?\s*(?:\w+\s+){0,2}?(?:alone|untouched|as[- ]is|unchanged|out of (?:it|this))\b/i;
+/** Repos a request names only to keep the change out of them. */
+export function leftAlone(text: string, repos: string[]): string[] {
+  const out: string[] = [];
+  for (const r of repos) {
+    const re = mentionRe(r);
+    if (!re) continue;
+    const g = new RegExp(re.source, 'gi');
+    let seen = false, kept = true;
+    for (let m; (m = g.exec(text));) {
+      seen = true;
+      const before = text.slice(Math.max(0, m.index - 40), m.index), after = text.slice(m.index + m[0].length, m.index + m[0].length + 30);
+      if (!(OFF_BEFORE.test(before) || (/\b(?:leave|leaving|keep|keeping)\b/i.test(before) && OFF_AFTER.test(after)) || /^\s*(?:alone|untouched|as[- ]is)\b/i.test(after))) { kept = false; break; }
+    }
+    if (seen && kept) out.push(r);
+  }
+  return out;
 }
 
 /** The user's closest past chats, as votes for the projects they happened in. */
@@ -513,7 +578,8 @@ export class Guesser {
     const listed = repos.filter((r) => !r.startsWith('archive/'));
     // A site checkout filled by another repo's deploy script says so: the work goes in the source.
     const builtBy = (r: string) => { const d = cards.get(r)?.domain; const s = d ? listed.filter((o) => o !== r && cards.get(o)?.ships?.includes(d)) : []; return s.length === 1 ? `(the built site of ${s[0]}, deployed from there: edit ${s[0]}) ` : ''; };
-    const list = listed.map((r) => `- ${r}: ${builtBy(r)}${summary(r, this.root, cards.get(r) ?? EMPTY)}`).join('\n');
+    const together = (r: string) => { const p = partnersOf(r, listed); return p.length ? `(part of one product with ${p.join(', ')}) ` : ''; };
+    const list = listed.map((r) => `- ${r}: ${builtBy(r)}${together(r)}${summary(r, this.root, cards.get(r) ?? EMPTY)}`).join('\n');
     let ex: Pick[] = [], recent: string[] = [];
     try { ex = this.examples().slice(0, 20); } catch {}
     try { recent = this.recent(listed).filter((r) => listed.includes(r)).slice(0, 4); } catch {}
@@ -554,6 +620,17 @@ export class Guesser {
     const more = (first: string) => dedupe([first, ...alts, ...det, ...sig.also, ...weak.slice(0, 2), ...hist.repos.slice(0, 3), ...recent.slice(0, 2), 'none']).slice(0, 6);
     const basis = (...more_: string[]) => [`model ${conf.toFixed(2)}`, ...more_].join(', ');
     if (j.kind === 'none') return { mode: 'none', repo: '', sure: conf >= 0.75 && (!det.length || outside), why: why || 'nothing to keep in a project', conf, basis: basis(), alternatives: [], choices: more('none') };
+    if (j.kind === 'repos' && Array.isArray(j.repos)) {
+      const off = leftAlone(text, listed); // never a project the request says to leave alone
+      const all = dedupe(j.repos.filter((r: any) => typeof r === 'string' && listed.includes(r) && !off.includes(r))).slice(0, MAX_REPOS);
+      if (all.length > 1) {
+        // Sure when the model is, and nothing the prompt points at is left out.
+        const sure = conf >= 0.8 && det.every((r) => all.includes(r));
+        return { mode: 'repo', repo: all[0], also: all.slice(1), sure, why: why || `the change spans ${all.map((r) => r.split('/').pop()).join(' and ')}`, conf, basis: basis('several'),
+          alternatives: all.slice(1).map((repo) => ({ repo, score: 0 })), choices: dedupe([all.join('+'), ...all, ...alts, 'none']).slice(0, 6) };
+      }
+      if (all.length === 1) { j.kind = 'repo'; j.repo = all[0]; }
+    }
     if (j.kind === 'folder' && topics.includes(j.new_topic)) {
       const inside = listed.filter((r) => r.startsWith(j.new_topic + '/'));
       return { mode: 'folder', repo: j.new_topic, sure: conf >= 0.75, why: why || `spans the ${j.new_topic} projects`, conf, basis: basis(), alternatives: [], choices: dedupe([`folder:${j.new_topic}`, ...inside, 'none']).slice(0, 6) };
@@ -573,8 +650,11 @@ export class Guesser {
       const backing = firm.includes(j.repo) || (det.includes(j.repo) && !elsewhere) ? 'the prompt' : top === j.repo && share(top) >= 0.4 ? 'past chats'
         : weak.includes(j.repo) && !rivals.length && !elsewhere && conf >= 0.85 ? 'a folder name' : '';
       const sure = conf >= 0.75 && !against && !vague && (!!backing || (conf >= 0.9 && said > 4 && !rivals.length && !elsewhere));
+      // A change in a project with sibling parts (its backend, its frontend): offer them together too.
+      const both = CHANGE.test(text) ? partnersOf(j.repo, listed).filter((r) => !leftAlone(text, listed).includes(r)) : [];
+      const pair = both.length ? [[j.repo, ...both].join('+')] : [];
       return { mode: 'repo', repo: j.repo, sure, why: why || 'picked by the model', conf, basis: basis(...(backing ? [`backed by ${backing}`] : []), ...(against ? ['against the prompt'] : []), ...(rivals.length ? [`rivals ${rivals.join(' ')}`] : []), ...(elsewhere ? [`past chats in ${top}`] : [])),
-        alternatives: alts.map((repo) => ({ repo, score: 0 })), choices: more(j.repo) };
+        alternatives: alts.map((repo) => ({ repo, score: 0 })), choices: dedupe([j.repo, ...pair, ...more(j.repo)]).slice(0, 6) };
     }
     const last = recent[0] ?? hist.repos[0];
     if (last && conf < 0.5 && !CHANGE.test(text)) {
@@ -620,6 +700,15 @@ export class Guesser {
         return settled({ mode: 'folder', repo: tops[0], sure: true, why: `the prompt names ${named.map((r) => r.split('/').pop()).join(', ')}, all in ${tops[0]}`,
           alternatives: named.map((repo) => ({ repo, score: 1 })), choices: dedupe([`folder:${tops[0]}`, ...named]).slice(0, 6) });
       }
+      // A change to several projects it names ("add the field to shop-api and shop-web"): all of them, in one task.
+      if (CHANGE.test(text) && !HANDS_OFF.test(text) && named.length <= MAX_REPOS) {
+        const at = (r: string) => { const re = mentionRe(r); const i = re ? text.search(re) : -1; return i < 0 ? text.length : i; };
+        const all = [...named].sort((a, b) => at(a) - at(b)); // in the order the prompt names them: the first leads
+        // One may only be what to go by ("fix web to match api", "like the api does"): then ask, the one changed first.
+        const byRef = (REFERENCE.test(text) || /\bonly\b/i.test(text)) && !ACROSS.test(text);
+        return settled({ mode: 'repo', repo: all[0], also: all.slice(1), sure: !byRef, basis: byRef ? 'named, one may be a reference' : 'named', why: `the prompt names ${all.map((r) => r.split('/').pop()).join(' and ')} and asks for a change`,
+          alternatives: all.slice(1).map((repo) => ({ repo, score: 1 })), choices: dedupe(byRef ? [all[0], all.join('+'), ...all, 'none'] : [all.join('+'), ...all, 'none']).slice(0, 6) });
+      }
     }
     // A topic folder named as a whole: "all my poker projects", "markets/".
     for (const t of topicsOf(repos)) {
@@ -639,6 +728,12 @@ export class Guesser {
         // Named outright, and no other project has a folder by that name: the name decides. Past chats filed
         // elsewhere (a session started in another folder, a folder since renamed) don't outvote it.
         const byName = named.length === 1 && !sig.also.length;
+        // "...on both ends", "backend and frontend", "full stack": the project and its sibling parts together.
+        const parts = CHANGE.test(text) && ACROSS.test(text) ? partnersOf(det[0], repos).filter((r) => !leftAlone(text, repos).includes(r)) : [];
+        if (parts.length && (!elsewhere || byName)) {
+          return settled({ mode: 'repo', repo: det[0], also: parts, sure: true, why: `${whyOf(sig)}, and the change spans its ${parts.map((r) => r.split('/').pop()).join(' and ')}`, basis: `${named.length ? 'named' : 'link'}, parts`,
+            alternatives: parts.map((repo) => ({ repo, score: 1 })), choices: dedupe([[det[0], ...parts].join('+'), det[0], ...parts]).slice(0, 6) });
+        }
         return settled({ mode: 'repo', repo: det[0], sure: !elsewhere || byName, why: whyOf(sig), basis: named.length ? 'named' : sig.links.length ? 'link' : 'folder', alternatives: sig.also.map((repo) => ({ repo, score: 0 })),
           choices: dedupe([det[0], ...sig.also, ...(elsewhere ? hist.repos.slice(0, 2) : [])]) });
       }
@@ -671,7 +766,8 @@ export class Guesser {
         return { mode: 'folder', repo: tops[0], sure: false, why: `the prompt names ${named.map((r) => r.split('/').pop()).join(', ')}, all in ${tops[0]}`,
           alternatives: named.map((repo) => ({ repo, score: 1 })), choices: dedupe([`folder:${tops[0]}`, ...named]).slice(0, 6) };
       }
-      return { mode: 'repo', repo: det[0], sure: false, why: whyOf(sig), alternatives: det.slice(1).map((repo) => ({ repo, score: 1 })), choices: dedupe([...det, ...sig.also, ...hist.repos.slice(0, 2), 'none']).slice(0, 6) };
+      const both = named.length > 1 && named.length <= MAX_REPOS && CHANGE.test(text) ? [named.join('+')] : CHANGE.test(text) ? partnersOf(det[0], repos).filter((r) => !leftAlone(text, repos).includes(r)).slice(0, 1).map((p) => `${det[0]}+${p}`) : [];
+      return { mode: 'repo', repo: det[0], sure: false, why: whyOf(sig), alternatives: det.slice(1).map((repo) => ({ repo, score: 1 })), choices: dedupe([det[0], ...both, ...det, ...sig.also, ...hist.repos.slice(0, 2), 'none']).slice(0, 6) };
     }
     if (QUESTION.test(text) && !BUILD.test(text)) return { mode: 'none', repo: '', sure: false, why: 'reads as a question', alternatives: [], choices: dedupe(['none', ...hist.repos]).slice(0, 5) };
     const scores = new Map<string, number>(repos.map((r) => [r, 0]));

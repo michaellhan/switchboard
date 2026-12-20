@@ -15,7 +15,10 @@ import { push } from './push.ts';
 import { choiceLabel, parseChoice, resolveTarget, cleanCard, type Pick, type Card } from '../guess.ts';
 
 /** Set by the daemon: works out a typed answer that names no project outright. */
-export const whereHooks: { resolve: null | ((answer: string, prompt: string, repos: string[]) => Promise<string | null>) } = { resolve: null };
+export const whereHooks: { resolve: null | ((answer: string, prompt: string, repos: string[]) => Promise<string | null>); closed: (repo: string) => boolean } = { resolve: null, closed: () => false };
+
+/** The repos of a choice that are closed to switchboard tasks (config/repos.json deny). */
+const closedIn = (choice: string, repos: string[]) => { const r = resolveTarget(choice, repos); return r && r.repoMode !== 'none' && r.repoMode !== 'folder' ? [r.repo, ...(r.also ?? [])].filter((x) => x && whereHooks.closed(x)) : []; };
 
 function tables(db: DatabaseSync) {
   db.exec(`
@@ -64,6 +67,8 @@ export function recordPick(db: DatabaseSync, prompt: string, target: string, now
 }
 
 function ask(ctx: Ctx, task: Task, w: { choices: string[]; repos: string[]; why?: string; unknown?: string }) {
+  w = { ...w, choices: w.choices.filter((c) => !closedIn(c, w.repos).length) }; // never offer a closed repo
+  if (!w.choices.length) w.choices = ['none'];
   const opts = w.choices.map((c) => choiceLabel(c, w.repos));
   const q = questions(ctx.db).add({ taskId: task.id, vendor: OWN, questions: [{
     id: 'where', header: 'Project', multi: false, options: opts,
@@ -78,13 +83,17 @@ function ask(ctx: Ctx, task: Task, w: { choices: string[]; repos: string[]; why?
   push(ctx, { title: `#${task.id}: which project?`, body: task.prompt.slice(0, 200), taskId: task.id, data: { question: q.id }, ttl: 86400 }).catch(() => {});
 }
 
-function settle(ctx: Ctx, taskId: number, choice: string, repos: string[], how: string) {
+/** False when the choice takes in a repo closed to switchboard: nothing is set, and the caller asks again. */
+function settle(ctx: Ctx, taskId: number, choice: string, repos: string[], how: string): boolean {
   const task = ctx.tasks.get(taskId);
-  if (!task || task.repoMode !== 'ask' || task.status !== 'queued') return;
+  if (!task || task.repoMode !== 'ask' || task.status !== 'queued') return true;
+  const shut = closedIn(choice, repos);
+  if (shut.length) { ctx.tasks.addEvent(task.id, 'info', `${shut.join(' and ')} ${shut.length > 1 ? 'are' : 'is'} closed to switchboard tasks (config/repos.json): asking again`, ctx.now()); return false; }
   const r = resolveTarget(choice, repos) ?? { repo: '', repoMode: 'none' as const };
-  ctx.tasks.update(task.id, { repo: r.repo, repoMode: r.repoMode, result: null }, ctx.now());
+  ctx.tasks.update(task.id, { repo: r.repo, repoMode: r.repoMode, also: r.also ?? [], result: null }, ctx.now());
   ctx.tasks.addEvent(task.id, 'info', `project: ${choiceLabel(choice, repos).label}, ${how}`, ctx.now());
   recordPick(ctx.db, task.prompt, choice, ctx.now());
+  return true;
 }
 
 function onAnswer(ctx: Ctx, q: { id: number; task_id: number; questions: { options: { label: string }[] }[] }, answers: { picked: string[]; other: string }[]) {
@@ -97,15 +106,15 @@ function onAnswer(ctx: Ctx, q: { id: number; task_id: number; questions: { optio
   const i = q.questions[0]?.options.findIndex((o) => o.label === a.picked[0]) ?? -1;
   const said = String(a.other ?? '').trim();
   const choice = i >= 0 ? choices[i] : said ? parseChoice(said, repos) : choices[0]; // an empty answer accepts the guess
-  if (choice) return settle(ctx, task.id, choice, repos, 'picked by you');
+  if (choice) { if (!settle(ctx, task.id, choice, repos, 'picked by you')) ask(ctx, task, { choices, repos, why: `${closedIn(choice, repos).join(' and ')} is closed to switchboard tasks` }); return; }
   // Typed, and not a project's name: a page, a link or a description. Worked out, or asked again; never the
   // guess that was just turned down.
   ctx.tasks.update(task.id, { result: `Working out which project "${said.slice(0, 60)}" is` }, ctx.now());
   const again = () => { const t = ctx.tasks.get(task.id); if (t && t.repoMode === 'ask' && t.status === 'queued') ask(ctx, t, { choices, repos, unknown: said }); };
   if (!whereHooks.resolve) return again();
   whereHooks.resolve(said, task.prompt, repos).catch(() => null).then((found) => {
-    if (found && resolveTarget(found, repos)) settle(ctx, task.id, found, repos, `from your answer "${said.slice(0, 60)}"`);
-    else again();
+    if (found && resolveTarget(found, repos) && settle(ctx, task.id, found, repos, `from your answer "${said.slice(0, 60)}"`)) return;
+    again();
   }).catch((e) => console.error('which project:', e));
 }
 

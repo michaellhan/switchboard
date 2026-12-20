@@ -422,11 +422,13 @@ class Run {
     return { id: j.id, repo: j.repoMode === 'none' ? undefined : j.repo };
   }
   /** Mode and connector rules for a driver run. */
+  /** The worktrees of the other projects the task changes (beside its own): the agent may edit them too. */
+  extra: string[] = [];
   opts(vendor: string) {
     const dir = join(ATTACH, String(this.t.id));
     return { mode: this.mode, tools: vendor === 'claude' ? toolRules(this.t.tools ?? [], caps.connectors, this.mode) : undefined,
-      addDirs: vendor === 'claude' ? [...(existsSync(dir) ? [dir] : []), this.box.dir] : undefined,
-      writeDirs: [this.box.dir], onPartial: (k: 'text' | 'thinking', x: string) => this.follow.partial(k, x),
+      addDirs: vendor === 'claude' ? [...(existsSync(dir) ? [dir] : []), this.box.dir, ...this.extra] : undefined,
+      writeDirs: [this.box.dir, ...this.extra], onPartial: (k: 'text' | 'thinking', x: string) => this.follow.partial(k, x),
       effort: this.effort, ask: (qs: Question[]) => this.ask(vendor, qs) };
   }
   /** Put an agent's question to the user and wait for the answer, as long as it takes up to 12 hours. orMessage:
@@ -608,6 +610,14 @@ const TASK_RULES = [
   'If you changed files, end with one line "Commit: <subject>": the commit subject for the change, under 72 characters, saying what changed.',
 ].join('\n');
 
+/** A task that changes several projects: where the others are. */
+const sideRules = (main: string, sides: { name: string; wt: string }[]) => [
+  `This change spans ${sides.length + 1} projects, each in its own git worktree on this task's branch. This folder is ${main}. The others are part of this task too, and you may edit them:`,
+  ...sides.map((x) => `- ${x.name}: ${x.wt}`),
+  'Make each part of the change in the project it belongs to, keep them consistent with each other (an API and the code that calls it change together), and run the checks of each project you change.',
+  'Do not commit in any of them: switchboard commits, reviews and merges each one.',
+].join('\n');
+
 /** Nothing else lists what is in the folder: most of it is downloads and scripts the user never wants to see. */
 const NAME_FILES = 'If you made a file for the user to keep, give its full path in the answer. Leave out working files (downloads, data, scripts, test screenshots).';
 
@@ -679,7 +689,7 @@ async function converse(r: Run, o: { vendor: string; model: string; billing: str
       if (model !== r.t.model && o.vendor === r.t.vendor) await r.set({ model });
       const res = await meter(r, o.vendor, {
         cwd: o.cwd, prompt: `${prompt}\n\n${rules}`, files, model, billing: o.billing as any, sessionId: session, timeoutMs: o.timeoutMs,
-        budgetUsd: o.budgetUsd, signal: ac.signal, ...r.opts(o.vendor), ...(o.addDirs?.length ? { addDirs: o.addDirs } : {}), ...(r.access ? { access: true } : {}),
+        budgetUsd: o.budgetUsd, signal: ac.signal, ...r.opts(o.vendor), ...(o.addDirs?.length ? { addDirs: [...(r.opts(o.vendor).addDirs ?? []), ...o.addDirs] } : {}), ...(r.access ? { access: true } : {}),
         ask: (qs) => r.ask(o.vendor, qs, ac.signal),
         onEvent: (k, x) => { const y = k === 'text' ? stripNeeds(stripQuestionBlock(x)) : x; if (y) r.ev(k, y); },
         approve: (s, d) => r.approve(o.vendor, s, d),
@@ -853,6 +863,8 @@ async function runTask(t: Task, plan: Plan) {
   const wt = join(WT, String(t.id));
   const branch = `sb/task-${t.id}`;
   const timeoutMs = (reposCfg().task?.timeout_min ?? 90) * 60000;
+  // The other projects the change spans (a backend and its frontend): a worktree of each beside this one.
+  const sides: Side[] = [];
   try {
     mkdirSync(WT, { recursive: true });
     const origin = await G.hasOrigin(repo);
@@ -881,7 +893,42 @@ async function runTask(t: Task, plan: Plan) {
     await G.makeWorktree(repo, wt, branch, base, origin);
     await r.set({ branch });
     r.ev('info', `worktree ${wt} on ${branch} from ${startRef}; ${plan.vendor}/${plan.model} on ${HOST}`);
+    for (const name of [...new Set(t.also ?? [])].filter((x) => x && x !== t.repo)) {
+      const s = await openSide(r, t, plan, name, branch);
+      sides.push(s);
+      r.ev('info', `also ${name}: worktree ${s.wt} on ${branch} from ${s.startRef}`);
+    }
+    r.extra = sides.map((s) => s.wt);
+    const rules = sides.length ? `${TASK_RULES}\n\n${sideRules(t.repo, sides)}` : TASK_RULES;
+    /** The change in every project, the others' paths under their names. */
+    // Every project gets an equal share of the room (and what a small one leaves goes to the others), so a big
+    // change in one never pushes another out of the review.
+    const diffAll = async (max = 60000) => {
+      if (!sides.length) return G.diffText(wt, startRef, max);
+      const parts = await Promise.all([{ name: t.repo, wt, startRef }, ...sides].map(async (x) => ({ name: x.name, d: await G.diffText(x.wt, x.startRef, Number.MAX_SAFE_INTEGER) })));
+      const live = parts.filter((p) => p.d.text.trim());
+      let room = max, left = live.length, text = '', lines = 0;
+      for (const p of [...live].sort((a, b) => a.d.text.length - b.d.text.length)) {
+        const share = Math.floor(room / left--), full = G.prefixDiff(p.d.text, p.name);
+        const cut = full.length > share ? `${full.slice(0, share)}\n[diff of ${p.name} truncated]` : full;
+        room -= Math.min(full.length, share); lines += p.d.lines;
+        p.d.text = cut;
+      }
+      for (const p of live) text += (text ? '\n' : '') + p.d.text; // in the task's own order: the main project first
+      return { text, lines };
+    };
+    const changedAll = async () => [
+      ...(await G.changedFiles(wt)).map((l) => (sides.length ? `${l.slice(0, 3)}${t.repo}/${l.slice(3)}` : l)),
+      ...(await Promise.all(sides.map(async (x) => (await G.changedFiles(x.wt)).map((l) => `${l.slice(0, 3)}${x.name}/${l.slice(3)}`)))).flat(),
+    ];
+    const aheadAny = async () => (await G.git(wt, 'rev-list', '--count', `${startRef}..HEAD`)).out.trim() !== '0'
+      || (await Promise.all(sides.map(async (x) => (await G.git(x.wt, 'rev-list', '--count', `${x.startRef}..HEAD`)).out.trim() !== '0'))).some(Boolean);
     const pushWorktree = async (): Promise<boolean> => {
+      let ok = true;
+      for (const x of sides) if (!(await pushSide(r, t, x, branch))) ok = false;
+      return (await pushMain()) && ok;
+    };
+    const pushMain = async (): Promise<boolean> => {
       if (!existsSync(join(wt, '.git'))) return true;
       const dirty = await G.changedFiles(wt);
       if (!origin) return dirty.length === 0 && (await G.git(wt, 'rev-list', '--count', `${startRef}..HEAD`)).out.trim() === '0';
@@ -911,7 +958,7 @@ async function runTask(t: Task, plan: Plan) {
     let res: RunResult | null = finishOnly ? { ok: true, rateLimited: false, text: '', sessionId: session, costUsd: 0 } : null;
     const tried: string[] = [], triedAccounts: string[] = [];
     for (let attempt = 0; attempt < (finishOnly ? 0 : 4); attempt++) {
-      res = await converse(r, { vendor, model, billing, cwd: wt, prompt, files, rules: TASK_RULES, session, budgetUsd: plan.budgetUsd, timeoutMs });
+      res = await converse(r, { vendor, model, billing, cwd: wt, prompt, files, rules, session, budgetUsd: plan.budgetUsd, timeoutMs });
       if (r.ac.signal.aborted) break;
       await r.set({ sessionId: res.sessionId, attempts: (t.attempts ?? 0) + 1 });
       if (!res.rateLimited) break;
@@ -923,8 +970,8 @@ async function runTask(t: Task, plan: Plan) {
       await api('POST', '/api/quota/mark-limited', { vendor, account: was }).catch(() => {});
       const next = await api('POST', `/api/tasks/${t.id}/reroute`, { exclude: tried, excludeAccounts: triedAccounts, vendors: caps.vendors }).catch(() => null);
       if (!next?.pick) { await r.done({ status: 'held', branchPushed: await pushWorktree(), result: `all available vendors are at their limits (${triedAccounts.join(', ')}); press Retry after a reset` }); return; }
-      const d = await G.diffText(wt, startRef, 20000);
-      prompt = `${open.prompt.includes(t.prompt) ? open.prompt : `${t.prompt}\n\n${open.prompt}`}\n\nAnother agent (${vendor}) started this task and stopped at its usage limit. Its work so far is already in this worktree:\n\n${d.text || '(no changes yet)'}\n\nContinue from here.`;
+      const d = await diffAll(20000);
+      prompt = `${open.prompt.includes(t.prompt) ? open.prompt : `${t.prompt}\n\n${open.prompt}`}\n\nAnother agent (${vendor}) started this task and stopped at its usage limit. Its work so far is already in ${sides.length ? 'the worktrees' : 'this worktree'}:\n\n${d.text || '(no changes yet)'}\n\nContinue from here.`;
       vendor = next.pick.vendor; model = next.pick.model; billing = next.pick.billing; session = null;
       r.access = ''; // the user opened private data to the agent before this one
       if (next.pick.account) r.accounts[vendor] = next.pick.account; else delete r.accounts[vendor];
@@ -937,51 +984,64 @@ async function runTask(t: Task, plan: Plan) {
 
     // Plan mode ends with the plan; "go ahead" (in another mode) carries on in the same session.
     if (r.mode === 'plan') {
-      const pushed = (await G.changedFiles(wt)).length === 0 ? (await G.removeWorktree(repo, wt, branch, true), false) : await pushWorktree();
+      const pushed = (await changedAll()).length === 0 ? (await G.removeWorktree(repo, wt, branch, true), await closeSides(sides, branch, true), false) : await pushWorktree();
       await r.done({ status: 'answered', branchPushed: pushed, result: res.text.slice(0, 6000) });
       return;
     }
 
     // 2. Anything to ship?
     let changed = await G.changedFiles(wt);
-    if (changed.length === 0 && (await G.git(wt, 'rev-list', '--count', `${startRef}..HEAD`)).out.trim() === '0') {
+    if ((await changedAll()).length === 0 && !(await aheadAny())) {
       // A question about the project ends as answered; a change that came to nothing ends as no changes.
       const asked = plan.followup?.length ? plan.followup[plan.followup.length - 1] : t.prompt;
       await r.done({ status: asksOnly(asked) ? 'answered' : 'no_changes', result: res.text.slice(0, 4000) });
       await G.removeWorktree(repo, wt, branch, true);
+      await closeSides(sides, branch, true);
       return;
     }
 
-    await postDiff(r, wt, startRef);
+    const postAll = async () => { if (!sides.length) return postDiff(r, wt, startRef); await api('POST', `/api/tasks/${t.id}/diff`, { text: (await diffAll(600000)).text }).catch(() => {}); };
+    await postAll();
 
     // 3. Test, review, optionally one fix round.
     const testCmd = G.detectTest(wt, rule.test ?? null);
-    const runTests = async () => {
-      if (!testCmd) return { ran: false, ok: false, out: '' };
-      await r.set({ status: 'testing' });
-      const wrapped = onPath('calm') ? `calm ${testCmd}` : testCmd;
-      r.ev('info', `testing: ${wrapped}`);
-      const s = await G.shell(wrapped, wt, 25 * 60000);
-      r.ev(s.code === 0 ? 'info' : 'error', `tests ${s.code === 0 ? 'passed' : `failed (exit ${s.code})`}\n${s.out.slice(-3000)}`);
-      return { ran: true, ok: s.code === 0, out: s.out.slice(-6000) };
+    const runOne = async (dir: string, cmd: string, label: string) => {
+      const wrapped = onPath('calm') ? `calm ${cmd}` : cmd;
+      r.ev('info', `testing${label}: ${wrapped}`);
+      const s = await G.shell(wrapped, dir, 25 * 60000);
+      r.ev(s.code === 0 ? 'info' : 'error', `tests${label} ${s.code === 0 ? 'passed' : `failed (exit ${s.code})`}\n${s.out.slice(-3000)}`);
+      return s;
     };
+    // Each project the change touched runs its own tests; the main one always does.
+    const runTests = async () => {
+      const todo = [
+        ...(testCmd ? [{ dir: wt, cmd: testCmd, label: sides.length ? ` ${t.repo}` : '' }] : []),
+        ...(await Promise.all(sides.map(async (x) => ((await G.changedFiles(x.wt)).length || (await G.git(x.wt, 'rev-list', '--count', `${x.startRef}..HEAD`)).out.trim() !== '0') && (x.test = G.detectTest(x.wt, x.rule.test ?? null)) ? { dir: x.wt, cmd: x.test, label: ` ${x.name}` } : null))).filter((x): x is { dir: string; cmd: string; label: string } => !!x),
+      ];
+      if (!todo.length) return { ran: false, ok: false, out: '' };
+      await r.set({ status: 'testing' });
+      let ok = true, out = '';
+      for (const x of todo) { const s = await runOne(x.dir, x.cmd, x.label); if (s.code !== 0) { ok = false; out += `${x.label ? `[${x.label.trim()}] ` : ''}${s.out.slice(-6000)}\n`; } }
+      return { ran: true, ok, out: (ok ? '' : out).slice(-6000) };
+    };
+    const testNames = () => [testCmd, ...sides.map((x) => x.test && `${x.test} (${x.name})`)].filter(Boolean).join(", ");
     let tests = await runTests();
     let review: Review | null = null;
     const reviewOnce = async () => {
       if (plan.hold) return null; // the review comes when (and if) this work is finished
       const rv = plan.reviewer;
       if (!rv || !caps.vendors.includes(rv.vendor) || rv.vendor === vendor) { r.ev('info', 'no second-vendor reviewer available on this machine; skipping review'); return null; }
-      const d = await G.diffText(wt, startRef);
+      const d = await diffAll();
       if (d.lines < (reposCfg().task?.review_min_diff_lines ?? 1)) return null;
       await r.set({ status: 'reviewing' });
       r.ev('info', `review by ${rv.vendor}/${rv.model}`);
       const out = await meter(r, rv.vendor, {
-        cwd: wt, tools: rv.vendor === 'claude' ? toolRules([], caps.connectors, 'plan') : undefined, prompt: reviewPrompt(open.ask === t.prompt ? t.prompt : `${t.prompt}\n\nFollow-up (this change):\n${open.ask}`, d.text, tests.ran ? `${tests.ok ? 'PASSED' : 'FAILED'}\n${tests.out}` : ''),
+        cwd: wt, addDirs: rv.vendor === 'claude' && sides.length ? sides.map((x) => x.wt) : undefined, tools: rv.vendor === 'claude' ? toolRules([], caps.connectors, 'plan') : undefined, prompt: (sides.length ? `This change spans several projects; the diff puts each one's files under its name. ${t.repo} is this folder; ${sides.map((x) => `${x.name} is at ${x.wt}`).join('; ')}.\n\n` : '') + reviewPrompt(open.ask === t.prompt ? t.prompt : `${t.prompt}\n\nFollow-up (this change):\n${open.ask}`, d.text, tests.ran ? `${tests.ok ? 'PASSED' : 'FAILED'}\n${tests.out}` : ''),
         model: rv.model, billing: 'subscription', readOnly: true, schema: REVIEW_SCHEMA, timeoutMs: 20 * 60000, signal: r.ac.signal,
         onEvent: () => {}, approve: async () => false,
       });
       if (!out.ok) { r.ev('error', `review failed: ${out.error}`); return null; }
-      const cr = cleanReview(out.structured, `${rv.vendor}/${rv.model}`, await G.changedFiles(wt));
+      const cr = cleanReview(out.structured, `${rv.vendor}/${rv.model}`, await changedAll());
       if (!cr) { r.ev('error', 'reviewer answer did not match the schema'); return null; }
       r.ev('review', `${cr.verdict}: ${cr.summary}\n${cr.findings.map((f) => `[${f.severity}] ${f.file}:${f.line} ${f.claim}`).join('\n')}${cr.dropped ? `\n(${cr.dropped} findings dropped for missing evidence)` : ''}`);
       return cr;
@@ -990,15 +1050,15 @@ async function runTask(t: Task, plan: Plan) {
     const rounds = reposCfg().task?.fix_rounds ?? 2;
     for (let i = 0; i < rounds && (review?.verdict === 'request_changes' || (tests.ran && !tests.ok)); i++) {
       await r.set({ status: 'running' });
-      const why = [review?.verdict === 'request_changes' ? fixPrompt(review) : '', tests.ran && !tests.ok ? `The test command \`${testCmd}\` fails:\n${tests.out.slice(-3000)}` : ''].filter(Boolean).join('\n\n');
+      const why = [review?.verdict === 'request_changes' ? fixPrompt(review) : '', tests.ran && !tests.ok ? `The tests (${testNames()}) fail:\n${tests.out.slice(-3000)}` : ''].filter(Boolean).join('\n\n');
       r.ev('info', 'fix round');
       const fix = await meter(r, vendor, {
-        cwd: wt, prompt: `${why}\n\n${TASK_RULES}`, model, billing: billing as any, sessionId: res.sessionId, timeoutMs,
+        cwd: wt, prompt: `${why}\n\n${rules}`, model, billing: billing as any, sessionId: res.sessionId, timeoutMs,
         budgetUsd: plan.budgetUsd, signal: r.ac.signal, ...r.opts(vendor), onEvent: (k, x) => r.ev(k, x), approve: (s, d) => r.approve(vendor, s, d),
       });
       if (fix.costUsd > 0) await api('POST', '/api/spend', { vendor, usd: fix.costUsd, note: `task ${t.id} fix` }).catch(() => {});
       if (!fix.ok) { r.ev('error', `fix round failed: ${fix.error}`); break; }
-      await postDiff(r, wt, startRef);
+      await postAll();
       tests = await runTests();
       review = await reviewOnce();
     }
@@ -1013,13 +1073,20 @@ async function runTask(t: Task, plan: Plan) {
     const body = [
       ...(title === asked.slice(0, 70) ? [] : [`Request: ${asked.slice(0, 300)}`]),
       `switchboard task #${t.id}: ${vendor}/${model} on ${HOST}`,
-      tests.ran ? `Tests (${testCmd}): ${tests.ok ? 'passed' : 'FAILED'}` : 'Tests: none found',
+      tests.ran ? `Tests (${testNames()}): ${tests.ok ? 'passed' : 'FAILED'}` : 'Tests: none found',
+      ...(sides.length ? [`Part of one change across ${[t.repo, ...sides.map((x) => x.name)].join(', ')}`] : []),
       review ? `Review by ${review.reviewer}: ${review.verdict}${review.findings.length ? ` (${review.findings.length} findings)` : ''}` : 'Review: skipped',
     ].join('\n');
     if (changed.length) {
       await G.diffText(wt, startRef, 1); // stages everything except shared dependency folders
       const c = await G.git(wt, '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', title, '-m', body);
       if (c.code !== 0) throw new Error(`commit failed: ${c.err || c.out}`);
+    }
+    for (const x of sides) {
+      if (!(await G.changedFiles(x.wt)).length) continue;
+      await G.diffText(x.wt, x.startRef, 1);
+      const c = await G.git(x.wt, '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', title, '-m', body);
+      if (c.code !== 0) throw new Error(`commit failed in ${x.name}: ${c.err || c.out}`);
     }
 
     // Stop here when asked to (hold): the work stays on its branch, pushed so the other Mac can reach it,
@@ -1031,6 +1098,7 @@ async function runTask(t: Task, plan: Plan) {
         if (push.code === 0) branchPushed = true;
         else r.ev('info', `couldn't push ${branch} (it stays on ${HOST}): ${push.err.trim().slice(0, 300)}`);
       }
+      for (const x of sides) if (!(await pushSide(r, t, x, branch))) branchPushed = false;
       await r.done({ status: 'done_local', branchPushed, result: `Ready on branch ${branch} (${tests.ran ? `tests ${tests.ok ? 'passed' : 'failed'}` : 'no tests'}). Not merged: waiting for the go-ahead.`, url: null });
       return;
     }
@@ -1045,6 +1113,45 @@ async function runTask(t: Task, plan: Plan) {
     if (caveats.length) r.ev('info', `merging anyway: ${caveats.join('; ')}`);
     const note = caveats.length ? ` (${caveats.join('; ')})` : '';
     let why = '';
+    if (sides.length) {
+      // Several projects: each one with commits is merged and deployed on its own, the main one first.
+      await r.flush();
+      const go = await api('POST', `/api/tasks/${t.id}/update`, { status: 'merging' }).catch(() => null);
+      if (go?.cancelled || r.ac.signal.aborted) { r.ac.abort(); await r.done({ branchPushed: await pushWorktree() }); return; }
+      const all: Side[] = [{ name: t.repo, repo, wt, rule, origin, base, startRef, test: testCmd }, ...sides];
+      const lines: string[] = [];
+      let merged = 0, deployed = 0, depFailed = 0, local = 0, stuck = 0, pushFailed = false, sha = '';
+      for (const x of all) {
+        if ((await G.git(x.wt, 'rev-list', '--count', `${x.startRef}..HEAD`)).out.trim() === '0') { await G.removeWorktree(x.repo, x.wt, branch, true); continue; }
+        if (!x.origin) { lines.push(`${x.name}: committed on local branch ${branch} (repo has no origin)`); local++; continue; }
+        const strict = x.rule.require_review === true && review?.verdict !== 'approve';
+        const m = strict ? { ok: false as const, why: review ? 'the review asked for changes and this repo needs a clean review' : 'no second-vendor review ran and this repo needs one' }
+          : await mergeAndPush(r, x.wt, x.base, vendor, model, billing as string, res.sessionId, timeoutMs, plan.budgetUsd, x.test);
+        if (!m.ok) {
+          r.ev('info', `${x.name} not merged: ${m.why}`);
+          const p = await G.git(x.wt, 'push', '-q', '-u', 'origin', `HEAD:refs/heads/${branch}`, '--force-with-lease');
+          if (p.code !== 0) pushFailed = true;
+          lines.push(`${x.name}: not merged (${m.why}); ${p.code === 0 ? `the work is on branch ${branch}` : `pushing ${branch} failed: ${p.err.trim().slice(0, 200)}`}`);
+          stuck++;
+          if (p.code === 0) await G.removeWorktree(x.repo, x.wt, branch, false);
+          continue;
+        }
+        merged++; sha ||= m.sha;
+        await r.set({ status: 'merging', url: sha, result: `merged ${x.name} into ${x.base} as ${m.sha}` });
+        const dep = await deploy(r, x.repo, x.wt, x.rule);
+        if (dep.status === 'ok') deployed++;
+        if (dep.status === 'failed') depFailed++;
+        lines.push(`${x.name}: merged into ${x.base} as ${m.sha}${dep.status === 'ok' ? ` and deployed (${dep.note})` : dep.status === 'failed' ? `, but the deploy failed: ${dep.note}` : `; ${dep.note}`}`);
+        await G.removeWorktree(x.repo, x.wt, branch, true);
+        if (plan.finish) await G.git(x.repo, 'push', '-q', 'origin', '--delete', branch);
+      }
+      const head = `${stuck ? `not all merged` : merged ? `merged ${merged} project${merged > 1 ? 's' : ''}` : 'committed'}${note}`;
+      const result = `${head}:\n${lines.map((l) => `- ${l}`).join('\n')}`;
+      if (stuck) await r.done({ status: pushFailed && !merged ? 'failed' : 'not_merged', branchPushed: !pushFailed, result, url: sha || null });
+      else if (!merged) await r.done({ status: 'done_local', result, url: null });
+      else await r.done({ status: depFailed ? 'deploy_failed' : deployed ? 'deployed' : local ? 'done_local' : 'merged', result, url: sha });
+      return;
+    }
     if (rule.require_review === true && review?.verdict !== 'approve') why = review ? 'the review asked for changes and this repo needs a clean review' : 'no second-vendor review ran and this repo needs one';
     if (!origin) {
       await r.done({ status: 'done_local', result: `committed on local branch ${branch} (repo has no origin)`, url: null });
@@ -1100,6 +1207,68 @@ async function runTask(t: Task, plan: Plan) {
   }
 }
 
+
+/** Another project a task changes, beside its own: its worktree on the task's branch, and what it merges into. */
+type Side = { name: string; repo: string; wt: string; rule: any; origin: boolean; base: string; startRef: string; test: string | null };
+
+/** Make the worktree of another project the task changes, bringing its branch from origin when the task moved Macs. */
+export async function openSide(r: Run, t: Task, plan: Plan, name: string, branch: string): Promise<Side> {
+  const repo = join(PROJECTS, name), wt = G.sideWorktree(WT, t.id, name), rule = repoRule(reposCfg(), name);
+  if (rule.deny) throw new Error(`${name} is closed to switchboard tasks (config/repos.json)`);
+  if (!existsSync(join(repo, '.git'))) throw new Error(`${name} is not a git repo on ${HOST}`);
+  const origin = await G.hasOrigin(repo);
+  const base = await G.baseBranch(repo, rule.base ?? null);
+  if (origin && (plan.movedHost || (plan.finish && !existsSync(join(wt, '.git'))))) {
+    // No such branch is fine: the agent may not have touched this project before it moved. Any other failure
+    // (network, login) stops here, or the work saved there would be left out and the rest merged without it.
+    const fetched = await G.git(repo, 'fetch', '-q', 'origin', `refs/heads/${branch}`);
+    if (fetched.code !== 0 && !/couldn't find remote ref/i.test(fetched.err)) {
+      throw new Error(`couldn't fetch ${branch} of ${name} from origin: ${fetched.err.trim() || fetched.out.trim() || `exit ${fetched.code}`}`);
+    }
+    if (fetched.code === 0) {
+      const sync = existsSync(join(wt, '.git')) ? await G.git(wt, 'reset', '--hard', 'FETCH_HEAD') : await G.git(repo, 'branch', '-f', branch, 'FETCH_HEAD');
+      if (sync.code !== 0) throw new Error(`couldn't update ${branch} in ${name}: ${sync.err.trim() || sync.out.trim()}`);
+    }
+  }
+  await G.makeWorktree(repo, wt, branch, base, origin);
+  return { name, repo, wt, rule, origin, base, startRef: origin ? `origin/${base}` : base, test: G.detectTest(wt, rule.test ?? null) };
+}
+
+/** Save another project's work so far on its branch at origin (a stop, a handoff). True when nothing is left behind. */
+export async function pushSide(r: Run, t: Task, x: Side, branch: string): Promise<boolean> {
+  if (!existsSync(join(x.wt, '.git'))) return true;
+  const ahead = async () => (await G.git(x.wt, 'rev-list', '--count', `${x.startRef}..HEAD`)).out.trim() !== '0';
+  if (!x.origin) return (await G.changedFiles(x.wt)).length === 0 && !(await ahead());
+  if ((await G.changedFiles(x.wt)).length) {
+    await G.diffText(x.wt, x.startRef, 1);
+    const c = await G.git(x.wt, '-c', 'commit.gpgsign=false', 'commit', '--no-verify', '-q', '-m', `WIP: switchboard task #${t.id} on ${HOST}`);
+    if (c.code !== 0) { r.ev('info', `couldn't commit ${branch} in ${x.name} (it stays on ${HOST}): ${(c.err || c.out).trim().slice(0, 300)}`); return false; }
+  }
+  if (!(await ahead())) return true;
+  const push = await G.git(x.wt, 'push', '-q', '-u', 'origin', `HEAD:refs/heads/${branch}`, '--force');
+  if (push.code !== 0) { r.ev('info', `couldn't push ${branch} in ${x.name} (it stays on ${HOST}): ${push.err.trim().slice(0, 300)}`); return false; }
+  return true;
+}
+
+/** A discarded task's worktrees in other projects (wt/<id>-<topic>+<name>): each removed with its branch, here and
+ *  at origin. The repo is the one the worktree belongs to, so nothing else is needed to find them. */
+export async function discardSides(id: number, branch: string) {
+  let names: string[] = [];
+  try { names = readdirSync(WT).filter((n) => n.startsWith(`${id}-`)); } catch { return; }
+  for (const n of names) {
+    const wt = join(WT, n);
+    const common = (await G.git(wt, 'rev-parse', '--path-format=absolute', '--git-common-dir')).out.trim();
+    const repo = common.endsWith('/.git') ? dirname(common) : '';
+    if (!repo || !existsSync(repo)) continue;
+    await G.removeWorktree(repo, wt, branch, true);
+    if (await G.hasOrigin(repo)) await G.git(repo, 'push', '-q', 'origin', '--delete', branch);
+  }
+}
+
+/** Remove the other projects' worktrees (and their branches, when nothing on them is kept). */
+export async function closeSides(sides: Side[], branch: string, deleteBranch: boolean) {
+  for (const x of sides) await G.removeWorktree(x.repo, x.wt, branch, deleteBranch);
+}
 
 // Bring the task branch up to date with origin/<base> and push it there. A conflict goes back to the agent
 // once; tests run again after any merge from main.
@@ -1181,6 +1350,7 @@ async function discardTask(d: { id: number; repo: string; branch: string }) {
       await G.removeWorktree(repo, join(WT, String(d.id)), d.branch, true);
       if (await G.hasOrigin(repo)) await G.git(repo, 'push', '-q', 'origin', '--delete', d.branch);
     }
+    await discardSides(d.id, d.branch);
   } catch (e: any) { console.error(`discard ${d.id}: ${e.message}`); }
   await api('POST', '/api/hold/discarded', { id: d.id }).catch(() => {});
 }

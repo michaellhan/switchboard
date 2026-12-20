@@ -15,6 +15,9 @@ export interface Task {
   updatedAt: number;
   repo: string;          // path relative to ~/projects, e.g. sites/website ('' when repoMode is none)
   repoMode: RepoMode;
+  /** More projects the same change spans (a backend and its frontend): each gets a worktree on the task's branch
+   *  beside the main one, and is committed, reviewed and merged with it. Empty for most tasks. */
+  also: string[];
   prompt: string;
   taskClass: string;
   vendorPin: string | null; // user forced a vendor
@@ -98,7 +101,7 @@ export type RepoMode = 'pick' | 'guess' | 'new' | 'none' | 'folder' | 'ask';
 const withoutFiles = (s: string | null) => s && s.replace(/(^|\n\n)Files \(\d+\) in \/[^\n]*\/\.switchboard\/scratch\/task-\d+ on [^\n]*$/, '');
 
 const row = (r: any): Task => ({
-  id: r.id, createdAt: r.created_at, updatedAt: r.updated_at, repo: r.repo, repoMode: r.repo_mode ?? 'pick', prompt: r.prompt,
+  id: r.id, createdAt: r.created_at, updatedAt: r.updated_at, repo: r.repo, repoMode: r.repo_mode ?? 'pick', also: safeList(r.also), prompt: r.prompt,
   taskClass: r.task_class, vendorPin: r.vendor_pin, modelPin: r.model_pin ?? null, accountPin: r.account_pin ?? null, effort: r.effort ?? null, status: r.status, host: r.host, hostPin: r.host_pin ?? null, vendor: r.vendor, account: r.account ?? null,
   model: r.model, billing: r.billing, branch: r.branch, branchPushed: !!r.branch_pushed, sessionId: r.session_id, attempts: r.attempts,
   result: withoutFiles(r.result), review: r.review, url: r.url, heartbeat: r.heartbeat,
@@ -121,7 +124,7 @@ const COLS: Record<string, string> = {
   sessionId: 'session_id', attempts: 'attempts', result: 'result', review: 'review', url: 'url',
   heartbeat: 'heartbeat', taskClass: 'task_class', mode: 'mode', modeAuto: 'mode_auto', sideSession: 'side_session',
   title: 'title', pinned: 'pinned', archived: 'archived', vendorPin: 'vendor_pin', modelPin: 'model_pin', accountPin: 'account_pin', effort: 'effort',
-  parent: 'parent', group: 'grp', repo: 'repo', repoMode: 'repo_mode',
+  parent: 'parent', group: 'grp', repo: 'repo', repoMode: 'repo_mode', also: 'also',
 };
 
 export class Tasks {
@@ -168,13 +171,13 @@ export class Tasks {
     // logged: the message is in the task's log, so the agent has it. takes: how often a worker was given it.
     try { this.db.exec('ALTER TABLE messages ADD COLUMN logged INTEGER NOT NULL DEFAULT 0'); this.db.exec("UPDATE messages SET logged=1 WHERE state='sent'"); } catch {}
     try { this.db.exec('ALTER TABLE messages ADD COLUMN takes INTEGER NOT NULL DEFAULT 0'); } catch {}
-    for (const col of ['parent INTEGER', 'grp TEXT', 'account TEXT', 'host_pin TEXT', 'was TEXT', 'account_pin TEXT', 'branch_pushed INTEGER NOT NULL DEFAULT 0', 'started_by INTEGER']) { try { this.db.exec(`ALTER TABLE tasks ADD COLUMN ${col}`); } catch {} }
+    for (const col of ['parent INTEGER', 'grp TEXT', 'account TEXT', 'host_pin TEXT', 'was TEXT', 'account_pin TEXT', 'branch_pushed INTEGER NOT NULL DEFAULT 0', 'started_by INTEGER', "also TEXT NOT NULL DEFAULT '[]'"]) { try { this.db.exec(`ALTER TABLE tasks ADD COLUMN ${col}`); } catch {} }
   }
 
-  create(t: { repo: string; repoMode?: RepoMode; prompt: string; taskClass: string; vendorPin?: string | null; modelPin?: string | null; accountPin?: string | null; effort?: string | null; mode?: Mode; modeAuto?: boolean; tools?: string[]; attachments?: Att[]; parent?: number | null; startedBy?: number | null }, now: number): Task {
+  create(t: { repo: string; repoMode?: RepoMode; also?: string[]; prompt: string; taskClass: string; vendorPin?: string | null; modelPin?: string | null; accountPin?: string | null; effort?: string | null; mode?: Mode; modeAuto?: boolean; tools?: string[]; attachments?: Att[]; parent?: number | null; startedBy?: number | null }, now: number): Task {
     const r = this.db.prepare(
-      'INSERT INTO tasks (created_at, updated_at, repo, repo_mode, prompt, task_class, vendor_pin, model_pin, account_pin, effort, status, mode, mode_auto, tools, attachments, parent, started_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING *',
-    ).get(now, now, t.repo, t.repoMode ?? 'pick', t.prompt, t.taskClass, t.vendorPin ?? null, t.modelPin ?? null, t.accountPin ?? null, t.effort ?? null, 'queued', t.mode ?? 'ask', t.modeAuto ? 1 : 0, JSON.stringify(t.tools ?? []), JSON.stringify(t.attachments ?? []), t.parent ?? null, t.startedBy ?? null);
+      'INSERT INTO tasks (created_at, updated_at, repo, repo_mode, also, prompt, task_class, vendor_pin, model_pin, account_pin, effort, status, mode, mode_auto, tools, attachments, parent, started_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING *',
+    ).get(now, now, t.repo, t.repoMode ?? 'pick', JSON.stringify(t.also ?? []), t.prompt, t.taskClass, t.vendorPin ?? null, t.modelPin ?? null, t.accountPin ?? null, t.effort ?? null, 'queued', t.mode ?? 'ask', t.modeAuto ? 1 : 0, JSON.stringify(t.tools ?? []), JSON.stringify(t.attachments ?? []), t.parent ?? null, t.startedBy ?? null);
     const task = row(r);
     this.claimUploads(task.attachments, task.id);
     return task;
@@ -316,7 +319,7 @@ export class Tasks {
       const c = COLS[k];
       if (!c) continue;
       sets.push(`${c}=?`);
-      vals.push(typeof v === 'boolean' ? Number(v) : v ?? null);
+      vals.push(typeof v === 'boolean' ? Number(v) : Array.isArray(v) ? JSON.stringify(v) : v ?? null);
     }
     this.db.prepare(`UPDATE tasks SET ${sets.join(',')} WHERE id=?`).run(...vals, id);
   }
