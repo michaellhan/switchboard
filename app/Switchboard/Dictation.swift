@@ -667,19 +667,24 @@ struct DictationControls: View {
     /// The last few seconds of loudness, newest on the right, fading out on the left.
     private var wave: some View {
         let bar = Zoom.fit(3)
-        return HStack(spacing: bar) {
-            ForEach(dictation.levels.indices, id: \.self) { index in
-                let lift = Self.lift(dictation.levels[index])
-                Capsule()
-                    .fill(Theme.text.opacity(dictation.capturing ? 0.45 + 0.55 * lift : 0.25))
-                    .frame(width: bar, height: bar + Zoom.fit(19) * lift)
+        return Color.clear
+            .frame(minWidth: 0, maxWidth: .infinity)
+            .frame(height: Zoom.fit(24))
+            // Keep the fixed-width bars out of the control row's size calculation.
+            .overlay(alignment: .trailing) {
+                HStack(spacing: bar) {
+                    ForEach(dictation.levels.indices, id: \.self) { index in
+                        let lift = Self.lift(dictation.levels[index])
+                        Capsule()
+                            .fill(Theme.text.opacity(dictation.capturing ? 0.45 + 0.55 * lift : 0.25))
+                            .frame(width: bar, height: bar + Zoom.fit(19) * lift)
+                    }
+                }
+                .fixedSize(horizontal: true, vertical: false)
             }
-        }
-        .frame(maxWidth: .infinity, alignment: .trailing)
-        .frame(height: Zoom.fit(24))
-        .clipped()
-        .mask(LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.18)], startPoint: .leading, endPoint: .trailing))
-        .animation(still ? nil : .linear(duration: 0.08), value: dictation.levels)
+            .clipped()
+            .mask(LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.18)], startPoint: .leading, endPoint: .trailing))
+            .animation(still ? nil : .linear(duration: 0.08), value: dictation.levels)
     }
 
     private var clock: some View {
