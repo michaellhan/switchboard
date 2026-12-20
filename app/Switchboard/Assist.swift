@@ -275,24 +275,6 @@ extension View {
     }
 }
 
-extension View {
-    /// Shift-Return starts a new line in a Mac text box, as Option-Return does, instead of sending what is typed
-    /// (a vertical text field otherwise treats it as Return). On an iPhone or iPad Return is already a new line.
-    func newlineKeys() -> some View {
-        #if os(macOS)
-        self.onKeyPress(.return, phases: [.down, .repeat]) { press in
-            guard press.modifiers.contains(.shift), !press.modifiers.contains(.command),
-                  let field = NSApp.keyWindow?.firstResponder as? NSTextView
-            else { return .ignored }
-            field.insertNewlineIgnoringFieldEditor(nil)
-            return .handled
-        }
-        #else
-        self
-        #endif
-    }
-}
-
 // MARK: Saved prompts
 
 /// The "/" chip in a composer: its commands, and prompts kept to use again. Picking a prompt puts its text in the
