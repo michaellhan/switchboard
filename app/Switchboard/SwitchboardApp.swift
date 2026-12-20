@@ -97,7 +97,6 @@ struct RootView: View {
             if compact {
                 phoneShell
             } else {
-                // Nothing is painted under the sidebar, so its glass shows the desktop through, as a Mac's do.
                 HStack(spacing: 0) {
                     Sidebar(current: route, go: go).frame(width: Zoom.fit(272))
                     Divider().ignoresSafeArea()
