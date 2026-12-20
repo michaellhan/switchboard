@@ -32,8 +32,12 @@ final class Dictation: ObservableObject {
     @Published private(set) var owner: UUID?
     /// The button whose words are being put right, after it stopped listening.
     @Published private(set) var settling: UUID?
-    /// How loud the microphone is right now, 0 to 1 (for the button's bars).
+    /// How loud the microphone is right now, 0 to 1.
     @Published private(set) var level: Double = 0
+    /// How loud it has been lately, oldest first, one a twelfth of a second or so (for the recording controls' wave).
+    @Published private(set) var levels = Dictation.quiet
+    /// When the press started it, for the recording controls' clock.
+    @Published private(set) var began: Date?
     /// Sound is coming in from the microphone: true from the first of it, not from the press.
     @Published private(set) var capturing = false
     /// The system is fetching its speech model: the first time on this device only.
@@ -57,6 +61,13 @@ final class Dictation: ObservableObject {
     private var wrote = ""
     private var before = ""
     private var help = DictationHelp(names: []) { _, _, _ in nil }
+    /// Looked up ahead of the press (`prepare`), so a press doesn't wait for them: the recogniser's language, and
+    /// whether its model is on this device.
+    private var locale: Locale?
+    private var installed = false
+    private var prepared = false
+
+    static let quiet = [Double](repeating: 0, count: 48)
 
     private init() {
         #if os(iOS)
@@ -76,34 +87,50 @@ final class Dictation: ObservableObject {
     /// Listening, or putting the last words right: what is in the box isn't the whole of it yet.
     var busy: Bool { owner != nil || settling != nil }
 
+    /// Done when a composer appears, so the press itself has nothing to look up: where the microphone is already
+    /// allowed, the recogniser's language and whether its model is here. It asks nothing and opens nothing.
+    func prepare() async {
+        guard !prepared, AVAudioApplication.shared.recordPermission == .granted else { return }
+        guard #available(iOS 26, macOS 26, *), SpeechTranscriber.isAvailable else { return }
+        prepared = true
+        if locale == nil { locale = await Listener.locale() }
+        if let locale, !installed { installed = !(await Listener(locale: locale, names: []).mustFetch()) }
+    }
+
     /// Start listening for the button `id`, putting the words into `text` at the cursor.
     func start(for id: UUID, into text: Binding<String>, help: DictationHelp) async {
         drop()
         problem = nil
         problemFor = id
-        // Claimed before the permission question is answered, so a second tap in the meantime stops it.
+        // Claimed at once, so the recording controls show on the press and a second tap in the meantime stops it.
         owner = id
+        began = Date()
         let gen = generation
         let here = { [weak self] in self?.generation == gen && self?.owner == id }
-        guard await AVAudioApplication.requestRecordPermission() else {
-            if here() { fail("The microphone is off for Switchboard. Turn it on in \(Self.settings) › Privacy & Security › Microphone.") }
-            return
+        if AVAudioApplication.shared.recordPermission != .granted {
+            guard await AVAudioApplication.requestRecordPermission() else {
+                if here() { fail("The microphone is off for Switchboard. Turn it on in \(Self.settings) › Privacy & Security › Microphone.") }
+                return
+            }
+            guard here() else { return }
         }
-        guard here() else { return }
         guard #available(iOS 26, macOS 26, *), SpeechTranscriber.isAvailable else {
             return fail("This \(Self.device) can't turn speech into text on its own, and Switchboard doesn't send your voice anywhere. Nothing was recorded.")
         }
-        guard let locale = await Listener.locale() else {
+        if locale == nil { locale = await Listener.locale() }
+        guard let locale else {
             return fail("Dictation isn't available in \(Self.language(Locale.current)) on this \(Self.device).")
         }
+        guard here() else { return }
         let listener = Listener(locale: locale, names: help.names)
         do {
-            if await listener.mustFetch() {
+            if !installed, await listener.mustFetch() {
                 guard here() else { return }
                 fetching = true
                 defer { fetching = false }
                 try await listener.fetch()
             }
+            installed = true
             guard here() else { return }
         } catch {
             if here() { fail("The \(Self.device) couldn't download its speech model. Check the connection and try again. (\(error.localizedDescription))") }
@@ -121,6 +148,8 @@ final class Dictation: ObservableObject {
                 Task { @MainActor in
                     guard let self, here() else { return }
                     self.level = loud
+                    self.levels.removeFirst()
+                    self.levels.append(loud)
                     if !self.capturing { self.capturing = true }
                 }
             }, said: { [weak self] piece, final, named in
@@ -142,7 +171,9 @@ final class Dictation: ObservableObject {
         guard let id = owner else { return }
         owner = nil
         level = 0
+        levels = Self.quiet
         capturing = false
+        began = nil
         guard #available(iOS 26, macOS 26, *), let listener = session as? Listener, let target else { drop(); return }
         settling = id
         let gen = generation
@@ -196,7 +227,9 @@ final class Dictation: ObservableObject {
         session = nil
         target = nil
         level = 0
+        levels = Self.quiet
         capturing = false
+        began = nil
         fetching = false
     }
 
@@ -257,6 +290,8 @@ private final class Listener {
     private var results: [Task<Void, Never>] = []
     private var watching: (any NSObjectProtocol)?
     private var open = false, ended = false
+    /// `start` has got as far as it will: the recognisers are taking the sound, or it failed.
+    private var settled = false
 
     init(locale: Locale, names: [String]) {
         self.names = names
@@ -275,19 +310,10 @@ private final class Listener {
 
     /// `said`: a piece of text, whether it is settled, and whether it comes from the recogniser that knows the names.
     func start(loud: @escaping @Sendable (Double) -> Void, said: @escaping @MainActor (String, Bool, Bool) -> Void, broke: @escaping @MainActor (String) -> Void) async throws {
-        var modules: [any SpeechModule] = [words]
-        // The second one only helps: without its model it is left out, and the model is fetched for the next time.
-        if !names.isEmpty {
-            if await AssetInventory.status(forModules: [named]) == .installed { modules.append(named) } else {
-                let late = named
-                Task.detached(priority: .utility) { try? await AssetInventory.assetInstallationRequest(supporting: [late])?.downloadAndInstall() }
-            }
-        }
-        guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: modules) else { throw Trouble(why: "this device has no sound format its recogniser takes.") }
-        let (stream, input) = AsyncStream.makeStream(of: AnalyzerInput.self)
-        feed.open(to: format, loud: loud) { input.yield(AnalyzerInput(buffer: $0)) } end: { input.finish() }
-        guard !ended else { return }
-
+        // The microphone opens before anything else, so it hears from the press. What it hears is kept until the
+        // recognisers are ready for it, a fraction of a second later.
+        defer { settled = true }
+        feed.hear(loud)
         #if os(iOS)
         let audio = AVAudioSession.sharedInstance()
         // The ordinary mode, not .measurement: that one turns off the gain that makes a quiet voice loud enough.
@@ -308,6 +334,19 @@ private final class Listener {
                 do { try self.listen() } catch { broke("The microphone changed and couldn't be started again: \(error.localizedDescription)") }
             }
         }
+
+        var modules: [any SpeechModule] = [words]
+        // The second one only helps: without its model it is left out, and the model is fetched for the next time.
+        if !names.isEmpty {
+            if await AssetInventory.status(forModules: [named]) == .installed { modules.append(named) } else {
+                let late = named
+                Task.detached(priority: .utility) { try? await AssetInventory.assetInstallationRequest(supporting: [late])?.downloadAndInstall() }
+            }
+        }
+        guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: modules) else { throw Trouble(why: "this device has no sound format its recogniser takes.") }
+        guard !ended else { return }
+        let (stream, input) = AsyncStream.makeStream(of: AnalyzerInput.self)
+        feed.open(to: format) { input.yield(AnalyzerInput(buffer: $0)) } end: { input.finish() }
 
         let analyzer = SpeechAnalyzer(modules: modules, options: .init(priority: .userInitiated, modelRetention: .lingering))
         self.analyzer = analyzer
@@ -343,24 +382,33 @@ private final class Listener {
         node.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in feed.take(buffer) }
     }
 
-    private func close() {
-        ended = true
+    /// Turns the microphone off. What it already heard stays with the feed.
+    private func closeMicrophone() {
         if let watching { NotificationCenter.default.removeObserver(watching) }
         watching = nil
-        guard open else { feed.close(); return }
+        guard open else { return }
         open = false
         engine.stop()
         engine.inputNode.removeTap(onBus: 0)
-        feed.close()
         #if os(iOS)
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         #endif
     }
 
+    private func close() {
+        ended = true
+        closeMicrophone()
+        feed.close()
+    }
+
     /// Closes the microphone and waits for the last words, though never long.
     func finish() async {
-        // What was said right before the press is still on its way from the microphone.
+        // What was said right before the press is still on its way from the microphone; then it is off.
         if open { try? await Task.sleep(for: .milliseconds(180)) }
+        closeMicrophone()
+        // Stopped while the recognisers were still being set up: what the microphone kept waits for them rather
+        // than being thrown away, though not for more than a few seconds. Nothing more is recorded meanwhile.
+        for _ in 0..<60 where !settled && !ended { try? await Task.sleep(for: .milliseconds(50)) }
         close()
         guard let analyzer else { return }
         let late = Task { try? await Task.sleep(for: .seconds(2.5)); if !Task.isCancelled { await analyzer.cancelAndFinishNow() } }
@@ -390,33 +438,74 @@ private final class Feed: @unchecked Sendable {
     private var end: (() -> Void)?
     private var loud: (@Sendable (Double) -> Void)?
     private var count = 0
+    /// What the microphone heard before the recognisers were ready: about ten seconds at most.
+    private var waiting: [AVAudioPCMBuffer] = []
+    private var closed = false
 
-    func open(to format: AVAudioFormat, loud: @escaping @Sendable (Double) -> Void, give: @escaping (AVAudioPCMBuffer) -> Void, end: @escaping () -> Void) {
-        lock.withLock { (self.format, self.loud, self.give, self.end) = (format, loud, give, end) }
+    /// The microphone is about to open: its loudness goes to `loud`, and what it hears is kept until `open`.
+    func hear(_ loud: @escaping @Sendable (Double) -> Void) {
+        lock.withLock { self.loud = loud }
+    }
+
+    /// The recognisers are ready: what was kept goes to them first.
+    func open(to format: AVAudioFormat, give: @escaping (AVAudioPCMBuffer) -> Void, end: @escaping () -> Void) {
+        lock.withLock {
+            guard !closed else { return }
+            (self.format, self.give, self.end) = (format, give, end)
+            let kept = waiting
+            waiting = []
+            kept.forEach(pass)
+        }
     }
 
     func close() {
-        let end = lock.withLock { defer { (self.give, self.end, self.loud, self.converter) = (nil, nil, nil, nil) }; return self.end }
+        let end = lock.withLock {
+            defer { (self.give, self.end, self.loud, self.converter, self.waiting, self.closed) = (nil, nil, nil, nil, [], true) }
+            return self.end
+        }
         end?()
     }
 
     func take(_ buffer: AVAudioPCMBuffer) {
         lock.withLock {
-            guard let format, let give else { return }
+            guard !closed else { return }
             if let loud, let how = loudness(of: buffer) { loud(how) }
-            // The microphone's own format can change on the way (other headphones).
-            if converter?.inputFormat != buffer.format { converter = AVAudioConverter(from: buffer.format, to: format) }
-            guard let converter,
-                  let out = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(Double(buffer.frameLength) * format.sampleRate / buffer.format.sampleRate) + 64)
-            else { return }
-            var given = false, error: NSError?
-            converter.convert(to: out, error: &error) { _, status in
-                status.pointee = given ? .noDataNow : .haveData
-                defer { given = true }
-                return given ? nil : buffer
+            if give == nil {
+                // The engine reuses its buffers, so what is kept is a copy.
+                if waiting.count < 500, let copy = Self.copy(buffer) { waiting.append(copy) }
+                return
             }
-            if error == nil, out.frameLength > 0 { give(out) }
+            pass(buffer)
         }
+    }
+
+    /// Converted to the recognisers' format and handed on. Called with the lock held.
+    private func pass(_ buffer: AVAudioPCMBuffer) {
+        guard let format, let give else { return }
+        // The microphone's own format can change on the way (other headphones).
+        if converter?.inputFormat != buffer.format { converter = AVAudioConverter(from: buffer.format, to: format) }
+        guard let converter,
+              let out = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(Double(buffer.frameLength) * format.sampleRate / buffer.format.sampleRate) + 64)
+        else { return }
+        var given = false, error: NSError?
+        converter.convert(to: out, error: &error) { _, status in
+            status.pointee = given ? .noDataNow : .haveData
+            defer { given = true }
+            return given ? nil : buffer
+        }
+        if error == nil, out.frameLength > 0 { give(out) }
+    }
+
+    private static func copy(_ buffer: AVAudioPCMBuffer) -> AVAudioPCMBuffer? {
+        guard let copy = AVAudioPCMBuffer(pcmFormat: buffer.format, frameCapacity: buffer.frameLength) else { return nil }
+        copy.frameLength = buffer.frameLength
+        let from = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: buffer.audioBufferList))
+        let to = UnsafeMutableAudioBufferListPointer(copy.mutableAudioBufferList)
+        for (a, b) in zip(from, to) {
+            guard let source = a.mData, let target = b.mData else { continue }
+            memcpy(target, source, Int(min(a.mDataByteSize, b.mDataByteSize)))
+        }
+        return copy
     }
 
     /// How loud a buffer is, 0 to 1, reported for one buffer in four (about a dozen times a second).
@@ -480,9 +569,10 @@ struct MicButton: View {
     @State private var showProblem = false
 
     private var on: Bool { dictation.listening(for: id) }
-    private var live: Bool { on && dictation.capturing }
+    /// The recording controls are up: from the press, unless the speech model is still being fetched the first time.
+    private var showing: Bool { on && !dictation.fetching }
     private var tidying: Bool { dictation.settling == id }
-    private var says: String? { live ? "Listening" : tidying ? "Tidying…" : !on ? nil : dictation.fetching ? "Getting the speech model…" : "Starting…" }
+    private var says: String? { tidying ? "Tidying…" : on && dictation.fetching ? "Getting the speech model…" : nil }
     private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: 9, style: .continuous) }
 
     var body: some View {
@@ -526,15 +616,18 @@ struct MicButton: View {
                     .accessibilityHidden(true)
             }
         }
-        .help(live ? "The microphone is on. Click or press Esc to stop" : on ? "Starting the microphone. Click or press Esc to stop" : "Dictate (click, or hold while you talk)")
-        .accessibilityLabel(live ? "Listening. Stop dictation" : on ? "Starting. Stop dictation" : tidying ? "Tidying the dictated text" : "Dictate")
+        .help(on ? "The microphone is on. Click or press Esc to stop" : "Dictate (click, or hold while you talk)")
+        .accessibilityLabel(on ? "Listening. Stop dictation" : tidying ? "Tidying the dictated text" : "Dictate")
         .accessibilityAddTraits(on ? .isSelected : [])
         .onChange(of: text) { dictation.changed(text, for: id) }
-        .onChange(of: live) { hearing = live }
-        .accessibilityHidden(live)
+        .onChange(of: showing) { hearing = showing }
+        .accessibilityHidden(showing)
         .onChange(of: dictation.problem) { showProblem = dictation.problem != nil && dictation.problemFor == id }
         .onDisappear { if on { dictation.stop() } }
-        .task { await store.loadDictationNames() }
+        .task {
+            await dictation.prepare()
+            await store.loadDictationNames()
+        }
         .popover(isPresented: $showProblem, arrowEdge: .top) {
             Text(dictation.problem ?? "")
                 .font(.callout)
@@ -551,47 +644,72 @@ struct MicButton: View {
     }
 }
 
-/// The recording actions between the draft and the send button.
+/// The recording actions between the draft and the send button: cancel, the sound as it comes in, how long it has
+/// been, and stop. Up from the press: until the first sound the wave is a row of dots.
 struct DictationControls: View {
     @ObservedObject private var dictation = Dictation.shared
     @Environment(\.accessibilityReduceMotion) private var still
 
-    private static let profile: [Double] = [
-        0, 0, 0, 0, 0, 0.15, 0.75, 0.9, 1, 1, 0.75, 0.12, 0, 0.6, 0.74, 0.65,
-        0.4, 0.62, 0.68, 0.7, 0.25, 0.15, 0.51, 0.23, 0.67, 0.56, 0.5, 0.47, 0.35, 0.22
-    ]
-
     var body: some View {
-        let loudness = min(1, max(0, (dictation.level - 0.18) / 0.4))
-        let level = still && loudness > 0 ? 0.65 : loudness
         HStack(spacing: 10) {
             control("xmark", label: "Cancel dictation") { dictation.cancel() }
-            HStack(spacing: 2) {
-                ForEach(Self.profile.indices, id: \.self) { index in
-                    let lift = level * Self.profile[index]
-                    Capsule()
-                        .fill(Theme.text.opacity(0.55 + 0.45 * lift))
-                        .frame(maxWidth: 4)
-                        .frame(height: 3 + 19 * lift)
-                        .frame(maxWidth: .infinity)
-                }
+            HStack(spacing: 12) {
+                wave
+                clock
             }
-            .frame(maxWidth: 290)
             .frame(maxWidth: .infinity)
-            .frame(height: 24)
-            .animation(still ? nil : .easeOut(duration: 0.12), value: level)
+            .accessibilityElement(children: .ignore)
             .accessibilityLabel("Listening")
             control("stop.fill", label: "Stop dictation") { dictation.stop() }
         }
     }
 
+    /// The last few seconds of loudness, newest on the right, fading out on the left.
+    private var wave: some View {
+        let bar = Zoom.fit(3)
+        return HStack(spacing: bar) {
+            ForEach(dictation.levels.indices, id: \.self) { index in
+                let lift = Self.lift(dictation.levels[index])
+                Capsule()
+                    .fill(Theme.text.opacity(dictation.capturing ? 0.45 + 0.55 * lift : 0.25))
+                    .frame(width: bar, height: bar + Zoom.fit(19) * lift)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .trailing)
+        .frame(height: Zoom.fit(24))
+        .clipped()
+        .mask(LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.18)], startPoint: .leading, endPoint: .trailing))
+        .animation(still ? nil : .linear(duration: 0.08), value: dictation.levels)
+    }
+
+    private var clock: some View {
+        TimelineView(.periodic(from: dictation.began ?? .now, by: 1)) { context in
+            Text(Self.time(since: dictation.began, at: context.date))
+                .font(.ui(13, weight: .medium).monospacedDigit())
+                .foregroundStyle(Theme.muted)
+        }
+        .fixedSize()
+    }
+
+    /// A level as the bars show it: a quiet room stays flat, speech fills it.
+    private static func lift(_ level: Double) -> Double { min(1, max(0, (level - 0.18) / 0.45)) }
+
+    private static func time(since began: Date?, at now: Date) -> String {
+        let seconds = max(0, Int(now.timeIntervalSince(began ?? now)))
+        return String(format: "%d:%02d", seconds / 60, seconds % 60)
+    }
+
+    /// The same size as the send button beside them, so the row stays even.
     private func control(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(.system(size: 17, weight: .medium))
+                .font(.ui(13, weight: .semibold))
                 .foregroundStyle(Theme.text)
+                .frame(width: SendFace.size, height: SendFace.size)
+                .background(Theme.text.opacity(0.07), in: Circle())
+                #if os(iOS)
                 .frame(width: 44, height: 44)
-                .background(Theme.text.opacity(0.045), in: Circle())
+                #endif
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)

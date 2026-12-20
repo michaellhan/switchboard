@@ -47,6 +47,13 @@
   const WHY = { 'not-allowed': 'The browser didn\'t allow the microphone', 'service-not-allowed': 'The browser didn\'t allow dictation on this page', 'audio-capture': 'No microphone was found',
     network: 'The browser\'s dictation service couldn\'t be reached', 'language-not-supported': 'This browser can\'t take dictation in your language' };
   let live = null; // the dictation in progress: { ta, btn, rec, prefix, suffix, from, cut, count, open, said, wrote, watch, quiet, over, end }
+  // Whether this browser can recognise speech on the device, asked once ahead of the first press so a press starts
+  // the microphone at once: null until it is known.
+  let local = null;
+  const lang = navigator.language || 'en-US';
+  const knowing = typeof SR.available !== 'function' ? Promise.resolve(false)
+    : Promise.resolve().then(() => SR.available({ langs: [lang], processLocally: true })).then((a) => a === 'available', () => false);
+  knowing.then((l) => { local = l; });
 
   // Where the words go: at the cursor (replacing a selection), as the box stands now. `typed`: the user typed in
   // the middle of a phrase, so the rest of that phrase follows what they typed.
@@ -64,22 +71,48 @@
     s.ta.setSelectionRange(head.length, head.length);
     s.ta.dispatchEvent(new Event('input', { bubbles: true })); // the box grows, the draft is kept, Send wakes up
   }
-  const LOOK = { '': ['Dictate', 'Dictate (click, or hold while you talk)'], starting: ['Starting…', 'Starting the microphone. Click or press Esc to stop'],
+  const LOOK = { '': ['Dictate', 'Dictate (click, or hold while you talk)'],
     listening: ['Listening', 'The microphone is on'], tidying: ['Tidying…', 'Putting the words right'] };
   function face(s, look) {
     const box = s.ta.closest('.composer'), [label, title] = LOOK[look];
     clearTimeout(s.quiet);
-    box.classList.remove('heard');
-    s.btn.classList.toggle('on', !!look);
-    s.btn.querySelector('.says').textContent = look ? label : '';
-    s.btn.setAttribute('aria-label', look === 'starting' ? 'Starting. Stop dictation' : label);
+    box.classList.remove('heard', 'mic-open');
+    s.btn.classList.toggle('on', look === 'tidying');
+    s.btn.querySelector('.says').textContent = look === 'tidying' ? label : '';
+    s.btn.setAttribute('aria-label', look === 'listening' ? 'Listening. Stop dictation' : label);
     s.btn.title = title;
     const listening = look === 'listening';
-    const restoreFocus = !listening && box.querySelector('.dictation-controls').contains(document.activeElement);
+    const controls = box.querySelector('.dictation-controls');
+    const restoreFocus = !listening && controls.contains(document.activeElement);
     box.classList.toggle('hearing', listening);
+    if (listening) wave(s, controls); else { clearInterval(s.wave); s.wave = 0; }
     s.ta.placeholder = listening ? 'Listening…' : s.ta.dataset.hint;
     if (s.ta.id === 'msg') sayReady();
     if (restoreFocus) s.btn.focus();
+  }
+  // The recording controls' wave and clock, from the press. The browser doesn't say how loud the microphone is, only
+  // when it hears speech: then the wave moves, newest on the right, and between words it settles back to dots.
+  function wave(s, controls) {
+    clearInterval(s.wave);
+    const bars = [...controls.querySelectorAll('.dictation-wave span')], clock = controls.querySelector('.dictation-time');
+    const box = s.ta.closest('.composer'), began = Date.now(), still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const lifts = bars.map(() => 0);
+    let t = 0;
+    const draw = () => {
+      const on = box.classList.contains('heard');
+      if (still) lifts.fill(on ? 0.5 : 0);
+      else {
+        t++;
+        // Something like speech: syllables that rise and fall, louder and quieter.
+        const lift = on ? Math.min(1, 0.25 + 0.75 * Math.abs(Math.sin(t * 0.9) * Math.sin(t * 0.37 + 1)) + 0.15 * Math.random()) : 0;
+        lifts.shift(); lifts.push(lift);
+      }
+      bars.forEach((b, i) => { b.style.height = (3 + 19 * lifts[i]).toFixed(1) + 'px'; b.classList.toggle('lit', lifts[i] > 0); });
+      const sec = Math.floor((Date.now() - began) / 1000);
+      clock.textContent = `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
+    };
+    draw();
+    s.wave = setInterval(() => { if (live !== s) { clearInterval(s.wave); return; } draw(); }, 85);
   }
   // The browser reports speech activity, so the waveform moves when speech is heard.
   function heard(s) {
@@ -87,7 +120,7 @@
     const box = s.ta.closest('.composer');
     box.classList.add('heard');
     clearTimeout(s.quiet);
-    s.quiet = setTimeout(() => box.classList.remove('heard'), 900);
+    s.quiet = setTimeout(() => box.classList.remove('heard'), 700);
   }
   function cancel(s) {
     const { ta, before, selection, wrote } = s;
@@ -146,11 +179,13 @@
     if (live) { const old = live; live = null; clearInterval(old.watch); face(old, ''); old.ended = true; old.end(); try { old.rec.abort(); } catch {} }
     const rec = new SR(), s = live = { ta, btn, rec, count: 0, open: -1 };
     s.over = new Promise((done) => { s.end = done; });
-    rec.continuous = true; rec.interimResults = true; rec.lang = navigator.language || 'en-US';
+    rec.continuous = true; rec.interimResults = true; rec.lang = lang;
     if (document.activeElement !== ta) ta.focus();
     anchor(s);
-    face(s, 'starting');
-    rec.onaudiostart = () => { if (live === s && !s.stopping) face(s, 'listening'); };
+    // The controls are up from the press: the microphone is opening, and what is said is heard as soon as it is.
+    face(s, 'listening');
+    // Until the browser says its microphone is open the wave stays faint, so speaking before then is not invited.
+    rec.onaudiostart = () => { if (live === s) ta.closest('.composer').classList.add('mic-open'); };
     rec.onsoundstart = rec.onspeechstart = () => heard(s);
     rec.onresult = (e) => {
       if (live !== s || s.ended) return;
@@ -168,9 +203,9 @@
     rec.onend = () => tidy(s);
     // A message sent while it listens empties the box without a keystroke: that ends it too.
     s.watch = setInterval(() => { if (live !== s) clearInterval(s.watch); else if (ta.value !== s.wrote && !ta.value.trim()) stop(); }, 300);
-    try {
-      if (typeof SR.available === 'function' && (await SR.available({ langs: [rec.lang], processLocally: true })) === 'available') rec.processLocally = true;
-    } catch {}
+    // Known by the time of a press, except one right after the page opened: that one waits for the answer, so speech
+    // that could stay on the device never goes to the browser's service.
+    if (local ?? (await knowing)) rec.processLocally = true;
     if (live !== s || s.stopping) { tidy(s); return; }
     try { rec.start(); } catch { tidy(s); toast('Dictation couldn\'t start'); }
   }
@@ -184,27 +219,32 @@
     $('file-' + w).after(btn);
     const controls = document.createElement('div');
     controls.className = 'dictation-controls core';
-    const bars = Array.from({ length: 32 }, (_, i) => `<span style="--delay: -${(i * 137) % 790}ms"></span>`).join('');
-    controls.innerHTML = `<button type="button" class="dictation-cancel" aria-label="Cancel dictation" title="Cancel dictation"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 2l12 12M14 2L2 14"/></svg></button>
-      <span class="dictation-wave" role="status" aria-label="Listening">${bars}</span>
+    const bars = '<span></span>'.repeat(48);
+    controls.innerHTML = `<button type="button" class="dictation-cancel" aria-label="Cancel dictation" title="Cancel dictation"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
+      <span class="dictation-wave" role="status" aria-label="Listening">${bars}</span><span class="dictation-time" aria-hidden="true">0:00</span>
       <button type="button" class="dictation-stop" aria-label="Stop dictation" title="Stop dictation"><span aria-hidden="true"></span></button>`;
     btn.before(controls);
     controls.querySelector('.dictation-cancel').onclick = () => { if (mine()) cancel(live); };
     controls.querySelector('.dictation-stop').onclick = () => { if (mine()) stop(); };
     const mine = () => live && live.btn === btn && !live.stopping;
     // A press starts it at once, so holding the button works: let go after more than half a second and it stops.
-    let pressed = 0, began = false;
+    // The button makes way for the recording controls as soon as it is pressed, so the letting go is heard on the page.
+    let began = false;
     btn.addEventListener('pointerdown', (e) => {
       if (e.button) return;
       e.preventDefault(); // the cursor stays in the box
-      btn.setPointerCapture(e.pointerId);
-      began = !mine(); pressed = Date.now();
-      if (began) start(ta, btn);
+      began = !mine();
+      if (!began) return;
+      const pressed = Date.now();
+      const up = () => {
+        removeEventListener('pointerup', up, true); removeEventListener('pointercancel', up, true);
+        if (Date.now() - pressed > 500 && mine()) stop();
+        setTimeout(() => { began = false; }); // after the click this press may still make
+      };
+      addEventListener('pointerup', up, true); addEventListener('pointercancel', up, true);
+      start(ta, btn);
     });
     btn.addEventListener('mousedown', (e) => e.preventDefault());
-    const up = () => { if (began && pressed && Date.now() - pressed > 500 && mine()) stop(); pressed = 0; };
-    btn.addEventListener('pointerup', up);
-    btn.addEventListener('pointercancel', up);
     btn.addEventListener('click', () => {
       // From a pointer the press already started it; a click that didn't start one stops it. From the keyboard a click toggles.
       if (began) { began = false; return; }

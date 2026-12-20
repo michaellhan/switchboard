@@ -606,7 +606,7 @@ struct ReplyBox: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             Button { Task { if stops { await stop() } else { await send(now: false) } } } label: {
-                SendFace(ready: stops || canSend, busy: sending, stop: stops, dictating: hearing)
+                SendFace(ready: stops || canSend, busy: sending, stop: stops)
             }
             .buttonStyle(.plain)
             .disabled(sending || (!canSend && !stops))

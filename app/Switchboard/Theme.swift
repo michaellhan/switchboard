@@ -379,12 +379,11 @@ struct SendFace: View {
     let ready: Bool
     let busy: Bool
     var stop = false
-    var dictating = false
 
     #if os(macOS)
-    private static let size: CGFloat = 32
+    static let size: CGFloat = 32
     #else
-    private static let size: CGFloat = 36
+    static let size: CGFloat = 36
     #endif
 
     var body: some View {
@@ -394,11 +393,11 @@ struct SendFace: View {
             } else if stop {
                 RoundedRectangle(cornerRadius: 2.5, style: .continuous).frame(width: 11, height: 11)
             } else {
-                Image(systemName: "arrow.up").font(.ui(dictating ? 19 : 13, weight: dictating ? .medium : .bold))
+                Image(systemName: "arrow.up").font(.ui(13, weight: .bold))
             }
         }
         .foregroundStyle(Theme.bg)
-        .frame(width: dictating ? 44 : Self.size, height: dictating ? 44 : Self.size)
+        .frame(width: Self.size, height: Self.size)
         .background(Theme.text.opacity(ready && !busy ? 1 : 0.25), in: Circle())
         #if os(iOS)
         .frame(width: 44, height: 44)

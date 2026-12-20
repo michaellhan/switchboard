@@ -292,7 +292,7 @@ struct ComposeView: View {
                     if hearing { DictationControls() }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                Button { submit() } label: { SendFace(ready: ready, busy: busy, dictating: hearing) }
+                Button { submit() } label: { SendFace(ready: ready, busy: busy) }
                 .buttonStyle(.plain)
                 .disabled(!ready || busy)
                 .keyboardShortcut(.return, modifiers: .command)
