@@ -8,7 +8,7 @@ import { TRIAGE_SYSTEM, triageInput, parseTriage } from './review.ts';
 import { execFile, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { Store } from './store.ts';
-import { judgeVendor, pooledUse, accountOf, MAIN, type Vendor, type VendorVerdict, type WindowVerdict } from './pace.ts';
+import { judgeVendor, pooledUse, canStay, accountOf, MAIN, type Vendor, type AccountVerdict, type VendorVerdict, type WindowVerdict } from './pace.ts';
 import { okAccount, isMulti } from './accounts.ts';
 import { route, pickReviewer } from './router.ts';
 import { parseStatusline } from './readers/claude.ts';
@@ -235,18 +235,19 @@ function planForExtra(t: Task, w: any, exclude: string[], cfg: any, all: Record<
   return { ...d, pick: { vendor: id, tier: 'pick', model: t.modelPin!, billing: r.billing } as any, reviewer, fallbacks: [], reasons, budgetUsd: r.budgetUsd };
 }
 
-/** Put the account on a decision's picks: the one holding the task's session while it has room, else the vendor's
- *  account with the lowest usage. API-billed and extra-model picks have none. */
-function stamp(d: any, v: Record<Vendor, VendorVerdict>, t: Task) {
+/** Put the account on a decision's picks: the one holding the task's session until it is about to run out, else the
+ *  vendor's account with the lowest usage. API-billed and extra-model picks have none. */
+function stamp(d: any, v: Record<Vendor, VendorVerdict>, t: Task, cfg: any) {
   for (const p of [d.pick, d.reviewer, ...(d.fallbacks ?? [])]) {
     if (!p || p.billing === 'api' || !VENDORS.includes(p.vendor)) continue;
     const all = v[p.vendor as Vendor].accounts ?? [];
-    const held = p === d.pick && t.sessionId && t.vendor === p.vendor ? all.find((a) => a.account === accountOf(t) && a.state !== 'red') : undefined;
+    const stays = (a: AccountVerdict) => canStay(a, cfg, costs.estimate(d.taskClass, p.vendor));
+    const held = p === d.pick && t.sessionId && t.vendor === p.vendor ? all.find((a) => a.account === accountOf(t) && stays(a)) : undefined;
     p.account = (held ?? all[0])?.account ?? MAIN;
     if (p === d.pick && all.length > 1) {
       d.reasons.push(held
         ? `${p.vendor} account ${held.account}: the task's session is there`
-        : `${p.vendor} account ${p.account}: the lowest usage of ${all.length} (${all.map((a) => `${a.account} ${a.windows.length ? `${Math.round(a.load)}%` : 'no reading'}${a.state === 'red' ? ', no room' : ''}`).join('; ')})`);
+        : `${p.vendor} account ${p.account}: the lowest usage of ${all.length} (${all.map((a) => `${a.account} ${a.windows.length ? `${Math.round(a.load)}%` : 'no reading'}${a.state !== 'red' ? '' : canStay(a, cfg) ? ', ahead of its week' : ', no room'}`).join('; ')})`);
     }
   }
   return d;
@@ -266,7 +267,7 @@ function planFor(t: Task, w: any, exclude: string[] = [], without: string[] = []
   const all = verdicts(cfg, { worker: w, without, only: t.tools.length ? { claude: MAIN } : login ? { [login.vendor]: login.account } : {} });
   if (!hasLogin(t, w)) exclude = [...exclude, login!.vendor];
   exclude = [...exclude, ...VENDORS.filter((k) => without.some((x) => x.startsWith(`${k}/`)) && !(all[k].accounts ?? []).length)];
-  if (isExtra(cfg, t.vendorPin) && !t.tools.length) return stamp(planForExtra(t, w, exclude, cfg, all), all, t);
+  if (isExtra(cfg, t.vendorPin) && !t.tools.length) return stamp(planForExtra(t, w, exclude, cfg, all), all, t, cfg);
   const pin = t.tools.length ? 'claude' : t.vendorPin; // connectors live in Claude Code
   const v = masked(all, { exclude, only: w.vendors ?? [], pin });
   // A vendor the user pinned is used even if the task may run it out; otherwise learned costs steer away.
@@ -283,7 +284,7 @@ function planFor(t: Task, w: any, exclude: string[] = [], without: string[] = []
     d.reasons = [`pinned to ${pin}${login && login.vendor === pin ? ` as ${login.account}` : ''}`, ...d.reasons.filter((x) => !(/^skip (\w+)\./.exec(x)?.[1] && !x.startsWith(`skip ${pin}.`)))
       .map((x) => x.replace(/; Claude is \w+$/, `; Claude is ${free.claude.state}`))];
   }
-  return stamp(d, v, t);
+  return stamp(d, v, t, cfg);
 }
 
 const VENDOR_NAME: Record<string, string> = { claude: 'Claude', codex: 'Codex', agy: 'Antigravity' };

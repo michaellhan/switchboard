@@ -125,8 +125,10 @@ is, so one subscription doesn't count twice.
 
 - A task goes to the account with the lowest usage (its most-used live window; an account with a weekly balance about
   to expire goes first, one at its limit last). The Quota pane shows every account and which gets the next task.
-- A task's follow-ups stay on the account that holds its session while that account has room. When an account hits
-  its limit mid-task, the task carries on with another account of the same vendor, then with another vendor.
+- A task's follow-ups stay on the account that holds its session until that account is about to run out; being ahead of
+  its week alone doesn't move them. Another account can't open the session, and from Opus 5.6 on Claude's thinking is
+  readable only in the account that wrote it. When an account hits its limit mid-task, the task carries on with another
+  account of the same vendor, then with another vendor.
 - To choose yourself, say so in the chat ("switch to claude", "use my harvard account"), or pick the agent in the reply
   box or with `/agent`. The next turn runs there and stays there. A new agent, or a login on another machine, can't open
   the old session, so it gets the conversation so far as text; the chat moves to a machine where that login is signed in,

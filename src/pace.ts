@@ -102,6 +102,14 @@ function judgeAccount(vendor: Vendor, account: string, snaps: Snapshot[], cfg: a
   return { account, state, windows, load, out };
 }
 
+/** Whether a conversation can carry on with the account that holds it. Red only for being ahead of its week still has
+ *  quota, and a move costs more than it saves: the other account can't open the session, and Claude's newer models read
+ *  their earlier thinking only in the account that wrote it. need: how much of each window its next turn likely uses. */
+export function canStay(a: AccountVerdict, cfg: any, need: Record<string, number> = {}): boolean {
+  const hard = (cfg.pace?.hard_red_used ?? 0.98) * 100;
+  return !a.out && a.windows.every((w) => w.state !== 'red' || (w.headroom != null && w.usedPct + (need[w.key] ?? 0) < hard));
+}
+
 // Which account goes first: one whose weekly balance is about to expire, then any with room (least used first),
 // then amber, then red, and one at its limit last of all (a run there is refused at once, whatever its other
 // windows say). A task already running on an account counts as a little use the readings don't show yet.

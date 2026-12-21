@@ -243,3 +243,30 @@ test('daemon: cancelled task keeps branchPushed; unpushed mid-turn switch holds 
   assert.equal(after.vendorPin, null);
   assert.match(after.result, /couldn't hand off to Antigravity.*wasn't pushed/);
 });
+
+test('daemon: a chat stays on the account that holds its session when that is only ahead of its week, and leaves at its limit', async () => {
+  const both = { accounts: { claude: ['main', 'harvard'], codex: ['main'] } }, at = Math.floor(Date.now() / 1000);
+  const read = (account: string, usedPct: number) => call('POST', '/api/quota/snapshots', { snaps: [{ vendor: 'claude', window: 'seven_day', usedPct, resetsAt: at + 5 * 86400, account }] });
+  await macbook(full);
+  await read('main', 20); await read('harvard', 5);
+  const t = await call('POST', '/api/tasks', { repo: 'none', prompt: 'hello there', vendor: 'claude' });
+  const first = await cloud(both);
+  assert.deepEqual([first.task.id, first.plan.account], [t.id, 'harvard']);
+  await end(t.id, 'h-1', 'Hi.');
+  // Harvard is now far ahead of its week and main is not: a new task would go to main, this chat doesn't.
+  await read('harvard', 60);
+  await say(t.id, 'go on');
+  const same = await cloud(both);
+  assert.deepEqual([same.task.id, same.plan.account, same.plan.sameSession, same.task.sessionId], [t.id, 'harvard', true, 'h-1']);
+  await end(t.id, 'h-1', 'More.', same.plan.followup);
+  const other = await call('POST', '/api/tasks', { repo: 'none', prompt: 'something new', vendor: 'claude' });
+  const fresh = await cloud(both);
+  assert.deepEqual([fresh.task.id, fresh.plan.account], [other.id, 'main']);
+  await end(other.id, 'm-1', 'New.');
+  // At its limit the chat moves, with the conversation as text.
+  await call('POST', '/api/quota/mark-limited', { vendor: 'claude', account: 'harvard', resetsAt: at + 3600 });
+  await say(t.id, 'and on');
+  const moved = await cloud(both);
+  assert.deepEqual([moved.task.id, moved.plan.account, moved.plan.sameSession, moved.task.sessionId], [t.id, 'main', false, null]);
+  assert.match(moved.plan.recap, /User: hello there[\s\S]*Agent: More\./);
+});

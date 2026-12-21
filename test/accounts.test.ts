@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, lstatSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { judgeVendor, pooledUse, type Snapshot, type Vendor } from '../src/pace.ts';
+import { judgeVendor, pooledUse, canStay, type Snapshot, type Vendor } from '../src/pace.ts';
 import { Store } from '../src/store.ts';
 import { Costs } from '../src/costs.ts';
 import { parseRateLimitEvent, parseStatusline } from '../src/readers/claude.ts';
@@ -68,6 +68,17 @@ test('accounts: one that just hit its limit goes after others that are only over
   assert.equal(all.out, true);
   // Once the reset time has passed the mark no longer counts.
   assert.equal(judgeVendor('claude', [snap('claude', 'limit_hit', 100, -60, 'mao')], cfg, NOW, { accounts: ['mao'] }).out, false);
+});
+
+test('accounts: a conversation stays on its account until that is about to run out, not just ahead of its week', () => {
+  const stays = (snaps: Snapshot[], need = {}) => { const a = judgeVendor('claude', snaps, cfg, NOW, { accounts: ['main'] }).accounts![0]; return [a.state, canStay(a, cfg, need)]; };
+  assert.deepEqual(stays([]), ['green', true]);
+  assert.deepEqual(stays([snap('claude', 'seven_day', 60, 5 * D)]), ['red', true]);
+  assert.deepEqual(stays([snap('claude', 'seven_day', 60, 5 * D)], { 'claude.seven_day': 40 }), ['red', false]); // its next turn wouldn't fit
+  assert.deepEqual(stays([snap('claude', 'seven_day', 98, 5 * D)]), ['red', false]);
+  assert.deepEqual(stays([snap('claude', 'seven_day', 60, 5 * D), snap('claude', 'five_hour', 94, H)]), ['red', false]);
+  assert.deepEqual(stays([snap('claude', 'seven_day', 20, 3 * D), snap('claude', 'limit_hit', 100, H)]), ['red', false]);
+  assert.deepEqual(stays([snap('claude', 'seven_day', 20, 3 * D), snap('claude', 'limit_hit', 100, -60)]), ['green', true]); // that limit has lifted
 });
 
 test('accounts: with none named, main and any account with a reading count; one account behaves as before', () => {
