@@ -8,7 +8,7 @@ import { TRIAGE_SYSTEM, triageInput, parseTriage } from './review.ts';
 import { execFile, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { Store } from './store.ts';
-import { judgeVendor, accountOf, MAIN, type Vendor, type VendorVerdict } from './pace.ts';
+import { judgeVendor, accountOf, MAIN, type Vendor, type VendorVerdict, type WindowVerdict } from './pace.ts';
 import { okAccount, isMulti } from './accounts.ts';
 import { route, pickReviewer } from './router.ts';
 import { parseStatusline } from './readers/claude.ts';
@@ -112,7 +112,8 @@ function state() {
   // Keep saved and offline logins visible even when no live worker can use them.
   const workers = tasks.workers();
   for (const vendor of ['claude', 'codex'] as const) {
-    const known = new Set(vendor === 'claude' ? savedClaudeAccounts() : []);
+    // The main login stays listed even when it is signed out everywhere, so it doesn't just vanish.
+    const known = new Set([MAIN, ...(vendor === 'claude' ? savedClaudeAccounts() : [])]);
     for (const w of workers) {
       if ((w.vendors ?? []).includes(vendor)) for (const account of accountsOf(vendor, w)) known.add(account);
     }
@@ -122,6 +123,11 @@ function state() {
       const offline = judgeVendor(vendor, snapshots, cfg, t, { accounts: [...known] }).accounts ?? [];
       v[vendor] = { ...verdict, accounts: [...(verdict.accounts ?? []), ...offline] };
     }
+  }
+  // A "limit reached" mark from before its reset is history, not a limit: leave it out of the meters.
+  for (const k of VENDORS) {
+    const fresh = (ws: WindowVerdict[]) => ws.filter((w) => !(w.stale && w.key.endsWith('.limit_hit')));
+    v[k] = { ...v[k], windows: fresh(v[k].windows), accounts: v[k].accounts?.map((a) => ({ ...a, windows: fresh(a.windows) })) };
   }
   return { now: t, vendors: v, accountHosts: hosts, snapshots, routes, overflow: { spent, left, enabled: !!cfg.overflow?.enabled }, readers: status, models: cfg.models, modelWarnings: modelProblems(), costs: costs.table(), ...withUncensored(cfg) };
 }

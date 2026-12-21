@@ -25,7 +25,7 @@
     },
     "claude.seven_day": {
       "mode": "pace",
-      "reserve": 0.2
+      "reserve": 0.05
     },
     "codex.primary": {
       "mode": "absolute",

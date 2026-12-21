@@ -22,12 +22,12 @@ const verdicts = (snaps: Snapshot[]) =>
 test('weekly window is judged on pace, not raw percent', () => {
   // 50% used with 1 day left of 7: 6/7 elapsed, way under pace -> surplus (expires soon).
   assert.equal(judgeWindow(snap('claude', 'seven_day', 50, 20 * H), cfg, NOW).state, 'surplus');
-  // 50% used with 6 days left: only 1/7 elapsed, reserve 20% -> red.
+  // 50% used with 6 days left: only 1/7 elapsed, reserve 5% -> red.
   assert.equal(judgeWindow(snap('claude', 'seven_day', 50, 6 * 24 * H), cfg, NOW).state, 'red');
-  // 30% used, 3.5 days in: 0.5 - 0.3 - 0.2 = 0 -> green (boundary).
-  assert.equal(judgeWindow(snap('claude', 'seven_day', 30, 3.5 * 24 * H), cfg, NOW).state, 'green');
-  // 38% used, 3.5 days in: -0.08 -> amber.
-  assert.equal(judgeWindow(snap('claude', 'seven_day', 38, 3.5 * 24 * H), cfg, NOW).state, 'amber');
+  // 44% used, 3.5 days in: 0.5 - 0.44 - 0.05 = 0.01 -> green.
+  assert.equal(judgeWindow(snap('claude', 'seven_day', 44, 3.5 * 24 * H), cfg, NOW).state, 'green');
+  // 53% used, 3.5 days in: -0.08 -> amber.
+  assert.equal(judgeWindow(snap('claude', 'seven_day', 53, 3.5 * 24 * H), cfg, NOW).state, 'amber');
 });
 
 test('5-hour window uses absolute thresholds and resets', () => {
@@ -52,11 +52,11 @@ test('no data uses the configured unknown state', () => {
 });
 
 test('routing follows Claude state', () => {
-  const green = verdicts([snap('claude', 'seven_day', 30, 3.5 * 24 * H)]);
+  const green = verdicts([snap('claude', 'seven_day', 44, 3.5 * 24 * H)]);
   assert.equal(route({ cls: 'quick_edit' }, green, cfg).pick?.model, 'sonnet');
   assert.equal(route({ cls: 'feature' }, green, cfg).pick?.model, 'opus');
 
-  const amber = verdicts([snap('claude', 'seven_day', 38, 3.5 * 24 * H)]);
+  const amber = verdicts([snap('claude', 'seven_day', 53, 3.5 * 24 * H)]);
   assert.equal(route({ cls: 'quick_edit' }, amber, cfg).pick?.vendor, 'codex');
   // Deep model is never used while Claude is amber.
   assert.equal(route({ cls: 'long_build' }, amber, cfg).pick?.model, 'opus');
