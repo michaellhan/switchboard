@@ -113,6 +113,19 @@ export function detectTest(wt: string, configured: string | null): string | null
   return null;
 }
 
+/** Why a test run never got to the tests: the runner itself isn't on this machine ("No module named pytest",
+ *  "make: command not found"). That is the machine's setup, not the change, so it is not a test failure an agent
+ *  could fix. '' when the tests ran. */
+export function testRunnerMissing(code: number, out: string): string {
+  if (code === 0) return '';
+  const tail = out.slice(-4000);
+  const m = /No module named '?(pytest|unittest|nose2?|tox)'?\b|\b(pytest|tox|make|npm|node|python3?|uv|poetry|cargo|go): (?:command )?not found\b/i.exec(tail);
+  if (!m) return '';
+  // Only when the output is about the runner, not a test that imports something missing.
+  if (/\b(?:passed|failed|error)s?\b.*\bin \d|collected \d+ items?|^\s*(?:FAIL|PASS)\b|# (?:pass|fail) \d/im.test(tail)) return '';
+  return `${m[1] || m[2]} isn't installed here`;
+}
+
 export function isSymlink(p: string): boolean {
   try { return lstatSync(p).isSymbolicLink(); } catch { return false; }
 }

@@ -43,6 +43,16 @@ test('place: built-in cross-platform aliases and dynamic custom aliases', () => 
   assert.equal(placeOf('run benchmark on my workstation', hosts, 'macbook', 'macbook', aliases)?.host, 'win-pc');
 });
 
+test('place: a device named right after "this device" wins over where the request came from', () => {
+  const said = '?? try harder  on this device macbook pro not mini';
+  for (const from of ['mini', 'macbook', null]) assert.equal(placeOf(said, ['mini', 'macbook'], from, 'macbook')?.host, 'macbook', `from ${from}`);
+  assert.equal(placeOf(said, ['mini', 'Michaels-MacBook-Pro'], 'mini', null)?.host, 'Michaels-MacBook-Pro');
+  assert.equal(placeOf('run it on this mac, the studio', ['mini', 'studio'], 'mini', null)?.host, 'studio');
+  // No name after it: still the device the request came from.
+  assert.equal(placeOf('do it on this device please', ['mini', 'macbook'], 'mini', 'macbook')?.host, 'mini');
+  assert.equal(placeOf('not on this device', ['mini', 'macbook'], 'mini', 'macbook'), null);
+});
+
 test('brain: local peers merge with config/brain.json and can be added/removed', () => {
   const tmp = mkdtempSync(join(tmpdir(), 'sb-brain-peers-'));
   const file = join(tmp, 'brain-peers.json');

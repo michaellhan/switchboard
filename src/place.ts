@@ -30,12 +30,20 @@ export function placeOf(text: string, hosts: string[], from: string | null, home
   const add = (re: RegExp, host: string, why: Place['why']) => {
     for (const m of text.matchAll(re)) if (!/\b(?:not|isn't|never|don't run it|instead of)\s*$/i.test(text.slice(0, m.index))) found.push({ at: m.index, p: { host, why } });
   };
-  if (here) add(THIS, here, 'this');
-  for (const h of hosts) {
+  const namesOf = (h: string) => {
     const custom = (aliases[h] ?? []).map((x) => x.trim()).filter(Boolean).map(escRe);
-    const names = [escRe(h), ...custom, ...ALIAS.filter(([re]) => re.test(h)).map(([, x]) => x)].join('|');
-    add(new RegExp(`${RUN}(?:the\\s+|my\\s+)?(?:${names})\\b`, 'gi'), h, 'named');
+    return [escRe(h), ...custom, ...ALIAS.filter(([re]) => re.test(h)).map(([, x]) => x)].join('|');
+  };
+  // "on this device, the MacBook Pro": the name right after "this device" says which one it is, whatever device the
+  // request seems to come from (and also when that device isn't known).
+  for (const m of text.matchAll(THIS)) {
+    if (/\b(?:not|isn't|never|don't run it|instead of)\s*$/i.test(text.slice(0, m.index))) continue;
+    const rest = text.slice(m.index + m[0].length);
+    const h = hosts.find((x) => new RegExp(`^[\\s,:(—–-]*(?:i\\.?e\\.?\\s+|the\\s+|my\\s+)?(?:${namesOf(x)})\\b`, 'i').test(rest));
+    if (h) found.push({ at: m.index, p: { host: h, why: 'named' } });
+    else if (here) found.push({ at: m.index, p: { host: here, why: 'this' } });
   }
+  for (const h of hosts) add(new RegExp(`${RUN}(?:the\\s+|my\\s+)?(?:${namesOf(h)})\\b`, 'gi'), h, 'named');
   if (found.length) return found.sort((a, b) => a.at - b.at)[0].p;
   const own = [home, from].find((h) => h && hosts.includes(h));
   return own && wantsAccess(text).length ? { host: own, why: 'data' } : null;

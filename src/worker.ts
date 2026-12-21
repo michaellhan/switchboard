@@ -1060,8 +1060,10 @@ async function runTask(t: Task, plan: Plan) {
       const wrapped = onPath('calm') ? `calm ${cmd}` : cmd;
       r.ev('info', `testing${label}: ${wrapped}`);
       const s = await G.shell(wrapped, dir, 25 * 60000);
+      const missing = G.testRunnerMissing(s.code, s.out);
+      if (missing) { r.ev('info', `tests${label} could not run on ${HOST}: ${missing}\n${s.out.slice(-1000)}`); return { ...s, missing }; }
       r.ev(s.code === 0 ? 'info' : 'error', `tests${label} ${s.code === 0 ? 'passed' : `failed (exit ${s.code})`}\n${s.out.slice(-3000)}`);
-      return s;
+      return { ...s, missing: '' };
     };
     // Each project the change touched runs its own tests; the main one always does.
     const runTests = async () => {
@@ -1069,11 +1071,16 @@ async function runTask(t: Task, plan: Plan) {
         ...(testCmd ? [{ dir: wt, cmd: testCmd, label: sides.length ? ` ${t.repo}` : '' }] : []),
         ...(await Promise.all(sides.map(async (x) => ((await G.changedFiles(x.wt)).length || (await G.git(x.wt, 'rev-list', '--count', `${x.startRef}..HEAD`)).out.trim() !== '0') && (x.test = G.detectTest(x.wt, x.rule.test ?? null)) ? { dir: x.wt, cmd: x.test, label: ` ${x.name}` } : null))).filter((x): x is { dir: string; cmd: string; label: string } => !!x),
       ];
-      if (!todo.length) return { ran: false, ok: false, out: '' };
+      if (!todo.length) return { ran: false, ok: false, out: '', missing: '' };
       await r.set({ status: 'testing' });
-      let ok = true, out = '';
-      for (const x of todo) { const s = await runOne(x.dir, x.cmd, x.label); if (s.code !== 0) { ok = false; out += `${x.label ? `[${x.label.trim()}] ` : ''}${s.out.slice(-6000)}\n`; } }
-      return { ran: true, ok, out: (ok ? '' : out).slice(-6000) };
+      let ok = true, out = '', ran = false, missing = '';
+      for (const x of todo) {
+        const s = await runOne(x.dir, x.cmd, x.label);
+        if (s.missing) { missing ||= s.missing; continue; } // the runner isn't installed here: nothing ran, and no fix round can change that
+        ran = true;
+        if (s.code !== 0) { ok = false; out += `${x.label ? `[${x.label.trim()}] ` : ''}${s.out.slice(-6000)}\n`; }
+      }
+      return { ran, ok: ran && ok, out: (ok ? '' : out).slice(-6000), missing };
     };
     const testNames = () => [testCmd, ...sides.map((x) => x.test && `${x.test} (${x.name})`)].filter(Boolean).join(", ");
     let tests = await runTests();
@@ -1140,7 +1147,7 @@ async function runTask(t: Task, plan: Plan) {
     const body = [
       ...(title === asked.slice(0, 70) ? [] : [`Request: ${asked.slice(0, 300)}`]),
       `switchboard task #${t.id}: ${vendor}/${model} on ${HOST}`,
-      tests.ran ? `Tests (${testNames()}): ${tests.ok ? 'passed' : 'FAILED'}` : 'Tests: none found',
+      tests.ran ? `Tests (${testNames()}): ${tests.ok ? 'passed' : 'FAILED'}` : tests.missing ? `Tests: could not run on ${HOST} (${tests.missing})` : 'Tests: none found',
       ...(sides.length ? [`Part of one change across ${[t.repo, ...sides.map((x) => x.name)].join(', ')}`] : []),
       review ? `Review by ${review.reviewer}: ${review.verdict}${review.findings.length ? ` (${review.findings.length} findings)` : ''}` : `Review: skipped${skipped ? ` (fast check: ${skipped})` : ''}`,
     ].join('\n');

@@ -994,3 +994,12 @@ test("worker: a task's commit is named by the agent's Commit line, not the cut-o
   const long = G.commitSubject(`Commit: ${'word '.repeat(30)}end`)!;
   assert.ok(long.length <= 72 && long.endsWith('…'), long);
 });
+
+test('a test runner that is not installed is not a test failure', () => {
+  assert.match(G.testRunnerMissing(1, '[calm] running at normal priority\n/usr/local/bin/python3: No module named pytest\n'), /pytest isn't installed/);
+  assert.match(G.testRunnerMissing(127, 'sh: 1: make: not found\n'), /make isn't installed/);
+  assert.equal(G.testRunnerMissing(0, 'No module named pytest'), '');
+  // A test that fails on an import is a real failure.
+  assert.equal(G.testRunnerMissing(1, "E   ModuleNotFoundError: No module named 'requests'\n1 failed, 3 passed in 0.4s"), '');
+  assert.equal(G.testRunnerMissing(1, 'collected 3 items\nNo module named pytest_asyncio'), '');
+});
