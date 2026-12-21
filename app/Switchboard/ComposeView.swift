@@ -41,6 +41,7 @@ struct ComposeView: View {
     @State private var dropping = false
     /// The microphone is on.
     @State private var hearing = false
+    @ObservedObject private var dictation = Dictation.shared
     /// Race or split ("" for neither), and whether a race waits for a go-ahead after the judge picks.
     @State private var multi = ""
     @State private var raceAsk = false
@@ -181,6 +182,16 @@ struct ComposeView: View {
         .navigationTitle("New task")
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItemGroup(placement: .keyboard) {
+                Spacer()
+                Button { typing = false } label: {
+                    Image(systemName: "keyboard.chevron.compact.down")
+                        .font(.ui(15, weight: .medium))
+                }
+                .accessibilityLabel("Hide keyboard")
+            }
+        }
         #else
         .keyboardHome($typing)
         #endif
@@ -451,15 +462,20 @@ struct ComposeView: View {
                         if multiOk, more || !multi.isEmpty { MultiChips(pick: $multi, ask: $raceAsk) }
                     }
                     .frame(height: hearing ? 0 : nil)
+                    .clipped()
                     .opacity(hearing ? 0 : 1)
+                    .allowsHitTesting(!hearing)
                     .accessibilityHidden(hearing)
                     if hearing { DictationControls() }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                HStack(spacing: hearing ? 0 : 8) {
+                let hideMic = hearing && !dictation.holding
+                HStack(spacing: hideMic ? 0 : 8) {
                     MicButton(text: $prompt, hearing: $hearing, prominent: true)
-                        .frame(width: hearing ? 0 : nil, height: hearing ? 0 : nil)
-                        .opacity(hearing ? 0 : 1)
+                        .frame(width: hideMic ? 0 : nil, height: hideMic ? 0 : nil)
+                        .clipped()
+                        .opacity(hideMic ? 0 : 1)
+                        .allowsHitTesting(!hideMic)
                     Button { submit() } label: { SendFace(ready: ready, busy: busy) }
                     .buttonStyle(.plain)
                     .disabled(!ready || busy)
@@ -473,11 +489,11 @@ struct ComposeView: View {
         .takesAttachments(uploads, store: store, focused: typing, targeted: $dropping)
     }
 
-    /// The box starts about 110pt tall, as on the web, and grows with the prompt.
+    /// Starts spacious on Mac and compact on iPhone so the bottom-pinned box leaves room above the keyboard.
     #if os(macOS)
     private static let lines = 6...16
     #else
-    private static let lines = 5...12
+    private static let lines = 2...6
     #endif
 
     /// One tap to run on an abliterated model instead of the router's pick.
@@ -629,8 +645,16 @@ struct ComposeView: View {
 
     private func submit() {
         guard !busy else { return }
-        // Sent while it was being dictated: first the last words, put right.
-        if Dictation.shared.busy { Task { await Dictation.shared.finish(); submit() }; return }
+        // Sent while it was being dictated: lock the button right away, wait for the last words, then send.
+        if Dictation.shared.busy {
+            busy = true
+            Task {
+                await Dictation.shared.finish()
+                busy = false
+                submit()
+            }
+            return
+        }
         switch Slash.run($prompt, Slash.open(commands, store.prompts)) {
         case .ran: problem = nil
         case .stuck(let why): problem = why

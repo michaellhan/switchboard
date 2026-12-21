@@ -43,3 +43,37 @@ export function cleanRemote(u: unknown): string | null {
   if (new RegExp(`^${name}@${name}:(?![-/])${path}$`).test(s)) return s;
   return null;
 }
+
+/** Canonical form of a git remote URL for spotting duplicate clones of the same repo across devices. */
+export function remoteKey(u: unknown): string | null {
+  const s = cleanRemote(u);
+  if (!s) return null;
+  return s
+    .replace(/^https:\/\//i, '')
+    .replace(/^ssh:\/\/(?:[^@]+@)?/i, '')
+    .replace(/^[^@]+@([^:]+):/, '$1/')
+    .replace(/\/+$/, '')
+    .replace(/\.git$/i, '')
+    .toLowerCase();
+}
+
+/** Collapse duplicate checkouts that point to the same git remote (e.g. legacy top-level "thayerpoker" on one
+ *  machine and "poker/thayerpoker" on another), preferring non-archive topic-prefixed paths. */
+export function dedupeRepos(repos: string[], remotes: Record<string, string>): string[] {
+  const rank = (r: string) => (r.startsWith('archive/') ? 20 : 0) + (r.includes('/') ? 0 : 10);
+  const byKey = new Map<string, string[]>();
+  for (const r of repos) {
+    const k = remoteKey(remotes[r]);
+    if (!k) continue;
+    const list = byKey.get(k) ?? [];
+    list.push(r);
+    byKey.set(k, list);
+  }
+  const drop = new Set<string>();
+  for (const list of byKey.values()) {
+    if (list.length < 2) continue;
+    const sorted = [...list].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
+    for (const r of sorted.slice(1)) drop.add(r);
+  }
+  return repos.filter((r) => !drop.has(r));
+}

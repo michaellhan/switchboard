@@ -343,7 +343,7 @@ const PICK_SYSTEM = `You file one person's request into the right project folder
 How to choose:
 - They write short, with typos, and assume you know their projects. Match what they describe to the project that has it: its description, its folders and pages, its live address, its recent commits, and where their similar past chats happened. A page or feature lives in the project whose folder list has it, or whose deploy publishes it (its live addresses), not in a new one. A site checkout marked as another project's built site is edited in that project.
 - "repo": work on, or a question about, one listed project. Most requests are this. Prefer a listed project over a new one whenever one plausibly has the thing.
-- "repos", with repos listing 2 to ${MAX_REPOS} paths: one change that needs code in several listed projects at once, such as a feature whose backend and frontend are separate projects (an API field and the page that shows it), or two projects the request names and asks to change together. Only when the change itself spans them; a change that fits in one of them is "repo". Projects marked as parts of one product are the usual case.
+- "repos", with repos listing 2 to ${MAX_REPOS} paths: ONLY when the request explicitly asks to change several distinct listed projects together in one task (such as both backend and frontend, or two distinct projects named to update together). Default to a single "repo" whenever one project can handle the request; NEVER bundle two projects (such as a web repo and an iOS app) just because they share a name.
 - "folder", with new_topic set to the topic folder: a review or question that spans several projects of one topic folder ("look over my trading" when there are markets/kalshi and markets/polymarket). Nothing is changed there.
 - "new", with new_topic and new_name: they ask to build something none of the listed projects has. Never for fixing or changing something that already exists: when it exists but you cannot tell where, give the likeliest listed project with a low confidence.
 - "none": needs none of their code: a general question, writing, a lookup, small talk, an email or calendar errand. So is judging a bet, price or event from public data: Kalshi and Polymarket are outside services as well as project names, and a request that brings its own facts and says which public sources to use is "none" even when a project trades there or past chats did similar research, unless it is about their own bots, code, records or positions.
@@ -623,13 +623,19 @@ export class Guesser {
     if (j.kind === 'repos' && Array.isArray(j.repos)) {
       const off = leftAlone(text, listed); // never a project the request says to leave alone
       const all = dedupe(j.repos.filter((r: any) => typeof r === 'string' && listed.includes(r) && !off.includes(r))).slice(0, MAX_REPOS);
-      if (all.length > 1) {
+      const uniqueBases = new Set(all.map((r) => norm(r.split('/').pop()!)));
+      // Never auto-bundle repos that share the same basename (e.g. poker/thayerpoker + ios/thayerpoker) unless explicitly asked.
+      if (all.length > 1 && (uniqueBases.size > 1 || ACROSS.test(text))) {
         // Sure when the model is, and nothing the prompt points at is left out.
         const sure = conf >= 0.8 && det.every((r) => all.includes(r));
         return { mode: 'repo', repo: all[0], also: all.slice(1), sure, why: why || `the change spans ${all.map((r) => r.split('/').pop()).join(' and ')}`, conf, basis: basis('several'),
           alternatives: all.slice(1).map((repo) => ({ repo, score: 0 })), choices: dedupe([all.join('+'), ...all, ...alts, 'none']).slice(0, 6) };
       }
-      if (all.length === 1) { j.kind = 'repo'; j.repo = all[0]; }
+      if (all.length >= 1) {
+        j.kind = 'repo';
+        j.repo = all[0];
+        if (all.length > 1) j.alternatives = [...all.slice(1), ...(Array.isArray(j.alternatives) ? j.alternatives : [])];
+      }
     }
     if (j.kind === 'folder' && topics.includes(j.new_topic)) {
       const inside = listed.filter((r) => r.startsWith(j.new_topic + '/'));
@@ -691,16 +697,27 @@ export class Guesser {
     const sig = signals(text, repos, cards);
     const settled = (done: Guess): Start => ({ done, cards, sig, hist: { repos: [], share: new Map(), lines: [], past: [] } });
     const named = sig.named;
+    const uniqueNamed = new Set(named.map((r) => norm(r.split('/').pop()!)));
     const reading = READING.test(text) || (QUESTION.test(text) && !CHANGE.test(text));
+    // Multiple repos sharing the same base name (e.g. poker/thayerpoker + ios/thayerpoker): a single project name
+    // is ambiguous, not a request to edit all of them. A live link that points to one of them settles it; otherwise
+    // let the picker model choose one (unless the user explicitly asked for both ends).
+    if (named.length > 1 && uniqueNamed.size === 1) {
+      const linked = dedupe(sig.links.filter((l) => !l.loose).flatMap((l) => l.repos)).filter((r) => named.includes(r));
+      if (linked.length === 1 && !ACROSS.test(text)) {
+        return settled({ mode: 'repo', repo: linked[0], sure: true, basis: 'link', why: `${sig.links[0].url} is served from ${linked[0]}`,
+          alternatives: named.filter((r) => r !== linked[0]).map((repo) => ({ repo, score: 0 })), choices: dedupe([linked[0], ...named, 'none']).slice(0, 6) });
+      }
+    }
     // Several named projects of one topic folder, only to read: the whole folder. Unless the names may only be
     // where to look something up: then the model reads the request.
-    if (named.length > 1 && !sig.links.length && !asServices(text, named)) {
+    if (named.length > 1 && uniqueNamed.size > 1 && !sig.links.length && !asServices(text, named)) {
       const tops = [...new Set(named.map((r) => r.split('/')[0]))];
       if (tops.length === 1 && reading && !CHANGE.test(text)) {
         return settled({ mode: 'folder', repo: tops[0], sure: true, why: `the prompt names ${named.map((r) => r.split('/').pop()).join(', ')}, all in ${tops[0]}`,
           alternatives: named.map((repo) => ({ repo, score: 1 })), choices: dedupe([`folder:${tops[0]}`, ...named]).slice(0, 6) });
       }
-      // A change to several projects it names ("add the field to shop-api and shop-web"): all of them, in one task.
+      // A change to several distinct projects it names ("add the field to shop-api and shop-web"): all of them, in one task.
       if (CHANGE.test(text) && !HANDS_OFF.test(text) && named.length <= MAX_REPOS) {
         const at = (r: string) => { const re = mentionRe(r); const i = re ? text.search(re) : -1; return i < 0 ? text.length : i; };
         const all = [...named].sort((a, b) => at(a) - at(b)); // in the order the prompt names them: the first leads
@@ -766,7 +783,8 @@ export class Guesser {
         return { mode: 'folder', repo: tops[0], sure: false, why: `the prompt names ${named.map((r) => r.split('/').pop()).join(', ')}, all in ${tops[0]}`,
           alternatives: named.map((repo) => ({ repo, score: 1 })), choices: dedupe([`folder:${tops[0]}`, ...named]).slice(0, 6) };
       }
-      const both = named.length > 1 && named.length <= MAX_REPOS && CHANGE.test(text) ? [named.join('+')] : CHANGE.test(text) ? partnersOf(det[0], repos).filter((r) => !leftAlone(text, repos).includes(r)).slice(0, 1).map((p) => `${det[0]}+${p}`) : [];
+      const uniqueNamed = new Set(named.map((r) => norm(r.split('/').pop()!)));
+      const both = named.length > 1 && uniqueNamed.size > 1 && named.length <= MAX_REPOS && CHANGE.test(text) ? [named.join('+')] : CHANGE.test(text) ? partnersOf(det[0], repos).filter((r) => !leftAlone(text, repos).includes(r)).slice(0, 1).map((p) => `${det[0]}+${p}`) : [];
       return { mode: 'repo', repo: det[0], sure: false, why: whyOf(sig), alternatives: det.slice(1).map((repo) => ({ repo, score: 1 })), choices: dedupe([det[0], ...both, ...det, ...sig.also, ...hist.repos.slice(0, 2), 'none']).slice(0, 6) };
     }
     if (QUESTION.test(text) && !BUILD.test(text)) return { mode: 'none', repo: '', sure: false, why: 'reads as a question', alternatives: [], choices: dedupe(['none', ...hist.repos]).slice(0, 5) };

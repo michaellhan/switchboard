@@ -2,7 +2,7 @@
 // its work saved to origin when the task stops, and the worktrees gone afterwards.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readFileSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -80,4 +80,15 @@ test('a task that moved Macs: a missing branch elsewhere is fine, a failed fetch
   // Origin can't be reached: refused, so the saved work is never silently left out.
   git(repo, 'remote', 'set-url', 'origin', join(root, 'gone.git'));
   await assert.rejects(openSide({ ev() {} } as any, { id: 505 } as any, { movedHost: true } as any, 'shop/ios', 'sb/task-505'), /couldn't fetch sb\/task-505 of shop\/ios/);
+});
+
+test('uniqueSideRepos drops symlinked aliases that resolve to the same repo', async () => {
+  const { uniqueSideRepos } = await import('../src/worker.ts');
+  const projects = join(root, 'projects');
+  const target = join(projects, 'poker', 'thayerpoker');
+  const ios = join(projects, 'ios', 'thayerpoker');
+  mkdirSync(target, { recursive: true });
+  mkdirSync(ios, { recursive: true });
+  symlinkSync(target, join(projects, 'thayerpoker'));
+  assert.deepEqual(uniqueSideRepos('poker/thayerpoker', ['ios/thayerpoker', 'thayerpoker', 'ios/thayerpoker'], projects), ['ios/thayerpoker']);
 });

@@ -17,7 +17,7 @@ import { readAgyUsage } from './readers/agy.ts';
 import { Tasks, ACTIVE, FINAL, diffFiles, attOf, type Task, type RepoMode } from './tasks.ts';
 import { classify } from './router.ts';
 import { placeOf } from './place.ts';
-import { repoRule, matchFiles, cleanRemote } from './repos.ts';
+import { repoRule, matchFiles, cleanRemote, dedupeRepos } from './repos.ts';
 import { modelWarnings } from './models.ts';
 import { Costs } from './costs.ts';
 import { extras, isExtra, planExtra, uncensored, uncensoredFor, readKey, type UncSettings } from './extra.ts';
@@ -868,7 +868,7 @@ guesser.secondWait = loadCfg().extra?.repo_picker?.second_wait_ms ?? guesser.sec
 function knownRepos(): string[] {
   const all = new Set<string>();
   for (const w of tasks.workers()) if (now() - w.seenAt < 3600) for (const r of w.repos ?? []) all.add(r);
-  return [...all].sort();
+  return dedupeRepos([...all].sort(), remotesKnown());
 }
 
 function notify(title: string, body: string) {

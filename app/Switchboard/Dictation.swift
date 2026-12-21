@@ -40,6 +40,8 @@ final class Dictation: ObservableObject {
     @Published private(set) var began: Date?
     /// Sound is coming in from the microphone: true from the first of it, not from the press.
     @Published private(set) var capturing = false
+    /// The user is currently holding the mic button down (press-and-hold to talk).
+    @Published var holding = false
     /// The system is fetching its speech model: the first time on this device only.
     @Published private(set) var fetching = false
     /// Why it didn't start or stopped, for the button that asked. Cleared when read or on the next start.
@@ -315,15 +317,18 @@ private final class Listener {
         defer { settled = true }
         feed.hear(loud)
         #if os(iOS)
-        let audio = AVAudioSession.sharedInstance()
-        // The ordinary mode, not .measurement: that one turns off the gain that makes a quiet voice loud enough.
-        // AirPods record in their better quality where they can; a phone that won't take that gets the plain set.
-        let plain: AVAudioSession.CategoryOptions = [.duckOthers, .defaultToSpeaker, .allowBluetoothHFP]
-        do { try audio.setCategory(.playAndRecord, mode: .default, options: plain.union(.bluetoothHighQualityRecording)) } catch {
-            try audio.setCategory(.playAndRecord, mode: .default, options: plain)
-        }
-        try? audio.setAllowHapticsAndSystemSoundsDuringRecording(true)
-        try audio.setActive(true, options: .notifyOthersOnDeactivation)
+        try await Task.detached(priority: .userInitiated) {
+            let audio = AVAudioSession.sharedInstance()
+            // The ordinary mode, not .measurement: that one turns off the gain that makes a quiet voice loud enough.
+            // AirPods record in their better quality where they can; a phone that won't take that gets the plain set.
+            let plain: AVAudioSession.CategoryOptions = [.duckOthers, .defaultToSpeaker, .allowBluetoothHFP]
+            do { try audio.setCategory(.playAndRecord, mode: .default, options: plain.union(.bluetoothHighQualityRecording)) } catch {
+                try audio.setCategory(.playAndRecord, mode: .default, options: plain)
+            }
+            try? audio.setAllowHapticsAndSystemSoundsDuringRecording(true)
+            try audio.setActive(true, options: .notifyOthersOnDeactivation)
+        }.value
+        guard !ended else { return }
         #endif
         open = true
         try listen()
@@ -391,7 +396,9 @@ private final class Listener {
         engine.stop()
         engine.inputNode.removeTap(onBus: 0)
         #if os(iOS)
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        Task.detached(priority: .utility) {
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        }
         #endif
     }
 
@@ -584,7 +591,7 @@ struct MicButton: View {
                     if says != nil {
                         ProgressView().controlSize(.small)
                     } else {
-                        Image(systemName: "mic").font(.system(size: 19, weight: .semibold))
+                        Image(systemName: holding && on ? "mic.fill" : "mic").font(.system(size: 19, weight: .semibold))
                     }
                 }
                 .foregroundStyle(Theme.text)
@@ -593,16 +600,23 @@ struct MicButton: View {
                 .contentShape(Rectangle())
             } else {
                 HStack(spacing: 6) {
-                    Image(systemName: "mic")
-                    if let says, !brief || dictation.fetching { Text(says).fontWeight(.medium) }
+                    if brief && says != nil {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Image(systemName: holding && on ? "mic.fill" : "mic")
+                        if let says, !brief || dictation.fetching { Text(says).fontWeight(.medium) }
+                    }
                 }
-                .frame(minWidth: brief ? 28 : nil, minHeight: brief ? 28 : nil)
+                .frame(minWidth: brief ? 36 : nil, minHeight: brief ? 36 : nil)
                 .font(.callout)
                 .foregroundStyle(Theme.text)
-                .padding(.horizontal, 8)
-                .padding(.vertical, Theme.tap)
-                .background(Theme.text.opacity(on || tidying ? 0.1 : over ? 0.07 : 0), in: shape)
-                .contentShape(shape)
+                .padding(.horizontal, brief ? 4 : 8)
+                .padding(.vertical, brief ? 4 : Theme.tap)
+                .background(Theme.text.opacity(on || tidying ? 0.12 : over ? 0.07 : 0), in: shape)
+                #if os(iOS)
+                .frame(minWidth: brief ? 44 : nil, minHeight: brief ? 44 : nil)
+                #endif
+                .contentShape(Rectangle())
             }
         }
         .buttonStyle(.plain)
@@ -614,10 +628,12 @@ struct MicButton: View {
                 .onChanged { value in
                     guard case .second(true, _) = value, !holding else { return }
                     holding = true
+                    dictation.holding = true
                     if !on { toggle() }
                 }
                 .onEnded { _ in
                     guard holding else { return }
+                    dictation.holding = false
                     if on { dictation.stop() }
                     // The button's own tap may still arrive for this press: it is ignored until this clears.
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { holding = false }
@@ -639,7 +655,10 @@ struct MicButton: View {
         .onChange(of: showing) { hearing = showing }
         .accessibilityHidden(showing)
         .onChange(of: dictation.problem) { showProblem = dictation.problem != nil && dictation.problemFor == id }
-        .onDisappear { if on { dictation.stop() } }
+        .onDisappear {
+            if holding { holding = false; dictation.holding = false }
+            if on { dictation.stop() }
+        }
         .task {
             await dictation.prepare()
             await store.loadDictationNames()
@@ -665,11 +684,13 @@ struct MicButton: View {
 struct DictationControls: View {
     @ObservedObject private var dictation = Dictation.shared
     @Environment(\.accessibilityReduceMotion) private var still
+    @Environment(\.horizontalSizeClass) private var sizeClass
 
     var body: some View {
-        HStack(spacing: 10) {
+        let compact = sizeClass == .compact
+        HStack(spacing: compact ? 6 : 10) {
             control("xmark", label: "Cancel dictation") { dictation.cancel() }
-            HStack(spacing: 12) {
+            HStack(spacing: compact ? 8 : 12) {
                 wave
                 clock
             }

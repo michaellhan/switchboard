@@ -476,6 +476,7 @@ struct ReplyBox: View {
     @State private var dropping = false
     /// The microphone is on.
     @State private var hearing = false
+    @ObservedObject private var dictation = Dictation.shared
     @FocusState private var typing: Bool
 
     private var live: Bool { task.isLive }
@@ -520,11 +521,14 @@ struct ReplyBox: View {
                             if let item = suggest.picked { take(item) } else { Task { await send(now: false) } }
                         }
                         #endif
-                    // On a phone the microphone is always here, one tap away, and stays put while it listens.
+                    // On a phone the microphone is always here, one tap away, and stays put while held to talk.
                     if sizeClass == .compact {
+                        let hideMic = hearing && !dictation.holding
                         MicButton(text: $draft, hearing: $hearing, brief: true)
-                            .frame(width: hearing ? 0 : nil, height: hearing ? 0 : nil)
-                            .opacity(hearing ? 0 : 1)
+                            .frame(width: hideMic ? 0 : nil, height: hideMic ? 0 : nil)
+                            .clipped()
+                            .opacity(hideMic ? 0 : 1)
+                            .allowsHitTesting(!hideMic)
                     }
                     if !hearing && (compactIdle || replyToolsOpen) { replyToolsButton }
                 }
@@ -538,6 +542,17 @@ struct ReplyBox: View {
             .keyboardHome($typing, away: beside)
             #if os(macOS)
             .onChange(of: beside) { if !beside { typing = true } }
+            #else
+            .toolbar {
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button { typing = false } label: {
+                        Image(systemName: "keyboard.chevron.compact.down")
+                            .font(.ui(15, weight: .medium))
+                    }
+                    .accessibilityLabel("Hide keyboard")
+                }
+            }
             #endif
             if let (text, tint) = footnote {
                 Text(text)
@@ -606,7 +621,9 @@ struct ReplyBox: View {
                     }
                 }
                 .frame(height: hearing ? 0 : nil)
+                .clipped()
                 .opacity(hearing ? 0 : 1)
+                .allowsHitTesting(!hearing)
                 .accessibilityHidden(hearing)
                 if hearing { DictationControls() }
             }
@@ -668,9 +685,12 @@ struct ReplyBox: View {
     }
 
     private func send(now: Bool) async {
-        // Sent while it was being dictated: first the last words, put right.
+        guard !sending else { return }
+        sending = true
+        defer { sending = false }
+        // Sent while it was being dictated: lock the button right away, wait for the last words, then send.
         await Dictation.shared.finish()
-        guard canSend, !sending else { return }
+        guard canSend else { return }
         switch Slash.run($draft, Slash.open(commands, store.prompts)) {
         case .ran: return
         case .stuck(let why): note(why)

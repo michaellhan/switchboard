@@ -1,6 +1,6 @@
 // switchboard worker: runs on each Mac (and on a Linux server, bin/server-setup), claims tasks from the daemon when this machine has room,
 // runs them in a git worktree on the chosen vendor, tests, gets a second-vendor review, then merges into main and deploys.
-import { readFileSync, existsSync, readdirSync, statSync, mkdirSync, symlinkSync, writeFileSync, rmdirSync, rmSync } from 'node:fs';
+import { readFileSync, existsSync, readdirSync, realpathSync, statSync, mkdirSync, symlinkSync, writeFileSync, rmdirSync, rmSync } from 'node:fs';
 import { join, dirname, delimiter } from 'node:path';
 import { homedir, hostname } from 'node:os';
 import { execFile, execFileSync } from 'node:child_process';
@@ -978,7 +978,7 @@ async function runTask(t: Task, plan: Plan) {
     await G.makeWorktree(repo, wt, branch, base, origin);
     await r.set({ branch });
     r.ev('info', `worktree ${wt} on ${branch} from ${startRef}; ${plan.vendor}/${plan.model} on ${HOST}`);
-    for (const name of [...new Set(t.also ?? [])].filter((x) => x && x !== t.repo)) {
+    for (const name of uniqueSideRepos(t.repo, t.also ?? [])) {
       const s = await openSide(r, t, plan, name, branch);
       sides.push(s);
       r.ev('info', `also ${name}: worktree ${s.wt} on ${branch} from ${s.startRef}`);
@@ -1318,6 +1318,22 @@ async function runTask(t: Task, plan: Plan) {
 
 /** Another project a task changes, beside its own: its worktree on the task's branch, and what it merges into. */
 type Side = { name: string; repo: string; wt: string; rule: any; origin: boolean; base: string; startRef: string; test: string | null };
+
+/** Drop side repos that resolve (e.g. via symlink) to the main repo or to an earlier side repo, so git never
+ *  tries to open two worktrees on the same branch in the same repository. */
+export function uniqueSideRepos(mainRepo: string, also: string[], projects = PROJECTS): string[] {
+  const real = (name: string) => { const p = join(projects, name); try { return realpathSync(p); } catch { return p; } };
+  const seen = new Set<string>([real(mainRepo)]);
+  const out: string[] = [];
+  for (const name of also) {
+    if (!name || name === mainRepo) continue;
+    const p = real(name);
+    if (seen.has(p)) continue;
+    seen.add(p);
+    out.push(name);
+  }
+  return out;
+}
 
 /** Make the worktree of another project the task changes, bringing its branch from origin when the task moved Macs. */
 export async function openSide(r: Run, t: Task, plan: Plan, name: string, branch: string): Promise<Side> {

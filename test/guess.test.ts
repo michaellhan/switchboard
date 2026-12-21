@@ -5,6 +5,7 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Guesser, newProject, repoForProject, parseChoice, resolveTarget, choiceLabel, namedIn, asksOnly, recentRepos, partnersOf, target, leftAlone } from '../src/guess.ts';
+import { dedupeRepos, remoteKey } from '../src/repos.ts';
 import { prefixDiff, sideWorktree } from '../src/git.ts';
 
 const root = mkdtempSync(join(tmpdir(), 'sb-guess-'));
@@ -475,4 +476,45 @@ test('a combined diff puts each project under its name', () => {
   assert.match(p, /^\+y$/m);
   assert.equal(sideWorktree('/wt', 77, 'shop/shop-web'), '/wt/77-shop+shop-web');
   assert.notEqual(sideWorktree('/wt', 77, 'shop/api'), sideWorktree('/wt', 77, 'shop-api'));
+});
+
+test('dedupeRepos collapses duplicate clones pointing to the same git remote', () => {
+  assert.equal(remoteKey('https://github.com/User/ThayerPoker.git'), 'github.com/user/thayerpoker');
+  assert.equal(remoteKey('git@github.com:user/thayerpoker.git'), 'github.com/user/thayerpoker');
+  assert.equal(remoteKey('ssh://git@github.com/user/thayerpoker'), 'github.com/user/thayerpoker');
+  const out = dedupeRepos(
+    ['archive/thayerpoker', 'ios/thayerpoker', 'poker/thayerpoker', 'sites/getstuff', 'thayerpoker'],
+    {
+      'archive/thayerpoker': 'https://github.com/michaellhan/thayerpoker.git',
+      'poker/thayerpoker': 'https://github.com/michaellhan/thayerpoker.git',
+      'thayerpoker': 'git@github.com:michaellhan/thayerpoker.git',
+      'ios/thayerpoker': 'https://github.com/michaellhan/thayerpoker-ios.git',
+    },
+  );
+  assert.deepEqual(out, ['ios/thayerpoker', 'poker/thayerpoker', 'sites/getstuff']);
+});
+
+test('repos sharing a basename pick one repo by default instead of bundling all of them', async () => {
+  const dup = ['poker/thayerpoker', 'ios/thayerpoker', 'sites/website'];
+  const dupCards = new Map<string, Card>([
+    ['poker/thayerpoker', c({ about: 'Web poker tables', urls: ['thayerpoker.lol'] })],
+    ['ios/thayerpoker', c({ about: 'iPhone app for ThayerPoker' })],
+    ['sites/website', c({})],
+  ]);
+  const make = (ask: any) => { const g = new Guesser(noEmbed, null, root, ask); g.cardOf = (r) => dupCards.get(r) ?? null; return g; };
+
+  // With a live link pointing to the web repo, settles on that single repo without asking or bundling ios.
+  const linked = await make(never).guess('add option to play at two tables at once online thayerpoker.lol', dup);
+  assert.deepEqual([linked.mode, linked.repo, linked.also ?? [], linked.sure], ['repo', 'poker/thayerpoker', [], true]);
+
+  // Without a link, does not blindly bundle web + ios; even if the model returns kind "repos" for both, collapses to one.
+  const collapsed = await make(async () => '{"kind":"repos","repos":["poker/thayerpoker","ios/thayerpoker"],"confidence":0.9,"why":"thayerpoker"}')
+    .guess('add option to play at two tables at once on thayerpoker', dup);
+  assert.deepEqual([collapsed.mode, collapsed.repo, collapsed.also ?? []], ['repo', 'poker/thayerpoker', []]);
+
+  // Offline without a link: picks one repo (unsure) and does not propose bundling them into "+".
+  const off = await make(async () => { throw new Error('offline'); }).guess('fix thayerpoker buy in', dup);
+  assert.equal(off.also, undefined);
+  assert.equal(off.sure, false);
+  assert.ok(!off.choices.some((x) => x.includes('+')), off.choices.join(' '));
 });
