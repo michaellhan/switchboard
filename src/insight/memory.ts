@@ -20,7 +20,7 @@ export interface Note {
 }
 
 /** How many notes one project (or the everywhere set) keeps in use. */
-export const CAP = 40;
+export const CAP = 15;
 /** Characters of notes a task is given. */
 export const BRIEF_BUDGET = 1800;
 const MAX_TEXT = 500;

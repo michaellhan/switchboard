@@ -462,7 +462,7 @@ test('insight memory: a note that says the same thing again is not added twice',
   assert.throws(() => m.add({ repo: '', text: '   ' }, 1), /needs some text/);
 });
 
-test('insight memory: a project keeps 40 notes in use; the oldest unpinned ones drop off', () => {
+test('insight memory: a project keeps CAP notes in use; the oldest unpinned ones drop off', () => {
   const m = mem();
   const text = (i: number) => `Lesson number ${i}: thing${i}a thing${i}b thing${i}c thing${i}d differs`;
   const ids: number[] = [];
@@ -470,9 +470,9 @@ test('insight memory: a project keeps 40 notes in use; the oldest unpinned ones 
   assert.equal(m.list('p/x').length, CAP);
   m.edit(ids[0], { pinned: true }, 2000);      // the oldest, pinned: stays
   m.edit(ids[1], { disabled: true }, 2000);    // turned off: not counted, not dropped
-  m.add({ repo: 'p/x', text: text(100) }, 3000); // 40 in use again (one was off): nothing drops
+  m.add({ repo: 'p/x', text: text(100) }, 3000); // CAP in use again (one was off): nothing drops
   assert.equal(m.list('p/x').length, CAP + 1);
-  m.add({ repo: 'p/x', text: text(101) }, 3001); // 41 in use: the oldest unpinned (ids[2]) goes
+  m.add({ repo: 'p/x', text: text(101) }, 3001); // CAP + 1 in use: the oldest unpinned (ids[2]) goes
   const left = m.list('p/x').map((n) => n.id);
   assert.equal(left.length, CAP + 1);
   assert.equal(left.includes(ids[0]), true);
