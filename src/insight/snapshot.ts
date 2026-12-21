@@ -51,6 +51,9 @@ export function looksSecret(text: string): boolean {
   return SHAPES.some(([re]) => { re.lastIndex = 0; const hit = re.test(text); re.lastIndex = 0; return hit; });
 }
 
+/** Hide keys, tokens and credentials by their shape, and nothing else. */
+export const hideSecrets = (text: string): string => SHAPES.reduce((s, [re, to]) => s.replace(re, to), text);
+
 const escRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /** Hide what looks like a secret or points inside the user's network. Counts what it hid. */

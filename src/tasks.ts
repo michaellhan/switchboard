@@ -1,6 +1,9 @@
 // Task queue, per-task event log and pending approvals, in the daemon's SQLite file.
 import type { DatabaseSync } from 'node:sqlite';
-import { splitAtts, type Mode, type MessageKind, type Att } from './session.ts';
+import { splitAtts, type Mode, type MessageKind, type Att, type Said } from './session.ts';
+
+/** What a vendor prints in the agent's place when a login is at its limit. */
+const LIMIT_NOTE = /^(?:You['’]ve hit your [\w -]{2,30} limit\b|Claude AI usage limit reached)[^\n]{0,250}$/;
 
 export type TaskStatus =
   | 'queued' | 'running' | 'testing' | 'reviewing' | 'merging' | 'deploying'
@@ -358,13 +361,16 @@ export class Tasks {
     return this.db.prepare("SELECT id, at, kind, text FROM events WHERE task_id=? AND id>? AND kind!='todo' ORDER BY id LIMIT ?").all(taskId, after, limit);
   }
 
-  /** What was said after the first prompt: each message of the user's, and the last thing the agent said before the next. */
-  talk(taskId: number): { who: 'user' | 'agent'; text: string }[] {
-    const out: { who: 'user' | 'agent'; text: string }[] = [];
-    for (const e of this.db.prepare("SELECT kind, text FROM events WHERE task_id=? AND kind IN ('user','text') ORDER BY id").all(taskId) as any[]) {
-      const who = e.kind === 'user' ? 'user' : 'agent', text = splitAtts(e.text).text.trim();
-      if (!text) continue;
-      if (who === 'agent' && out.at(-1)?.who === 'agent') out.pop();
+  /** What happened after the first prompt: each message of the user's, what the agent did and asked, and the last thing it said before the next message. */
+  talk(taskId: number): Said[] {
+    const out: Said[] = [];
+    let last = -1; // where the agent last spoke since the user did
+    for (const e of this.db.prepare("SELECT kind, text FROM events WHERE task_id=? AND kind IN ('user','text','tool','step','qa') ORDER BY id").all(taskId) as any[]) {
+      const who = e.kind === 'user' ? 'user' : e.kind === 'text' ? 'agent' : e.kind === 'qa' ? 'qa' : 'step';
+      const text = (who === 'user' || who === 'agent' ? splitAtts(e.text).text : e.text).trim();
+      if (!text || (who === 'agent' && LIMIT_NOTE.test(text))) continue; // the vendor's words, not the agent's: they would hide what it last said
+      if (who === 'agent') { if (last >= 0) out.splice(last, 1); last = out.length; }
+      else if (who !== 'step') last = -1;
       out.push({ who, text });
     }
     return out;

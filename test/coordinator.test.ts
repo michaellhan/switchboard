@@ -90,7 +90,10 @@ test('a vendor that hits its limit is routed around; a restarted worker holds it
   const hb = (await call('POST', '/api/worker/heartbeat', worker({ host: 'macbook' }))).body;
   assert.ok(hb.task);
   assert.notEqual(hb.plan.vendor, 'claude');
+  await call('POST', `/api/tasks/${hb.task.id}/events`, { events: [{ kind: 'tool', text: 'Edit {"replace_all":false,"file_path":"/tmp/footer.css","old_string":"a' }] });
   const rr = (await call('POST', `/api/tasks/${hb.task.id}/reroute`, { exclude: [hb.plan.vendor] })).body;
+  assert.ok(rr.recap.startsWith(`User: ${hb.task.prompt}`)); // whoever takes over is told what was asked and done
+  assert.match(rr.recap, /What the agent did:\n(- .*\n)*- edit \/tmp\/footer\.css$/);
   assert.equal(rr.pick, null); // only claude (red) and codex (excluded) on this host
   // Worker restarts and stops reporting the task: after 30 s of silence it is held.
   await new Promise((r) => setTimeout(r, 10));

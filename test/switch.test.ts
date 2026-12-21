@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { switchOf } from '../src/switch.ts';
 import { opening, recapOf } from '../src/session.ts';
+import { stepLine, stepList } from '../src/steps.ts';
 import { Store } from '../src/store.ts';
 import { Tasks } from '../src/tasks.ts';
 
@@ -55,9 +56,9 @@ test('a run that takes over a conversation is told all of it', () => {
   const tasks = new Tasks(new Store(':memory:').db);
   const t = tasks.create({ repo: '', repoMode: 'none', prompt: 'hello', taskClass: 'feature' }, 1);
   for (const [k, x] of [['info', 'submitted'], ['text', 'Hey.'], ['status', 'answered'], ['user', 'restart my sessions'], ['text', 'Looking.'], ['tool', '$ ls'], ['text', 'I found 58.']]) tasks.addEvent(t.id, k, x, 2);
-  assert.deepEqual(tasks.talk(t.id), [{ who: 'agent', text: 'Hey.' }, { who: 'user', text: 'restart my sessions' }, { who: 'agent', text: 'I found 58.' }]);
+  assert.deepEqual(tasks.talk(t.id), [{ who: 'agent', text: 'Hey.' }, { who: 'user', text: 'restart my sessions' }, { who: 'step', text: '$ ls' }, { who: 'agent', text: 'I found 58.' }]);
   const recap = recapOf('hello', tasks.talk(t.id));
-  assert.equal(recap, 'User: hello\n\nAgent: Hey.\n\nUser: restart my sessions\n\nAgent: I found 58.');
+  assert.equal(recap, 'User: hello\n\nAgent: Hey.\n\nUser: restart my sessions\n\nWhat the agent did:\n- $ ls\n\nAgent: I found 58.');
   const o = opening({ prompt: 'hello', attempts: 2, sessionId: 'codex-1', result: null }, { followup: ['switch to claude'], sameSession: false, recap });
   assert.equal(o.session, null); assert.equal(o.ask, 'switch to claude');
   assert.match(o.prompt, /restart my sessions[\s\S]*I found 58\.[\s\S]*Now the user says:\nswitch to claude/);
@@ -67,6 +68,43 @@ test('a run that takes over a conversation is told all of it', () => {
   // Too long: the first prompt and the latest messages stay.
   const long = recapOf('first', Array.from({ length: 40 }, (_, i) => ({ who: 'user' as const, text: `${i} ${'x'.repeat(900)}` })));
   assert.ok(long.length < 16000); assert.match(long, /^User: first\n\n\[… earlier/); assert.match(long, /User: 39 x/); assert.doesNotMatch(long, /User: 3 x/);
+});
+
+test('steps for the next agent: one short line each, without contents, secrets or this machine\'s paths', () => {
+  const is = (step: string, want: string | null) => assert.equal(stepLine(step), want, step);
+  is('Bash {"command":"npm test","description":"Run the tests"}', '$ npm test');
+  is('Bash {"command":"cd /Users/x/.switchboard/wt/71 && git log --oneline | head -3"}', '$ git log --oneline | head -3');
+  is(`Bash {"command":"python3 - <<'E'\\n${'x'.repeat(300)}`, `$ python3 - <<'E' ${'x'.repeat(160 - 16)}…`); // cut off by the log
+  is(`Bash {"command":"${'x'.repeat(200)}","description":"Count the rows"}`, `Count the rows: $ ${'x'.repeat(160)}…`);
+  is('$ /bin/bash -lc "echo \\"hi\\"\nnode --check a.js" → exit 1', '$ echo "hi" node --check a.js → exit 1');
+  is("$ /bin/zsh -lc 'git status' → exit 0", '$ git status');
+  is('$ git status → exit ?', '$ git status → did not finish');
+  is('edit /home/ubuntu/.switchboard/wt/55/web/index.html, /home/ubuntu/.switchboard/wt/55/src/a.ts', 'edit web/index.html, src/a.ts');
+  is('Read {"file_path":"/Users/x/.switchboard/wt/7/src/a.ts","offset":10}', 'read src/a.ts');
+  is('Write {"file_path":"/tmp/n.md","content":"private words', 'write /tmp/n.md');
+  is('Edit {"replace_all":false,"file_path":"/tmp/n.md","old_string":"private words', 'edit /tmp/n.md');
+  is('WebSearch {"query":"node 24 sqlite","mode":"extended"}', 'searched the web: node 24 sqlite');
+  is('mcp__brain__search_history {"query":"deploys","limit":3}', 'brain search_history: deploys');
+  is('ToolSearch {"query":"select:WebFetch"}', null);
+  is('AskUserQuestion {"questions":[{"question":"Which one?"}]}', null);
+  // Quotes inside the JSON don't let a key through, and a long command is cleaned before it is cut.
+  is('Bash {"command":"export API_KEY=\\"abcdef123456\\"; curl -H \\"Authorization: Bearer abcdefghijklmnopqrstuvwxyz\\" x.com"}', '$ export API_KEY=[hidden]; curl -H "Authorization: [hidden]" x.com');
+  is(`$ ${'x'.repeat(140)} sk-ant-${'a'.repeat(60)} → exit 0`, `$ ${'x'.repeat(140)} [key hidden]`);
+});
+
+test('steps have room of their own: the latest stay, repeats become one, and nothing said is pushed out', () => {
+  assert.equal(stepList(['$ a → exit 0', '$ b → exit 0', '$ a → exit 0', '$ a → exit 0'], 1000), '- $ b\n- $ a (3 times)');
+  const many = Array.from({ length: 900 }, (_, i) => ({ who: 'step' as const, text: `$ step ${i} ${'y'.repeat(300)} → exit 0` }));
+  const recap = recapOf('build it', [{ who: 'user', text: 'and the tests' }, ...many, { who: 'qa', text: 'Q: Which color?\nA: Blue' }, { who: 'step', text: 'edit a.ts' }, { who: 'agent', text: 'Done.' }]);
+  assert.ok(recap.length < 6500, String(recap.length));
+  assert.match(recap, /^User: build it\n\nUser: and the tests\n\nWhat the agent did:\n- \[… 8\d\d earlier steps left out …\]\n- \$ step 8/);
+  assert.match(recap, /- \$ step 899 y+…\n\nThe agent asked the user:\nQ: Which color\?\nA: Blue\n\nWhat the agent did:\n- edit a\.ts\n\nAgent: Done\.$/);
+  // Stopped by a limit: what the agent last said stays, not the vendor's note.
+  const tasks = new Tasks(new Store(':memory:').db), t = tasks.create({ repo: '', repoMode: 'none', prompt: 'go', taskClass: 'feature' }, 1);
+  for (const [k, x] of [['text', 'The bug is in b.ts.'], ['tool', 'edit b.ts'], ['text', "You've hit your 5-hour limit · resets 9:40pm (America/New_York)"]]) tasks.addEvent(t.id, k, x, 2);
+  assert.equal(recapOf('go', tasks.talk(t.id)), 'User: go\n\nAgent: The bug is in b.ts.\n\nWhat the agent did:\n- edit b.ts');
+  // Cut off before it said anything: the steps are all there is.
+  assert.equal(recapOf('go', [{ who: 'step', text: '$ ls' }]), 'User: go\n\nWhat the agent did:\n- $ ls');
 });
 
 // --- the daemon ---

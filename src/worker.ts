@@ -18,7 +18,7 @@ import { CodexClient } from './readers/codex.ts';
 import * as G from './git.ts';
 import { REVIEW_SCHEMA, reviewPrompt, cleanReview, fixPrompt, mustReview, diffFilesSummary, type Review } from './review.ts';
 import type { Task } from './tasks.ts';
-import { toolRules, parseConnectors, asMode, opening, attachNote, withAtts, MODE_RULES, type Mode, type Att } from './session.ts';
+import { toolRules, parseConnectors, asMode, opening, takeOver, attachNote, withAtts, MODE_RULES, type Mode, type Att } from './session.ts';
 import { repoRule } from './repos.ts';
 import { resolveModel } from './models.ts';
 import { extras, codexArgs, codexEnv, codexHome, readKey, listModels, allowed, type Price } from './extra.ts';
@@ -1054,10 +1054,13 @@ async function runTask(t: Task, plan: Plan) {
       if ((caps.accounts[vendor] ?? [MAIN]).every((a) => triedAccounts.includes(`${vendor}/${a}`))) tried.push(vendor);
       r.ev('limit', `${vendor}${(caps.accounts[vendor] ?? []).length > 1 ? ` account ${was}` : ''} hit its usage limit; handing off`);
       await api('POST', '/api/quota/mark-limited', { vendor, account: was, resetsAt: resetsAtFrom(res.error ?? res.text, Date.now() / 1000) }).catch(() => {});
+      await r.drain(); // the last steps too: the next agent is told what this one did
       const next = await api('POST', `/api/tasks/${t.id}/reroute`, { exclude: tried, excludeAccounts: triedAccounts, vendors: caps.vendors }).catch(() => null);
       if (!next?.pick) { await r.done({ status: 'held', branchPushed: await pushWorktree(), result: `all available vendors are at their limits (${triedAccounts.join(', ')}); press Retry after a reset` }); return; }
       const d = await diffAll(20000);
-      prompt = `${open.prompt.includes(t.prompt) ? open.prompt : `${t.prompt}\n\n${open.prompt}`}\n\nAnother agent (${vendor}) started this task and stopped at its usage limit. Its work so far is already in ${sides.length ? 'the worktrees' : 'this worktree'}:\n\n${d.text || '(no changes yet)'}\n\nContinue from here.`;
+      const work = `Its work so far is already in ${sides.length ? 'the worktrees' : 'this worktree'}:\n\n${d.text || '(no changes yet)'}\n\nContinue from here.`;
+      prompt = next.recap ? takeOver(next.recap, work, ` (${vendor}), which stopped at its usage limit`)
+        : `${open.prompt.includes(t.prompt) ? open.prompt : `${t.prompt}\n\n${open.prompt}`}\n\nAnother agent (${vendor}) started this task and stopped at its usage limit. ${work}`;
       vendor = next.pick.vendor; model = next.pick.model; billing = next.pick.billing; session = null;
       r.access = ''; // the user opened private data to the agent before this one
       if (next.pick.account) r.accounts[vendor] = next.pick.account; else delete r.accounts[vendor];

@@ -129,9 +129,12 @@ is, so one subscription doesn't count twice.
   its week alone doesn't move them. Another account can't open the session, and from Opus 5.6 on Claude's thinking is
   readable only in the account that wrote it. When an account hits its limit mid-task, the task carries on with another
   account of the same vendor, then with another vendor.
+- Whoever takes over gets the conversation as text: the messages, the questions you answered, and the steps the last
+  agent took (commands, files read and changed, searches), one short line each with keys and tokens hidden
+  (`src/steps.ts`). Mid-task it also gets the diff. Steps have room of their own, so they never push out what was said.
 - To choose yourself, say so in the chat ("switch to claude", "use my harvard account"), or pick the agent in the reply
   box or with `/agent`. The next turn runs there and stays there. A new agent, or a login on another machine, can't open
-  the old session, so it gets the conversation so far as text; the chat moves to a machine where that login is signed in,
+  the old session, so it gets that text; the chat moves to a machine where that login is signed in,
   unless its old one still has unfinished work. Only a plain instruction counts (`src/switch.ts`), not a mention.
 - The folder shares `main`'s settings, skills and rules (links, refreshed by the worker) and gets your own MCP
   servers. Connector tasks (Gmail, Calendar, ...) always run as `main`, whose connectors the worker reports. It reports

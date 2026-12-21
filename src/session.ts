@@ -1,6 +1,7 @@
 // What makes a task a session: its permission mode, the connectors it may use, and the messages sent to it
 // after it started (follow-ups, mid-run messages, side questions).
 import { MACHINE } from './machine.ts';
+import { stepList } from './steps.ts';
 
 /** ask: sandboxed, anything outside asks the phone. auto: no questions, the agent's own reviewer decides.
  *  bypass: no sandbox and no questions. plan: read-only, ends with a plan. */
@@ -90,20 +91,36 @@ export function pickTools(asked: unknown, prompt: string, available: string[]): 
   return detectTools(prompt, available);
 }
 
+/** A line of a task's conversation. step: something the agent did, as logged. qa: a question of the agent's and the user's answer. */
+export interface Said { who: 'user' | 'agent' | 'step' | 'qa'; text: string }
+
 /** The conversation so far, for an agent that wasn't in it: the first prompt, then as many of the latest messages
- *  and answers as fit. */
-export function recapOf(prompt: string, talk: { who: 'user' | 'agent'; text: string }[], max = 14000): string {
+ *  and answers as fit, with what the agent did in between. The steps have room of their own, so they never push out
+ *  what was said. */
+export function recapOf(prompt: string, talk: Said[], o: { prompt?: number; talk?: number; steps?: number } = {}): string {
   const cut = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)} […]` : s);
   const kept: string[] = [];
-  let room = max;
-  for (const x of [...talk].reverse()) {
-    const line = `${x.who === 'user' ? 'User' : 'Agent'}: ${cut(x.text, 4000)}`;
-    if (kept.length && line.length > room) { kept.unshift('[… earlier messages left out …]'); break; }
+  let room = o.talk ?? 14000, stepRoom = o.steps ?? 6000, said = 0;
+  for (let i = talk.length - 1; i >= 0; i--) {
+    const x = talk[i];
+    if (x.who === 'step') {
+      let from = i;
+      while (from > 0 && talk[from - 1].who === 'step') from--;
+      const list = stepList(talk.slice(from, i + 1).map((s) => s.text), stepRoom);
+      if (list) { kept.unshift(`What the agent did:\n${list}`); stepRoom = Math.max(0, stepRoom - list.length); }
+      i = from;
+      continue;
+    }
+    const line = x.who === 'qa' ? `The agent asked the user:\n${cut(x.text, 4000)}` : `${x.who === 'user' ? 'User' : 'Agent'}: ${cut(x.text, 4000)}`;
+    if (said++ && line.length > room) { kept.unshift('[… earlier messages left out …]'); break; }
     kept.unshift(line);
     room -= line.length;
   }
-  return [`User: ${cut(prompt, 6000)}`, ...kept].join('\n\n');
+  return [`User: ${cut(prompt, o.prompt ?? 6000)}`, ...kept].join('\n\n');
 }
+
+/** The conversation, framed for the agent that takes it over. */
+export const takeOver = (recap: string, next: string, why = '') => `You are taking over this conversation from another agent${why}. So far:\n\n<conversation>\n${recap}\n</conversation>\n\n${next}`;
 
 /** What this run asks the agent, and the session it carries on in. First run: the task's prompt. A follow-up:
  *  what the user sent since, in the same session; if that session is on another Mac, vendor or account, with a recap
@@ -118,7 +135,7 @@ export function opening(t: { prompt: string; attempts: number; sessionId: string
     const next = sent
       ? `Now the user says:\n${sent}\n\nIf that only asks for you, or for another account, do what they last asked for in the conversation. What the other agent couldn't do may work for you: check before you repeat its answer.`
       : 'Continue from where the other agent left off.';
-    return { ask: sent || t.prompt, session: null, prompt: `You are taking over this conversation from another agent. So far:\n\n<conversation>\n${plan.recap}\n</conversation>\n\n${next}` };
+    return { ask: sent || t.prompt, session: null, prompt: takeOver(plan.recap, next) };
   }
   const recap = `Earlier in this task the user asked:\n${t.prompt}${t.result ? `\n\nIt ended with:\n${t.result.slice(0, 3000)}` : ''}\n\nNow the user says:\n${sent}`;
   return { ask: sent, prompt: recap, session: null };

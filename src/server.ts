@@ -1370,7 +1370,8 @@ async function handleTasks(req: IncomingMessage, res: ServerResponse, p: string,
       const w = workerFresh(task.host ?? '') ?? { vendors: b.vendors ?? [] };
       const d = planFor(task, w, (b.exclude ?? []).map(String), (Array.isArray(b.excludeAccounts) ? b.excludeAccounts : []).map(String));
       if (d.pick) tasks.addEvent(id, 'route', `handoff to ${d.pick.vendor}/${d.pick.model}${d.pick.account && d.pick.account !== MAIN ? ` as ${d.pick.account}` : ''}\n${d.reasons.join('\n')}`, t);
-      send(res, 200, d);
+      // The next agent can't open this one's session, so it gets the conversation and what was done in it, up to now.
+      send(res, 200, { ...d, recap: recapOf(task.prompt, tasks.talk(id), { prompt: 50000 }) });
       return true;
     }
     return false;
