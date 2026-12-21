@@ -62,11 +62,12 @@ const READS: Record<string, string[]> = {
   'Claude Docs': ['read', 'query', 'guide'],
 };
 
-/** Claude's tool rules for a run: connectors that are off are removed, reads of the ones that are on are allowed. */
-export function toolRules(on: string[], all: string[], mode: Mode): { allow: string[]; deny: string[] } {
+/** Claude's tool rules for a run: connectors that are off are removed, reads of the ones that are on are allowed.
+ *  With none on, Claude starts without connectors at all, also ones missing from the list. */
+export function toolRules(on: string[], all: string[], mode: Mode): { allow: string[]; deny: string[]; connectors: boolean } {
   const deny = all.filter((c) => !on.includes(c)).map(toolPrefix);
   const allow = mode === 'bypass' ? [] : on.filter((c) => all.includes(c)).flatMap((c) => (READS[c] ?? []).map((t) => `${toolPrefix(c)}__${t}`));
-  return { allow, deny };
+  return { allow, deny, connectors: on.some((c) => all.includes(c)) };
 }
 
 const WANTS: [RegExp, string[]][] = [

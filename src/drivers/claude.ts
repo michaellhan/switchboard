@@ -9,7 +9,7 @@ import { parseRateLimitEvent } from '../readers/claude.ts';
 import { withSecs } from '../follow.ts';
 import { NO_ONE } from './types.ts';
 import { fromClaude, claudeAnswers } from '../control.ts';
-import { accountEnv, mcpFile } from '../accounts.ts';
+import { accountEnv, mcpFile, ownLogin } from '../accounts.ts';
 import { MAIN } from '../pace.ts';
 import { accessSpawn } from '../access.ts';
 
@@ -93,11 +93,16 @@ export function claudePartials(o: Pick<RunOpts, 'onPartial'>, now: () => number 
 }
 
 /** Asks Claude Code to check in after each tool call, the way the Agent SDK registers its hooks. A message written to
- *  stdin before the check-in is answered reaches the model with that tool's result, inside the same turn. */
-export const CHECK_IN = {
+ *  stdin before the check-in is answered reaches the model with that tool's result, inside the same turn.
+ *  A run with a connector on also checks in before each connector call, so it stops once another login is signed in. */
+export const checkIn = (opening: boolean, connectors: boolean) => ({
   type: 'control_request', request_id: 'sb-init',
-  request: { subtype: 'initialize', hooks: Object.fromEntries(['PostToolUse', 'PostToolUseFailure'].map((h) => [h, [{ hookCallbackIds: ['sb-opening'], timeout: 60 }]])) },
-};
+  request: { subtype: 'initialize', hooks: {
+    ...(opening ? Object.fromEntries(['PostToolUse', 'PostToolUseFailure'].map((h) => [h, [{ hookCallbackIds: ['sb-opening'], timeout: 60 }]])) : {}),
+    ...(connectors ? { PreToolUse: [{ matcher: 'mcp__claude_ai_.*', hookCallbackIds: ['sb-login'], timeout: 60 }] } : {}),
+  } },
+});
+const NOT_OWN = "Claude on this machine is not signed in to the user's own account, so this would reach another account's mail, calendar or files. Make no more connector calls; tell the user.";
 /** The longest a check-in holds the agent up (a message's files and links are fetched meanwhile); then it goes in at the next one. */
 const HOLD_MS = 20000;
 
@@ -109,6 +114,7 @@ export const claudeDriver = (bin = 'claude'): Driver => ({
     delete env.CLAUDE_CODE_OAUTH_TOKEN;
     if (o.billing !== 'api') { delete env.ANTHROPIC_API_KEY; Object.assign(env, accountEnv('claude', o.account)); } // subscription runs must not silently bill the API key
     const account = o.billing !== 'api' && o.account ? o.account : MAIN;
+    if (!o.tools?.connectors) env.ENABLE_CLAUDEAI_MCP_SERVERS = 'false';
     const p = o.access ? accessSpawn(bin, claudeArgs(o), { cwd: o.cwd, env }) : spawn(bin, claudeArgs(o), { cwd: o.cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
     // A fork gets its own id, so the one it was copied from must not be reported back.
     let sessionId: string | null = o.fork ? null : o.sessionId ?? null;
@@ -150,6 +156,12 @@ export const claudeDriver = (bin = 'claude'): Driver => ({
         case 'control_request': {
           const r = d.request ?? {};
           // Between two steps. A subagent's steps are not an opening: the message is for the agent itself.
+          if (r.subtype === 'hook_callback' && r.callback_id === 'sb-login') {
+            const own = await ownLogin(bin);
+            write({ type: 'control_response', response: { subtype: 'success', request_id: d.request_id,
+              response: own ? {} : { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: NOT_OWN } } } });
+            break;
+          }
           if (r.subtype === 'hook_callback') {
             if (!r.input?.agent_id) await Promise.race([o.onOpening?.().catch(() => {}), new Promise((ok) => setTimeout(ok, HOLD_MS).unref())]);
             write({ type: 'control_response', response: { subtype: 'success', request_id: d.request_id, response: {} } });
@@ -192,7 +204,7 @@ export const claudeDriver = (bin = 'claude'): Driver => ({
       }
     });
 
-    if (o.onOpening) write(CHECK_IN);
+    if (o.onOpening || o.tools?.connectors) write(checkIn(!!o.onOpening, !!o.tools?.connectors));
     write({ type: 'user', message: { role: 'user', content: claudeContent(o) } });
     o.onControl?.({ steer: async (text, files) => {
       if (done || final || o.signal?.aborted || !p.stdin.writable) return false;

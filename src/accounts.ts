@@ -4,6 +4,7 @@
 // bin/sb-account, or (Claude) signed in once and shared with every machine (src/logins.ts). Otherwise Switchboard never
 // reads a login: it only tells the CLI which folder to use.
 // The same name on two Macs must be the same account, since quota readings are kept by name.
+import { execFile } from 'node:child_process';
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -41,6 +42,20 @@ export function accountEnv(vendor: string, account: string | null | undefined, h
   const dir = accountDir(vendor, account, home), shared = vendor === 'claude' ? readLogin(dir) : null;
   // Claude Code keeps this variable from the commands an agent runs.
   return { [ENV[vendor]]: dir, ...(shared ? { CLAUDE_CODE_OAUTH_TOKEN: shared.token } : {}) };
+}
+
+/** Whether Claude's main login on this machine is the user's own. claude.ai connectors act on whichever account is
+ *  signed in, which may be one from work: ~/.config/gcal-sync/account holds the user's own address. Without that file a
+ *  team's login isn't theirs, nor is one that can't be told. */
+export async function ownLogin(bin = 'claude', home = homedir()): Promise<boolean> {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  for (const k of ['CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_API_KEY']) delete env[k];
+  try {
+    const out = await new Promise<string>((ok, no) => execFile(bin, ['auth', 'status'], { timeout: 30000, encoding: 'utf8', cwd: home, env }, (e, o) => (e ? no(e) : ok(o))));
+    const who = JSON.parse(out), email = String(who.email ?? '').toLowerCase(), file = join(home, '.config', 'gcal-sync', 'account');
+    if (existsSync(file)) return !!email && email === readFileSync(file, 'utf8').trim().toLowerCase();
+    return !!who.subscriptionType && !['team', 'enterprise'].includes(who.subscriptionType);
+  } catch { return false; }
 }
 
 /** The shared logins this machine has, by account. */

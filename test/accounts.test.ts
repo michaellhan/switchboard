@@ -1,13 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, lstatSync, existsSync } from 'node:fs';
+import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, lstatSync, existsSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { judgeVendor, pooledUse, canStay, type Snapshot, type Vendor } from '../src/pace.ts';
 import { Store } from '../src/store.ts';
 import { Costs } from '../src/costs.ts';
 import { parseRateLimitEvent, parseStatusline } from '../src/readers/claude.ts';
-import { accountEnv, accountOfEnv, accountFolders, accountDir, syncAccount, okAccount, mcpFile } from '../src/accounts.ts';
+import { accountEnv, accountOfEnv, accountFolders, accountDir, syncAccount, okAccount, mcpFile, ownLogin } from '../src/accounts.ts';
 import { probeVendors } from '../src/worker.ts';
 
 const cfg = JSON.parse(readFileSync(new URL('../config/routing.json', import.meta.url), 'utf8'));
@@ -185,4 +185,19 @@ test('accounts: a vendor stays available when main is signed out as long as anot
     checkClaude: async () => false,
   });
   assert.deepEqual(none, { vendors: [], accounts: {} });
+});
+
+test('connectors: only while the main login is the user\'s own', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'sb-own-')), bin = join(home, 'claude');
+  const as = (who: unknown) => { writeFileSync(bin, `#!/bin/sh\necho '${typeof who === 'string' ? who : JSON.stringify(who)}'\n`); chmodSync(bin, 0o755); return ownLogin(bin, home); };
+  assert.equal(await as({ email: 'me@example.com', subscriptionType: 'max' }), true);
+  assert.equal(await as({ email: 'me@work.example', subscriptionType: 'team' }), false);
+  assert.equal(await as({ loggedIn: false }), false);
+  assert.equal(await as('not json'), false);
+  assert.equal(await ownLogin(join(home, 'missing'), home), false);
+  mkdirSync(join(home, '.config', 'gcal-sync'), { recursive: true });
+  writeFileSync(join(home, '.config', 'gcal-sync', 'account'), 'me@example.com\n');
+  assert.equal(await as({ email: 'Me@Example.com', subscriptionType: 'team' }), true);
+  assert.equal(await as({ email: 'other@example.com', subscriptionType: 'max' }), false);
+  assert.equal(await as({ subscriptionType: 'max' }), false);
 });

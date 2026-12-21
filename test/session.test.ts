@@ -49,6 +49,7 @@ test('connectors: parsed from claude mcp list, reads allowed, the rest hidden', 
   assert.deepEqual(r.deny, ['mcp__claude_ai_Google_Calendar', 'mcp__claude_ai_Google_Drive', 'mcp__claude_ai_Google_Docs']);
   assert.deepEqual(toolRules(['Gmail'], ALL, 'bypass').allow, []);
   assert.equal(toolRules([], ALL, 'ask').deny.length, 4);
+  assert.deepEqual([r.connectors, toolRules([], ALL, 'bypass').connectors, toolRules(['Gmail'], [], 'bypass').connectors], [true, false, false]);
   const a = claudeArgs({ ...base, tools: r });
   assert.ok(a.includes('--allowedTools') && a.includes('--disallowedTools'));
 });

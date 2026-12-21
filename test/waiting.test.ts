@@ -137,6 +137,27 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
   assert.equal(await control!.steer('too late'), false);
 });
 
+test('claude: starts without connectors unless one is on, and each connector call needs the user\'s own login', async () => {
+  const bin = join(dir, 'claude-own'), login = join(dir, 'login');
+  writeFileSync(bin, `#!${process.execPath}
+if (process.argv[2] === 'auth') { console.log(require('node:fs').readFileSync(${JSON.stringify(login)}, 'utf8')); process.exit(0); }
+const out = (o) => process.stdout.write(JSON.stringify(o) + '\\n');
+let hook = 'none';
+require('node:readline').createInterface({ input: process.stdin }).on('line', (l) => {
+  const d = JSON.parse(l), end = (x) => out({ type: 'result', subtype: 'success', result: [process.env.ENABLE_CLAUDEAI_MCP_SERVERS, hook, x].join('|'), session_id: 's' });
+  if (d.type === 'control_request') hook = d.request.hooks.PreToolUse?.[0].matcher;
+  if (d.type === 'user') { if (hook === 'none') end(''); else out({ type: 'control_request', request_id: 'x', request: { subtype: 'hook_callback', callback_id: 'sb-login', input: {} } }); }
+  if (d.type === 'control_response') end(d.response.response.hookSpecificOutput?.permissionDecision ?? 'goes ahead');
+}).on('close', () => process.exit(0));
+`);
+  chmodSync(bin, 0o755);
+  const go = async (connectors?: boolean) => (await claudeDriver(bin).run({ ...base, mode: 'bypass', tools: connectors === undefined ? undefined : { allow: [], deny: [], connectors } })).text;
+  writeFileSync(login, '{}'); // nobody can tell whose login it is
+  assert.equal(await go(), 'false|none|');
+  assert.equal(await go(false), 'false|none|');
+  assert.equal(await go(true), '|mcp__claude_ai_.*|deny');
+});
+
 test('codex: a finished step is an opening; words and reasoning are not', async () => {
   const steered: string[] = [];
   let openings = 0, control: Control | undefined;

@@ -6,7 +6,7 @@ import { homedir, hostname } from 'node:os';
 import { execFile, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { claudeDriver } from './drivers/claude.ts';
-import { MULTI, accountDir, accountEnv, accountFolders, isMulti, sharedHere, syncAccount, ACCOUNT_NAME } from './accounts.ts';
+import { MULTI, accountDir, accountEnv, accountFolders, isMulti, ownLogin, sharedHere, syncAccount, ACCOUNT_NAME } from './accounts.ts';
 import { DEAD_LOGIN, signIn, type SignInJob } from './signin.ts';
 import { dropLogin, okLogin, readLogin, writeLogin, type Login } from './logins.ts';
 import { MAIN } from './pace.ts';
@@ -176,8 +176,9 @@ async function refreshCaps() {
   const models = await offeredModels(vendors, accounts);
   if (!process.env.SB_VENDORS) await addExtras(vendors, models);
   // The claude.ai connectors (Gmail, Google Calendar, …) this Mac's main Claude Code login has. A failed check keeps the last list.
+  // None while that login isn't the user's own: the task goes to another machine or waits.
   let connectors = caps.connectors;
-  if (vendors.includes('claude') && (accounts.claude ?? []).includes(MAIN)) {
+  if (vendors.includes('claude') && (accounts.claude ?? []).includes(MAIN) && await ownLogin()) {
     const r = await run('claude', ['mcp', 'list'], 90000);
     if (r.code === 0) connectors = parseConnectors(r.out);
   } else connectors = [];

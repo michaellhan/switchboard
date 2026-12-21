@@ -13,7 +13,7 @@ export interface RunOpts {
   readOnly?: boolean;          // reviewers: no edits, no commands with side effects
   mode?: Mode;                 // permission mode for this turn (default ask); readOnly wins
   fork?: boolean;              // resume sessionId as a copy, leaving the original untouched (side chats)
-  tools?: { allow: string[]; deny: string[] }; // Claude tool rules: connector reads to allow, connectors to hide
+  tools?: { allow: string[]; deny: string[]; connectors?: boolean }; // Claude tool rules: connector reads to allow, connectors to hide, whether any is on
   addDirs?: string[];          // more folders the agent may read (Claude)
   files?: SentFile[];          // files the user attached to this prompt; images are shown to the model, the rest are named in the prompt
   onControl?: (c: Control) => void; // called when the turn can take a message while it runs

@@ -134,7 +134,9 @@ is, so one subscription doesn't count twice.
   the old session, so it gets the conversation so far as text; the chat moves to a machine where that login is signed in,
   unless its old one still has unfinished work. Only a plain instruction counts (`src/switch.ts`), not a mention.
 - The folder shares `main`'s settings, skills and rules (links, refreshed by the worker) and gets your own MCP
-  servers. Connector tasks (Gmail, Calendar, ...) always run as `main`, whose connectors the worker reports.
+  servers. Connector tasks (Gmail, Calendar, ...) always run as `main`, whose connectors the worker reports. It reports
+  none while `main` is signed in to an account that isn't yours (the address in `~/.config/gcal-sync/account`; without
+  that file, a team's), and each connector call checks again. Every other Claude run starts without connectors.
 - Readings: Codex accounts are read directly every 5 minutes. A Claude account is read by the status line when you
   use it yourself (`bin/sb-account run claude second`), and from its task runs when Claude says how full it is or
   that it is at its limit; with no reading yet it counts as unused.
