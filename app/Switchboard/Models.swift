@@ -27,6 +27,10 @@ struct VendorVerdict: Codable {
     let windows: [QuotaWindow]
     /// Every account, the one the next task goes to first (absent from an older daemon).
     var accounts: [AccountVerdict]? = nil
+    /// The average use across the vendor's accounts (absent from an older daemon, null with no reading).
+    var usedPct: Double? = nil
+    /// What a meter shows: the average across accounts, or the best account's tightest window from an older daemon.
+    var shownPct: Double? { usedPct ?? windows.compactMap(\.usedPct).max() }
 }
 
 struct Pick: Codable {

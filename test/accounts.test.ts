@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, lstatSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { judgeVendor, type Snapshot, type Vendor } from '../src/pace.ts';
+import { judgeVendor, pooledUse, type Snapshot, type Vendor } from '../src/pace.ts';
 import { Store } from '../src/store.ts';
 import { Costs } from '../src/costs.ts';
 import { parseRateLimitEvent, parseStatusline } from '../src/readers/claude.ts';
@@ -25,6 +25,17 @@ test('accounts: the vendor verdict is the account with the lowest usage', () => 
   assert.deepEqual(v.accounts!.map((a) => [a.account, a.state, a.load]), [['work', 'green', 30], ['main', 'red', 90]]);
   // The windows shown for the vendor are the chosen account's.
   assert.equal(v.windows.find((w) => w.key === 'claude.seven_day')!.usedPct, 30);
+});
+
+test('accounts: the meter shows the average use across accounts, not the best one', () => {
+  // main is at its limit, work fresh at 0%, spare at 40%: (100 + 0 + 40) / 3, not the 0% of the best account.
+  const snaps = [snap('claude', 'limit_hit', 100, 2 * D), snap('claude', 'seven_day', 0, 5 * D, 'work'), snap('claude', 'seven_day', 40, 3 * D, 'spare')];
+  const v = judgeVendor('claude', snaps, cfg, NOW, { accounts: ['main', 'work', 'spare'] });
+  assert.equal(v.account, 'work');
+  assert.equal(Math.round(pooledUse(v.accounts!)!), 47);
+  // An account with no reading is left out; none read at all gives no figure.
+  assert.equal(pooledUse(judgeVendor('codex', [snap('codex', 'primary', 30, 2 * H)], cfg, NOW, { accounts: ['main', 'new'] }).accounts!), 30);
+  assert.equal(pooledUse(judgeVendor('codex', [], cfg, NOW, { accounts: ['main'] }).accounts!), null);
 });
 
 test('accounts: among accounts with room the least used goes first; a tie goes to main', () => {

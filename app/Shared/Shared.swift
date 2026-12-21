@@ -315,6 +315,7 @@ extension SBSnapshot {
         struct Vendor: Decodable {
             let state: String?
             let windows: [Window]?
+            let usedPct: Double?
         }
         struct Extra: Decodable { let name: String? }
         let vendors: [String: Vendor]?
@@ -333,7 +334,7 @@ extension SBSnapshot {
         approvals = (t.approvals ?? []).map { SBApproval(id: $0.id, task: $0.task_id, vendor: $0.vendor ?? "", summary: $0.summary ?? "") }
         quota = ["claude", "codex", "agy"].map { id in
             let v = s?.vendors?[id]
-            return SBQuota(vendor: id, usedPct: v?.windows?.compactMap(\.usedPct).max(), state: v?.state ?? "unknown")
+            return SBQuota(vendor: id, usedPct: v?.usedPct ?? v?.windows?.compactMap(\.usedPct).max(), state: v?.state ?? "unknown")
         }
         names = (s?.extra ?? [:]).compactMapValues(\.name)
     }

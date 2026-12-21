@@ -1194,7 +1194,8 @@ function drawStrip() {
   if (!s) return;
   setHTML($('strip'), '<div class="label"><span>Quota</span><span>›</span></div>' + ['claude', 'codex', 'agy'].map((id) => {
     const v = s.vendors[id];
-    const used = v && v.windows.length ? Math.max(...v.windows.map((w) => w.usedPct ?? 0)) : null;
+    // The average across accounts; an older daemon sends only the best account's windows.
+    const used = v && v.usedPct !== undefined ? v.usedPct : v && v.windows.length ? Math.max(...v.windows.map((w) => w.usedPct ?? 0)) : null;
     return `<div class="q">${lamp(vcolor(id))}<span>${name(id)}</span><span class="meter" style="--c:${scolor(v ? v.state : '')}"><i style="width:${Math.min(100, used ?? 0)}%"></i></span><code>${used == null ? '–' : Math.round(used) + '%'}</code></div>`;
   }).join(''));
   setHTML($('qdots'), ['claude', 'codex', 'agy'].map((id) => {

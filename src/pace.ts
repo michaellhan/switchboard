@@ -46,6 +46,7 @@ export interface VendorVerdict {
   accounts?: AccountVerdict[]; // every account, best first
   out?: boolean;           // every account is at its limit: nothing can run on this vendor until a reset
   off?: boolean;           // not to be used for this task at all (excluded, not on this Mac, another vendor is pinned)
+  usedPct?: number | null; // the average use across the accounts with a reading (one at its limit counts as 100); null with none
 }
 
 const RANK: Record<State, number> = { surplus: 0, green: 1, unknown: 2, amber: 3, red: 4 };
@@ -106,6 +107,14 @@ function judgeAccount(vendor: Vendor, account: string, snaps: Snapshot[], cfg: a
 // windows say). A task already running on an account counts as a little use the readings don't show yet.
 const BUCKET: Record<State, number> = { surplus: 0, green: 1, unknown: 1, amber: 2, red: 3 };
 const BUSY_PCT = 3;
+
+/** How much of a vendor is used overall: the average of each account's most-used window, an account at its limit
+ *  counting as full. Accounts with no reading are left out; null when none has one. */
+export function pooledUse(accounts: AccountVerdict[]): number | null {
+  const read = accounts.filter((a) => a.windows.length);
+  if (!read.length) return null;
+  return read.reduce((n, a) => n + (a.out ? 100 : Math.min(100, a.load)), 0) / read.length;
+}
 
 /** A vendor's verdict is its best account's. accounts: the ones that count (default: main and any with a reading);
  *  busy: tasks running now on each account. */

@@ -273,7 +273,7 @@ private struct MenuQuota: View {
     let verdict: VendorVerdict?
 
     var body: some View {
-        let used = verdict?.windows.compactMap(\.usedPct).max()
+        let used = verdict?.shownPct
         HStack(spacing: 8) {
             Lamp(color: Tint.vendor(id))
             Text(Names.vendors[id] ?? id).font(.ui(.caption).weight(.medium)).foregroundStyle(Theme.text)

@@ -735,7 +735,7 @@ private struct RowBackgroundModifier: ViewModifier {
     }
 }
 
-/// The three subscriptions as lines at the foot of the sidebar: name, how much of the tightest window is used.
+/// The three subscriptions as lines at the foot of the sidebar: name, how much is used on average across its accounts.
 struct QuotaStrip: View {
     @EnvironmentObject var store: Store
     let selected: Bool
@@ -771,7 +771,7 @@ private struct QuotaStripRow: View {
     let verdict: VendorVerdict?
 
     var body: some View {
-        let used = verdict?.windows.compactMap(\.usedPct).max()
+        let used = verdict?.shownPct
         HStack(spacing: 8) {
             Lamp(color: Tint.vendor(id))
             Text(Names.vendors[id] ?? id).font(.ui(.caption).weight(.medium)).foregroundStyle(Theme.text)
