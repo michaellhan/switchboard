@@ -19,6 +19,15 @@ export interface Decision {
 
 const usable = (s: State) => s === 'green' || s === 'surplus' || s === 'amber' || s === 'unknown';
 
+/** Whether some account of the vendor can still run a task now: red on pace (ahead of the week) steers work away,
+ *  but only an account at its limit (refused, or a window full) can't take one. */
+export function hasRoom(v: VendorVerdict, cfg: any): boolean {
+  if (v.off || v.out) return false;
+  const hard = (cfg.pace?.hard_red_used ?? 0.98) * 100;
+  const accounts = v.accounts ?? [{ windows: v.windows, out: false }];
+  return accounts.some((a) => !a.out && !a.windows.some((w) => !w.stale && w.usedPct >= hard));
+}
+
 export function classify(task: string, cfg: any): { cls: string; by: Decision['classifiedBy'] } {
   const t = ` ${task.toLowerCase()} `;
   for (const [cls, words] of Object.entries(cfg.classify)) {
@@ -104,6 +113,18 @@ export function route(
   }
 
   let pick = candidates[0] ?? null;
+  // Every subscription is red, but some only because it is ahead of its weekly pace: run there rather than wait days
+  // for a reset (or pay for the API) while an account still has room.
+  if (!pick) {
+    for (const ref of order) {
+      if (!ref) continue;
+      const p = resolve(ref, cfg);
+      if (p.tier === 'deep' || !hasRoom(verdicts[p.vendor], cfg)) continue;
+      pick = p;
+      reasons.push(`every subscription is red, but ${p.vendor}${verdicts[p.vendor].account ? ` account ${verdicts[p.vendor].account}` : ''} still has room: using ${ref}`);
+      break;
+    }
+  }
   if (!pick) {
     if (cfg.overflow?.enabled && overflowLeftUsd > 0) {
       // API overflow is Claude only: use the route's Claude model if it has one, else the fast one.

@@ -98,6 +98,21 @@ test('everything red queues unless overflow is enabled', () => {
   assert.equal(route({ cls: 'quick_edit' }, v, on, 30).pick?.vendor, 'claude');
 });
 
+test('red on pace alone still runs where an account has room, instead of waiting for a reset', () => {
+  // Claude 60% used one day into the week (ahead of pace: red), Codex and Antigravity at their limits.
+  const v = verdicts([snap('claude', 'seven_day', 60, 6 * 24 * H), snap('codex', 'primary', 99, H), snap('agy', 'five_hour', 99, H)]);
+  assert.equal(v.claude.state, 'red');
+  const d = route({ cls: 'feature' }, v, cfg);
+  assert.equal(d.pick?.vendor, 'claude');
+  assert.equal(d.pick?.billing, 'subscription');
+  assert.notEqual(d.pick?.tier, 'deep');
+  assert.ok(d.reasons.some((r) => r.includes('still has room')));
+  // An account that was refused (limit hit) has no room, and neither has a vendor set aside for this task.
+  const hit = verdicts([snap('claude', 'limit_hit', 100, 6 * 24 * H), snap('codex', 'primary', 99, H), snap('agy', 'five_hour', 99, H)]);
+  assert.equal(route({ cls: 'feature' }, hit, cfg).pick, null);
+  assert.equal(route({ cls: 'feature' }, { ...v, claude: { ...v.claude, off: true } }, cfg).pick, null);
+});
+
 test('reviewer is always a different vendor', () => {
   const v = verdicts([]);
   for (const cls of Object.keys(cfg.routes)) {

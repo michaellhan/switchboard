@@ -86,7 +86,7 @@ function verdicts(cfg: any, o: { worker?: any; without?: string[]; only?: Record
   const t = now();
   return Object.fromEntries(VENDORS.map((v) => {
     const accounts = (o.only?.[v] ? [o.only[v]] : accountsOf(v, o.worker)).filter((a) => !o.without?.includes(`${v}/${a}`));
-    if (!accounts.length) return [v, { vendor: v, state: 'red', windows: [], accounts: [] }];
+    if (!accounts.length) return [v, { vendor: v, state: 'red', windows: [], accounts: [], out: true }];
     return [v, judgeVendor(v, snaps, cfg, t, { accounts, busy: busyOn(v) })];
   })) as Record<Vendor, VendorVerdict>;
 }
@@ -160,7 +160,7 @@ function masked(v: Record<Vendor, VendorVerdict>, opts: { exclude?: string[]; on
   const out = { ...v };
   for (const k of VENDORS) {
     const off = opts.exclude?.includes(k) || (opts.only && !opts.only.includes(k)) || (opts.pin && opts.pin !== k);
-    if (off) out[k] = { ...v[k], state: 'red' };
+    if (off) out[k] = { ...v[k], state: 'red', off: true };
     // The user insisted, or the task's session is there: run it anyway, unless every account is at its limit and
     // would refuse the run at once. Then it waits for a reset, or goes to another vendor.
     else if (opts.pin === k && v[k].state === 'red' && !v[k].out) out[k] = { ...v[k], state: 'amber' };

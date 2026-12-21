@@ -45,6 +45,7 @@ export interface VendorVerdict {
   account?: string;        // the account a task would get now: the one with the most room
   accounts?: AccountVerdict[]; // every account, best first
   out?: boolean;           // every account is at its limit: nothing can run on this vendor until a reset
+  off?: boolean;           // not to be used for this task at all (excluded, not on this Mac, another vendor is pinned)
 }
 
 const RANK: Record<State, number> = { surplus: 0, green: 1, unknown: 2, amber: 3, red: 4 };
