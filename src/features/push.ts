@@ -16,7 +16,7 @@ export type Env = keyof typeof HOSTS;
 
 export interface ApnsConfig { key: string; keyId: string; teamId: string; bundleId: string }
 /** What a notification says. `category` picks the buttons the phone shows; `data` rides along for the app. */
-export interface Note { title: string; body: string; subtitle?: string; taskId?: number; category?: string; data?: Record<string, unknown>; collapse?: string; ttl?: number }
+export interface Note { title: string; body: string; subtitle?: string; taskId?: number; category?: string; data?: Record<string, unknown>; collapse?: string; ttl?: number; badge?: number }
 export interface Sent { status: number; reason: string }
 /** Hands one request to Apple. Swapped out in tests. */
 export type Transport = (origin: string, path: string, headers: Record<string, string>, body: string) => Promise<Sent>;
@@ -102,6 +102,7 @@ export function alertPayload(n: Note): Record<string, any> {
   const aps: Record<string, any> = { alert, sound: 'default' };
   if (n.category) aps.category = n.category;
   if (n.taskId != null) aps['thread-id'] = `task-${n.taskId}`;
+  if (n.badge != null) aps.badge = n.badge;
   return { ...(n.data ?? {}), ...(n.taskId != null ? { task: n.taskId } : {}), aps };
 }
 
@@ -224,12 +225,18 @@ function devices(ctx: Ctx): Device[] {
 }
 const forget = (ctx: Ctx, token: string) => ctx.db.prepare('DELETE FROM push_devices WHERE token=?').run(token);
 
+function needsCount(ctx: Ctx): number {
+  let pendingQuestions = 0;
+  try { pendingQuestions = Number((ctx.db.prepare("SELECT COUNT(*) AS n FROM questions WHERE state='pending'").get() as any)?.n ?? 0); } catch {}
+  return ctx.tasks.pendingApprovals().length + pendingQuestions;
+}
+
 /** Send a notification to every registered device (or just `only`). Resolves to how many Apple took. */
 export async function push(ctx: Ctx, n: Note, only?: string): Promise<{ sent: number; failed: number }> {
   const c = config(ctx).config;
   const out = { sent: 0, failed: 0 };
   if (!c) return out;
-  const payload = alertPayload(n);
+  const payload = alertPayload(n.badge === undefined ? { ...n, badge: needsCount(ctx) } : n);
   await Promise.all(devices(ctx).filter((d) => !only || d.token === only).map(async (d) => {
     const r = await deliver(ctx, c, d.token, d.env, alertHeaders(c, n, ctx.now()), payload);
     if (r.result === 'ok') { out.sent++; if (r.env !== d.env) ctx.db.prepare('UPDATE push_devices SET env=? WHERE token=?').run(r.env, d.token); }

@@ -118,6 +118,8 @@ test('push: alert payloads and headers', () => {
   // No task: no thread, no collapse id unless one is given.
   const plain = { title: 'Hello', body: 'There' };
   assert.deepEqual(alertPayload(plain), { aps: { alert: { title: 'Hello', body: 'There' }, sound: 'default' } });
+  assert.equal(alertPayload({ ...plain, badge: 0 }).aps.badge, 0);
+  assert.equal(alertPayload({ ...plain, badge: 3 }).aps.badge, 3);
   assert.equal('apns-collapse-id' in alertHeaders({ bundleId: BUNDLE_ID }, plain, 0), false);
   assert.ok(alertPayload({ title: 'x', body: 'y'.repeat(5000) }).aps.alert.body.length <= 240);
   assert.ok(Buffer.byteLength(JSON.stringify(alertPayload({ title: 'x'.repeat(500), subtitle: 'z'.repeat(500), body: 'y'.repeat(5000) }))) < 4096, 'fits Apple\'s 4 KB limit');
@@ -199,6 +201,7 @@ test('push: a finished task and an approval are pushed; a cancelled or continuin
     assert.equal(a.origin, 'https://api.sandbox.push.apple.com');
     assert.equal(h.calls.find((c) => c.path === `/3/device/${MAC}`)!.origin, 'https://api.push.apple.com');
     assert.equal(a.body.aps.category, 'APPROVAL');
+    assert.equal(a.body.aps.badge, 0);
     assert.equal(a.body.approval, 5);
     assert.equal(a.body.task, t.id);
     assert.equal(a.headers['apns-collapse-id'], `task-${t.id}`);
@@ -209,6 +212,12 @@ test('push: a finished task and an approval are pushed; a cancelled or continuin
     assert.equal(h.calls[1].headers.authorization, a.headers.authorization, 'one token for every request');
 
     h.calls.length = 0;
+    const apId = h.tasks.addApproval({ taskId: t.id, vendor: 'claude', summary: 'Bash: ls', detail: '{}' }, 1001);
+    await pushFeature.onApproval!(h.ctx, { id: apId, taskId: t.id, summary: 'Bash: ls' }, h.tasks.get(t.id)!);
+    assert.equal(h.calls[0].body.aps.badge, 1);
+
+    h.calls.length = 0;
+    h.tasks.decide(apId, 'allow', 1002);
     await h.to(t.id, 'deployed');
     assert.equal(h.calls.length, 2);
     assert.deepEqual(h.calls[0].body.aps.alert, { title: 'Fix the header', body: 'Merged and deployed · sites/website' });
@@ -414,7 +423,7 @@ test('push: over real HTTP/2, Apple\'s side sees the right request', async () =>
     const { header, claims } = checkJwt(String(r.headers.authorization).replace(/^bearer /, ''), h.publicKey);
     assert.deepEqual(header, { alg: 'ES256', kid: 'ABCDE12345' });
     assert.equal(claims.iss, TEAM_ID);
-    assert.deepEqual(JSON.parse(r.body), { task: 3, aps: { alert: { title: 'Hello', body: 'There' }, sound: 'default', 'thread-id': 'task-3' } });
+    assert.deepEqual(JSON.parse(r.body), { task: 3, aps: { alert: { title: 'Hello', body: 'There' }, sound: 'default', 'thread-id': 'task-3', badge: 0 } });
     assert.equal((await h.call('GET', '/api/devices')).body.devices.length, 1, 'the 410 device is gone');
     // The connection is reused for the next push.
     await push(h.ctx, { title: 'Again', body: 'Same connection' });

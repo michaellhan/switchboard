@@ -21,11 +21,12 @@ final class Notifier: NSObject, ObservableObject, UNUserNotificationCenterDelega
     /// The Settings switch as last set; nil when it never was (then it is on once notifications are allowed).
     @Published private var wanted: Bool? = UserDefaults.standard.object(forKey: Notifier.key) as? Bool
 
-    private static let key = "notify"
+    private static let key = "notify", badgeKey = "badgeRequested"
     private var statuses: [Int: String] = [:]
     private var approvals: Set<Int> = []
     private var questions: Set<Int> = []
     private var primed = false
+    private var lastBadge: Int?
 
     private var allowed: Bool { status == .authorized || status == .provisional }
     /// Notifications were refused for the app; only the system's settings can change that.
@@ -51,8 +52,17 @@ final class Notifier: NSObject, ObservableObject, UNUserNotificationCenterDelega
     }
 
     private func read() async {
-        let now = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+        let settings = await UNUserNotificationCenter.current().notificationSettings()
+        let now = settings.authorizationStatus
         if now != status { status = now }
+        // Existing installs granted [.alert, .sound] before .badge was added; request .badge once so app icon badges work.
+        if (now == .authorized || now == .provisional),
+           settings.badgeSetting != .enabled,
+           (wanted ?? true),
+           !UserDefaults.standard.bool(forKey: Self.badgeKey) {
+            UserDefaults.standard.set(true, forKey: Self.badgeKey)
+            _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])
+        }
     }
 
     /// The Settings switch. Turning it on asks for permission the first time.
@@ -61,10 +71,14 @@ final class Notifier: NSObject, ObservableObject, UNUserNotificationCenterDelega
         UserDefaults.standard.set(value, forKey: Self.key)
         // Push follows the switch: the daemon gets this device's token, or forgets it.
         defer { Task { await PushCenter.shared.sync() } }
-        guard value else { return }
+        guard value else {
+            syncBadge(0)
+            return
+        }
         await read()
         if status == .notDetermined {
-            _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
+            UserDefaults.standard.set(true, forKey: Self.badgeKey)
+            _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])
             await read()
         }
         // Refused: the switch goes back off, and Settings says where to allow it.
@@ -80,6 +94,13 @@ final class Notifier: NSObject, ObservableObject, UNUserNotificationCenterDelega
         approvals = []
         questions = []
         primed = false
+        syncBadge(0)
+    }
+
+    private func syncBadge(_ count: Int) {
+        guard count != lastBadge else { return }
+        lastBadge = count
+        Task { try? await UNUserNotificationCenter.current().setBadgeCount(count) }
     }
 
     private var inFront: Bool {
@@ -92,6 +113,7 @@ final class Notifier: NSObject, ObservableObject, UNUserNotificationCenterDelega
 
     /// Compare a fresh task list with the last one, and say what finished or now needs an OK.
     func watch(_ resp: TasksResp, state: StateResp?) {
+        syncBadge(on ? resp.approvals.count + resp.questions.count : 0)
         defer {
             for t in resp.tasks { statuses[t.id] = t.status }
             approvals = Set(resp.approvals.map(\.id))
