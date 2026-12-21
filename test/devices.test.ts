@@ -8,6 +8,8 @@ import { detectPlatform, defaultRole, jpegCommand } from '../src/machine.ts';
 import { placeOf } from '../src/place.ts';
 import { mayPass } from '../src/features/gate.ts';
 import { loadBrainPeers, setBrainPeer } from '../src/brain/cli.ts';
+import { Store } from '../src/store.ts';
+import { Tasks } from '../src/tasks.ts';
 import '../web/devices.js';
 
 // ---- Unit tests ----
@@ -119,6 +121,9 @@ async function api(method: string, path: string, body?: any, authed = true) {
 
 before(async () => {
   dir = mkdtempSync(join(tmpdir(), 'sb-devices-'));
+  const store = new Store(join(dir, 'switchboard.db'));
+  new Tasks(store.db).seenWorker('offline-mac', { vendors: ['claude'], accounts: { claude: ['main', 'work'] } }, Math.floor(Date.now() / 1000) - 7200);
+  store.db.close();
   proc = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', 'src/server.ts'], {
     env: { ...process.env, SB_DATA: dir, SB_PORT: String(PORT), SB_HOSTS: '127.0.0.1', SB_TOKEN: TOKEN, SB_NO_POLL: '1', SB_BRAIN_SYNC: '', SB_NTFY_TOPIC: '' },
     stdio: 'ignore',
@@ -151,6 +156,24 @@ async function heartbeat(host: string, opts: { platform?: string; role?: string;
     repos: ['ai/switchboard'],
   });
 }
+
+test('daemon: quota lists saved and offline Claude accounts alongside the live pick', async () => {
+  assert.equal((await heartbeat('quota-mac', { vendors: ['claude'] })).status, 200);
+  assert.equal((await api('POST', '/api/accounts/logins', {
+    give: { shared: { token: 'sk-ant-oat01-' + 'x'.repeat(40), at: Math.floor(Date.now() / 1000) } },
+  })).status, 200);
+  try {
+    const { status, body } = await api('GET', '/api/state');
+    assert.equal(status, 200);
+    assert.equal(body.vendors.claude.account, 'main');
+    assert.deepEqual(body.vendors.claude.accounts.map((a: any) => a.account), ['main', 'shared', 'work']);
+    assert.deepEqual(body.accountHosts.claude, { main: ['quota-mac'] });
+  } finally {
+    for (const host of ['quota-mac', 'offline-mac']) {
+      assert.equal((await api('POST', `/api/devices/worker/${host}/remove`, {})).status, 200);
+    }
+  }
+});
 
 test('daemon: join code creates script, redeems once, and tracks worker check-in', async () => {
   const created = await api('POST', '/api/devices/join', { kind: 'worker', name: 'studio', role: 'personal' });

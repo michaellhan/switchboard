@@ -31,7 +31,11 @@ struct QuotaView: View {
                 if let s = store.state {
                     LazyVGrid(columns: columns, alignment: .leading, spacing: 12) {
                         ForEach(["claude", "codex", "agy"], id: \.self) { id in
-                            if let v = s.vendors[id] { VendorCard(verdict: v, now: s.now, add: s.accountHosts != nil && id != "agy" ? { adding = AddingTo(id: id) } : nil) }
+                            if let v = s.vendors[id] {
+                                VendorCard(verdict: v, now: s.now,
+                                           hosts: s.accountHosts.map { $0[id] ?? [:] },
+                                           add: s.accountHosts != nil && id != "agy" ? { adding = AddingTo(id: id) } : nil)
+                            }
                         }
                     }
                     if let warn = s.modelWarnings, !warn.isEmpty {
@@ -194,6 +198,7 @@ private struct AddingTo: Identifiable { let id: String }
 struct VendorCard: View {
     let verdict: VendorVerdict
     let now: Double
+    var hosts: [String: [String]]? = nil
     /// Sign another account in; nil for a vendor that can only keep one.
     var add: (() -> Void)? = nil
 
@@ -208,14 +213,16 @@ struct VendorCard: View {
             if let accounts = verdict.accounts, accounts.count > 1 {
                 // Several logins: each with its own meters, the one the next task goes to first.
                 ForEach(Array(accounts.enumerated()), id: \.element.id) { i, a in
+                    let available = hosts.map { !($0[a.account] ?? []).isEmpty } ?? true
                     Rectangle().fill(Theme.rule).frame(height: 1)
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text(a.account).font(.ui(.callout).weight(.semibold))
-                        if i == 0 && a.state != "red" {
+                        if i == 0 && available && a.state != "red" {
                             Text("next task").font(.ui(.caption2).weight(.semibold)).foregroundStyle(Theme.muted)
                         }
                         Spacer()
-                        Text(Tint.quotaWord(a.state)).font(.ui(.caption2).weight(.semibold)).foregroundStyle(Tint.quota(a.state))
+                        Text(available ? Tint.quotaWord(a.state) : "Unavailable")
+                            .font(.ui(.caption2).weight(.semibold)).foregroundStyle(available ? Tint.quota(a.state) : Theme.muted)
                     }
                     meters(a.windows)
                 }

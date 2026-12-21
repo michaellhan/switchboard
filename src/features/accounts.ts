@@ -16,6 +16,7 @@ const LIVE = (j: Job) => j.state !== 'done' && j.state !== 'failed';
 const END = (j: Job, message: string) => { j.state = 'failed'; j.message = message; j.url = j.userCode = j.code = null; };
 
 let vault: Vault | null = null;
+export const savedClaudeAccounts = () => Object.keys(vault?.all ?? {});
 const prints = (x: any): Record<string, Print> => Object.fromEntries(Object.entries(x && typeof x === 'object' ? x : {}).slice(0, 50)
   .filter(([n, p]: any) => ACCOUNT_NAME.test(n) && /^[0-9a-f]{16}$/.test(p?.print) && Number.isInteger(p.at)).map(([n, p]: any) => [n, { print: p.print, at: p.at }]));
 const names = (x: any): string[] => (Array.isArray(x) ? x : []).map(String).filter((n) => ACCOUNT_NAME.test(n));

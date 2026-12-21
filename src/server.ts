@@ -35,6 +35,7 @@ import { FEATURES, each, type Ctx } from './features/index.ts';
 import { workerConfigs, effectiveRole, isServerWorker, homeHost, alwaysOnHosts, aliasesMap, decorateWorker } from './features/devices.ts';
 import { asEffort, catalog, pinModel } from './control.ts';
 import { questions } from './features/control.ts';
+import { savedClaudeAccounts } from './features/accounts.ts';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const DATA = process.env.SB_DATA ?? join(homedir(), '.switchboard');
@@ -99,11 +100,26 @@ function accountHosts(): Record<string, Record<string, string[]>> {
 function state() {
   const cfg = loadCfg();
   const v = verdicts(cfg);
-  const spent = store.spentThisMonth(now(), undefined, Object.keys(extras(cfg)));
+  const t = now(), snapshots = store.latest(), hosts = accountHosts();
+  const spent = store.spentThisMonth(t, undefined, Object.keys(extras(cfg)));
   const left = Math.max(0, (cfg.overflow?.monthly_cap_usd ?? 0) - spent);
   const classes = Object.keys(cfg.routes);
   const routes = Object.fromEntries(classes.map((c) => [c, route({ cls: c }, v, cfg, left)]));
-  return { now: now(), vendors: v, accountHosts: accountHosts(), snapshots: store.latest(), routes, overflow: { spent, left, enabled: !!cfg.overflow?.enabled }, readers: status, models: cfg.models, modelWarnings: modelProblems(), costs: costs.table(), ...withUncensored(cfg) };
+  // Keep saved and offline logins visible even when no live worker can use them.
+  const workers = tasks.workers();
+  for (const vendor of ['claude', 'codex'] as const) {
+    const known = new Set(vendor === 'claude' ? savedClaudeAccounts() : []);
+    for (const w of workers) {
+      if ((w.vendors ?? []).includes(vendor)) for (const account of accountsOf(vendor, w)) known.add(account);
+    }
+    const verdict = v[vendor];
+    for (const a of verdict.accounts ?? []) known.delete(a.account);
+    if (known.size) {
+      const offline = judgeVendor(vendor, snapshots, cfg, t, { accounts: [...known] }).accounts ?? [];
+      v[vendor] = { ...verdict, accounts: [...(verdict.accounts ?? []), ...offline] };
+    }
+  }
+  return { now: t, vendors: v, accountHosts: hosts, snapshots, routes, overflow: { spent, left, enabled: !!cfg.overflow?.enabled }, readers: status, models: cfg.models, modelWarnings: modelProblems(), costs: costs.table(), ...withUncensored(cfg) };
 }
 
 // --- readers -------------------------------------------------------------

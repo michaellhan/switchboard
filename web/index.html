@@ -1224,8 +1224,11 @@ function drawQuota() {
     // Several logins of one vendor: each with its own meters, the one the next task goes to first.
     const accts = v.accounts || [];
     const body = accts.length > 1
-      ? accts.map((a, i) => `<div class="acct"><div class="arow"><b>${esc(a.account)}</b>${i === 0 && a.state !== 'red' ? '<span class="next">next task</span>' : ''}<em style="color:${scolor(a.state)}">${SWORD[a.state] || 'No reading'}</em></div>
-          <div class="why">${esc(((hosts[v.vendor] || {})[a.account] || []).join(', ') || 'no Mac signed in')}</div>${wins(a.windows, a.account)}</div>`).join('')
+      ? accts.map((a, i) => {
+        const devices = ((hosts[v.vendor] || {})[a.account] || []).join(', ');
+        return `<div class="acct"><div class="arow"><b>${esc(a.account)}</b>${i === 0 && devices && a.state !== 'red' ? '<span class="next">next task</span>' : ''}<em style="color:${scolor(devices ? a.state : 'unknown')}">${devices ? SWORD[a.state] || 'No reading' : 'Unavailable'}</em></div>
+          ${devices ? `<div class="why">${esc(devices)}</div>` : ''}${wins(a.windows, a.account)}</div>`;
+      }).join('')
       : wins(v.windows, v.account || 'main');
     const r = (s.readers || {})[v.vendor];
     const latest = snaps.filter((x) => x.vendor === v.vendor).sort((a, b) => b.observedAt - a.observedAt)[0];
