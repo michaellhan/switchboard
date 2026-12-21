@@ -67,8 +67,9 @@ export function catalog(cfg: any, workers: WorkerInfo[], now: number): VendorMod
     for (const m of list) if (!models.some((x) => x.id === m)) models.push({ id: m });
     // Antigravity's effort is part of the model id, so it only has the levels its ids end in.
     const efforts = id === 'agy' ? EFFORTS.filter((e) => list.some((m) => m.endsWith(`-${e}`))) : EFFORTS;
-    out.push({ id, name: VENDOR_NAMES[id], models, efforts, listed: list.length > 0, extra: false,
-      accounts: [...new Set(workers.filter((w) => now - w.seenAt < 3600 && (w.vendors ?? []).includes(id)).flatMap((w) => ['main', ...(w.accounts?.[id] ?? [])]))] });
+    const accts = [...new Set(workers.filter((w) => now - w.seenAt < 3600 && (w.vendors ?? []).includes(id)).flatMap((w) => (w.accounts?.[id]?.length ? w.accounts[id] : ['main'])))];
+    if (accts.includes('main')) { accts.splice(accts.indexOf('main'), 1); accts.unshift('main'); }
+    out.push({ id, name: VENDOR_NAMES[id], models, efforts, listed: list.length > 0, extra: false, accounts: accts });
   }
   for (const [id, e] of Object.entries(extras(cfg))) {
     if (!workers.some((w) => now - w.seenAt < 120 && (w.vendors ?? []).includes(id))) continue;

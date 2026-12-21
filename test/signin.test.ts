@@ -176,6 +176,8 @@ test('shared logins: only over Tailscale and with the token, never through the d
     const beat = d.raw('mini', { vendors: ['claude'], accounts: { claude: ['main'] }, logins: {} });
     assert.deepEqual(beat, { logins: true });
     assert.deepEqual(d.raw('mini', { vendors: ['codex'], logins: {} }), {});
+    // A worker with the claude CLI installed but main signed out still pulls shared logins from the vault.
+    assert.deepEqual(d.raw('mini', { vendors: ['codex'], claudeCli: true, logins: {} }), { logins: true });
     assert.deepEqual(d.raw('mini', { vendors: ['claude'], accounts: { claude: ['main'] } }), {}); // an older worker
     assert.deepEqual((await d.logins({ host: 'mini', have: {}, own: [] }, '100.70.1.1')).body.set, { harvard: login });
     assert.deepEqual(d.raw('mini', { vendors: ['claude'], accounts: { claude: ['main', 'harvard'] }, logins: { harvard: printOf(login) } }), {});

@@ -66,46 +66,79 @@ function onPath(cmd: string) {
   return (process.env.PATH ?? '').split(delimiter).some((d) => d && exts.some((e) => existsSync(join(d, cmd + e))));
 }
 
-function run(cmd: string, args: string[], timeoutMs = 30000, env: Record<string, string> = {}): Promise<{ code: number; out: string }> {
-  return new Promise((resolve) => execFile(cmd, args, { timeout: timeoutMs, encoding: 'utf8', cwd: HOME, env: { ...process.env, ...env } }, (e: any, out, err) =>
-    resolve({ code: e ? (typeof e.code === 'number' ? e.code : 1) : 0, out: `${out}\n${err}` })));
-}
-
-// Which vendors this machine is signed in to. Never reads or copies their credentials.
-async function vendorsAvailable(): Promise<string[]> {
-  if (process.env.SB_VENDORS) return process.env.SB_VENDORS.split(',').map((x) => x.trim()).filter(Boolean); // testing / opting a vendor out
-  if (!sandboxWorks()) { console.error('bubblewrap can\'t make a sandbox here, so no agent runs: run bin/server-setup again'); return []; }
-  const v: string[] = [];
-  const [c, x, a] = await Promise.all([
-    onPath('claude') ? run('claude', ['auth', 'status']) : null,
-    onPath('codex') || CODEX_BIN !== 'codex' ? run(CODEX_BIN, ['login', 'status']) : null,
-    onPath('agy') ? run('agy', ['-p', '/usage', '--output-format', 'text'], 60000) : null,
-  ]);
-  if (c && claudeIn(c.out)) v.push('claude');
-  if (x && codexIn(x)) v.push('codex');
-  if (a && a.code === 0 && /\d+\s*%/.test(a.out) && !/sign in|log ?in|authenticat/i.test(a.out)) v.push('agy');
-  return v;
+function run(cmd: string, args: string[], timeoutMs = 30000, env: Record<string, string | undefined> = {}): Promise<{ code: number; out: string }> {
+  const e: NodeJS.ProcessEnv = { ...process.env };
+  for (const [k, v] of Object.entries(env)) { if (v === undefined) delete e[k]; else e[k] = v; }
+  return new Promise((resolve) => execFile(cmd, args, { timeout: timeoutMs, encoding: 'utf8', cwd: HOME, env: e }, (err: any, out, stderr) =>
+    resolve({ code: err ? (typeof err.code === 'number' ? err.code : 1) : 0, out: `${out}\n${stderr}` })));
 }
 
 const claudeIn = (out: string) => /"loggedIn":\s*true/.test(out);
 const codexIn = (r: { code: number; out: string }) => r.code === 0 && /logged in/i.test(r.out) && !/not logged in/i.test(r.out);
 
-/** The accounts each vendor can run as on this Mac: its main login, plus every account folder that is signed in
- *  (bin/sb-account add). Each folder's shared settings are refreshed on the way. Never reads a login. */
-async function accountsAvailable(vendors: string[]): Promise<Record<string, string[]>> {
-  const out: Record<string, string[]> = {};
-  for (const v of MULTI) {
-    if (!vendors.includes(v)) continue;
-    out[v] = [MAIN];
-    if (process.env.SB_VENDORS) continue; // tests
-    for (const name of accountFolders(v)) {
-      try { syncAccount(v, name); } catch {}
-      const env = accountEnv(v, name);
-      const ok = v === 'claude' ? claudeIn((await run('claude', ['auth', 'status'], 30000, env)).out) : codexIn(await run(CODEX_BIN, ['login', 'status'], 30000, env));
-      if (ok) out[v].push(name);
-    }
+export interface ProbeDeps {
+  hasClaude?: boolean;
+  hasCodex?: boolean;
+  hasAgy?: boolean;
+  folders?: (v: 'claude' | 'codex') => string[];
+  sync?: (v: 'claude' | 'codex', name: string) => void;
+  checkClaude?: (account: string) => Promise<boolean>;
+  checkCodex?: (account: string) => Promise<boolean>;
+  checkAgy?: () => Promise<boolean>;
+}
+
+/** Which vendors and accounts this machine is signed in to. A multi-account vendor (Claude, Codex) stays
+ *  available whenever ANY of its logins is signed in, even if the main CLI login is signed out. Never reads
+ *  or copies credentials. */
+export async function probeVendors(deps: ProbeDeps = {}): Promise<{ vendors: string[]; accounts: Record<string, string[]> }> {
+  if (process.env.SB_VENDORS && !Object.keys(deps).length) {
+    const vendors = process.env.SB_VENDORS.split(',').map((x) => x.trim()).filter(Boolean); // testing / opting a vendor out
+    const accounts: Record<string, string[]> = {};
+    for (const v of MULTI) if (vendors.includes(v)) accounts[v] = [MAIN];
+    return { vendors, accounts };
   }
-  return out;
+  if (!Object.keys(deps).length && !sandboxWorks()) {
+    console.error('bubblewrap can\'t make a sandbox here, so no agent runs: run bin/server-setup again');
+    return { vendors: [], accounts: {} };
+  }
+  const hasClaude = deps.hasClaude ?? onPath('claude');
+  const hasCodex = deps.hasCodex ?? (onPath('codex') || CODEX_BIN !== 'codex');
+  const hasAgy = deps.hasAgy ?? onPath('agy');
+  const folders = deps.folders ?? ((v) => accountFolders(v));
+  const sync = deps.sync ?? ((v, name) => { try { syncAccount(v, name); } catch {} });
+  const checkClaude = deps.checkClaude ?? (async (account: string) => {
+    const env = { CLAUDE_CONFIG_DIR: undefined, CLAUDE_CODE_OAUTH_TOKEN: undefined, ...accountEnv('claude', account) };
+    return claudeIn((await run('claude', ['auth', 'status'], 30000, env)).out);
+  });
+  const checkCodex = deps.checkCodex ?? (async (account: string) => {
+    const env = { CODEX_HOME: undefined, ...accountEnv('codex', account) };
+    return codexIn(await run(CODEX_BIN, ['login', 'status'], 30000, env));
+  });
+  const checkAgy = deps.checkAgy ?? (async () => {
+    const a = await run('agy', ['-p', '/usage', '--output-format', 'text'], 60000);
+    return a.code === 0 && /\d+\s*%/.test(a.out) && !/sign in|log ?in|authenticat/i.test(a.out);
+  });
+
+  const probeMulti = async (v: 'claude' | 'codex', present: boolean, check: (a: string) => Promise<boolean>): Promise<string[]> => {
+    if (!present) return [];
+    const extras = folders(v);
+    for (const name of extras) sync(v, name);
+    const candidates = [MAIN, ...extras];
+    const ok = await Promise.all(candidates.map((name) => check(name).catch(() => false)));
+    return candidates.filter((_, i) => ok[i]);
+  };
+
+  const [claudeAccounts, codexAccounts, agyOk] = await Promise.all([
+    probeMulti('claude', hasClaude, checkClaude),
+    probeMulti('codex', hasCodex, checkCodex),
+    hasAgy ? checkAgy().catch(() => false) : Promise.resolve(false),
+  ]);
+  const vendors: string[] = [];
+  const accounts: Record<string, string[]> = {};
+  if (claudeAccounts.length) { vendors.push('claude'); accounts.claude = claudeAccounts; }
+  if (codexAccounts.length) { vendors.push('codex'); accounts.codex = codexAccounts; }
+  if (agyOk) vendors.push('agy');
+  return { vendors, accounts };
 }
 
 function listRepos(): string[] {
@@ -134,18 +167,17 @@ let caps = { vendors: [] as string[], accounts: {} as Record<string, string[]>, 
 // every refresh, since the daemon's own Mac may not have the repo.
 let cardsSent = -1;
 async function refreshCaps() {
-  const vendors = await vendorsAvailable();
+  const { vendors, accounts } = await probeVendors();
   // The app-server restarts when its flags change, so they are only looked at again while nothing runs.
-  const accounts = await accountsAvailable(vendors);
   if (vendors.includes('codex') && (!caps.at || running.size === 0)) {
     const a = await codexAskArgs(); codexAsks = a.length > 0;
     for (const name of accounts.codex ?? [MAIN]) codexFor(name).configure(a, accountEnv('codex', name));
   }
-  const models = await offeredModels(vendors);
+  const models = await offeredModels(vendors, accounts);
   if (!process.env.SB_VENDORS) await addExtras(vendors, models);
-  // The claude.ai connectors (Gmail, Google Calendar, …) this Mac's Claude Code has. A failed check keeps the last list.
+  // The claude.ai connectors (Gmail, Google Calendar, …) this Mac's main Claude Code login has. A failed check keeps the last list.
   let connectors = caps.connectors;
-  if (vendors.includes('claude')) {
+  if (vendors.includes('claude') && (accounts.claude ?? []).includes(MAIN)) {
     const r = await run('claude', ['mcp', 'list'], 90000);
     if (r.code === 0) connectors = parseConnectors(r.out);
   } else connectors = [];
@@ -211,7 +243,7 @@ async function addExtras(vendors: string[], models: Record<string, string[]>) {
 }
 
 // The model ids each signed-in CLI offers (Claude's aliases aren't listable). A failed lookup keeps the last list.
-async function offeredModels(vendors: string[]): Promise<Record<string, string[]>> {
+async function offeredModels(vendors: string[], accounts: Record<string, string[]> = {}): Promise<Record<string, string[]>> {
   const out: Record<string, string[]> = { ...caps.models };
   if (vendors.includes('agy')) {
     const r = await run('agy', ['models'], 60000);
@@ -220,8 +252,9 @@ async function offeredModels(vendors: string[]): Promise<Record<string, string[]
   }
   if (vendors.includes('codex')) {
     try {
-      await codexClient.ensure();
-      const res = await codexClient.request('model/list', {}, 30000);
+      const client = codexFor(accounts.codex?.[0] ?? MAIN);
+      await client.ensure();
+      const res = await client.request('model/list', {}, 30000);
       const ids = (res?.data ?? []).map((m: any) => m.id ?? m.model).filter(Boolean);
       if (ids.length) out.codex = ids;
       for (const m of res?.data ?? []) CODEX_EFFORTS[m.id ?? m.model] = (m.supportedReasoningEfforts ?? []).map((e: any) => e?.reasoningEffort ?? e).filter((e: any) => typeof e === 'string');
@@ -776,6 +809,7 @@ let learnLine: Promise<void> = Promise.resolve();
 async function learn(t: Task) {
   const q = await api('POST', '/api/memory/ask', { task: t.id }).catch(() => null);
   if (!q?.prompt || !q.session || !DRIVERS[q.vendor] || !caps.vendors.includes(q.vendor)) return;
+  if (isMulti(q.vendor) && !(caps.accounts[q.vendor] ?? []).includes(q.account || MAIN)) return;
   const wt = join(WT, String(t.id)), scratch = join(HOME, '.switchboard', 'scratch', `task-${t.id}`);
   // Claude finds a session by the folder it ran in; Codex only needs somewhere to stand.
   const cwd = q.vendor === 'claude' ? (t.repoMode === 'none' || t.repoMode === 'folder' ? scratch : wt) : [wt, t.repo ? join(PROJECTS, t.repo) : '', scratch].find((d) => d && existsSync(d)) ?? HOME;
@@ -1483,7 +1517,11 @@ async function sideChat(q: { id: number; text: string; task: Task; earlier?: num
     const from = sameVendor ? t.sideSession ?? t.sessionId : null;
     let made = false;
     if (from && vendor === 'claude' && !existsSync(home)) { mkdirSync(home, { recursive: true }); made = true; }
-    const base = { model, billing: 'subscription' as const, account: vendor === t.vendor ? t.account : undefined, readOnly: true, timeoutMs: 15 * 60000, onEvent: () => {}, approve: async () => false,
+    const avail = caps.accounts[vendor] ?? [];
+    const sideAccount = vendor === t.vendor && t.account && (!avail.length || avail.includes(t.account))
+      ? t.account
+      : (avail.length && !avail.includes(MAIN) ? avail[0] : (vendor === t.vendor ? t.account : undefined));
+    const base = { model, billing: 'subscription' as const, account: sideAccount, readOnly: true, timeoutMs: 15 * 60000, onEvent: () => {}, approve: async () => false,
       tools: vendor === 'claude' ? toolRules(t.tools ?? [], caps.connectors, 'plan') : undefined };
     let res: RunResult | null = null;
     if (from && vendor !== 'agy') {
@@ -1515,8 +1553,9 @@ async function addAccount(j: SignInJob) {
     { share: (l) => syncLogins({ give: { [j.name]: l } }) });
   if (!ok) return;
   // Known at once, not at the next ten-minute look; its first quota reading follows on the next tick.
-  const mine = caps.accounts[j.vendor] ??= [MAIN];
+  const mine = caps.accounts[j.vendor] ??= [];
   if (!mine.includes(j.name)) mine.push(j.name);
+  if (!caps.vendors.includes(j.vendor)) caps.vendors.push(j.vendor);
   lastQuota = 0;
 }
 
@@ -1525,18 +1564,23 @@ async function addAccount(j: SignInJob) {
 // daemon's differ it says so, and they are fetched here. Nothing of it is logged but the names.
 const shared = () => (process.env.SB_VENDORS ? {} : sharedHere()); // tests
 async function syncLogins(x: { give?: Record<string, Login>; dead?: Record<string, string> } = {}): Promise<void> {
-  const have = shared(), mine = caps.accounts.claude ??= [MAIN];
+  const have = shared(), mine = caps.accounts.claude ??= [];
   const r = await api('POST', '/api/accounts/logins', { host: HOST, have, own: mine.filter((a) => a !== MAIN && !have[a]), ...x });
   for (const [name, l] of Object.entries(r?.set ?? {})) {
     if (!ACCOUNT_NAME.test(name) || name === MAIN || !okLogin(l)) continue;
     writeLogin(syncAccount('claude', name), l);
     if (!mine.includes(name)) mine.push(name);
+    if (!caps.vendors.includes('claude')) caps.vendors.push('claude');
     console.log(`login "${name}": taken from the daemon`);
   }
   for (const name of r?.drop ?? []) if (have[name]) {
     dropLogin(accountDir('claude', name));
-    caps.accounts.claude = mine.filter((a) => a !== name);
+    caps.accounts.claude = (caps.accounts.claude ?? []).filter((a) => a !== name);
     console.log(`login "${name}": removed`);
+  }
+  if (caps.accounts.claude && caps.accounts.claude.length === 0) {
+    delete caps.accounts.claude;
+    caps.vendors = caps.vendors.filter((v) => v !== 'claude');
   }
   const give = Object.fromEntries((r?.want ?? []).filter((n: string) => have[n]).map((n: string) => [n, readLogin(accountDir('claude', n))]).filter(([, l]: any) => l));
   if (!x.give && Object.keys(give).length) await syncLogins({ give });
@@ -1571,7 +1615,7 @@ async function tick() {
   const busy = running.size - asking.size >= lim.max_running ? 'slots' : mem < lim.min_free_mem_pct ? 'memory' : load >= lim.max_load_per_core ? 'cpu' : null; // cpu: the CPU and nothing else
   const room = !busy;
   const res = await api('POST', '/api/worker/heartbeat', {
-    host: HOST, platform: PLATFORM, arch: ARCH, role, server: role === 'server', vendors: caps.vendors, accounts: caps.accounts, logins: shared(), repos: caps.repos, remotes: caps.remotes, xcode: caps.xcode, running: [...running.keys()], models: caps.models,
+    host: HOST, platform: PLATFORM, arch: ARCH, role, server: role === 'server', vendors: caps.vendors, accounts: caps.accounts, claudeCli: onPath('claude'), logins: shared(), repos: caps.repos, remotes: caps.remotes, xcode: caps.xcode, running: [...running.keys()], models: caps.models,
     load: Number(load.toFixed(2)), freeMemPct: mem, room, busy, maxRunning: lim.max_running, head: gitHead().slice(0, 7),
     apiKey: !!process.env.ANTHROPIC_API_KEY, connectors: caps.connectors,
     ...(cardsSent !== caps.at ? { cards: caps.cards } : {}),
@@ -1604,7 +1648,10 @@ async function main() {
   sweepAccess();
   await refreshCaps();
   const head = gitHead();
-  console.log(`switchboard worker ${HOST} ${head.slice(0, 7)} → ${URL_}; vendors: ${caps.vendors.map((v) => ((caps.accounts[v] ?? []).length > 1 ? `${v} (${caps.accounts[v].join(', ')})` : v)).join(', ') || 'none'}; ${caps.repos.length} repos`);
+  console.log(`switchboard worker ${HOST} ${head.slice(0, 7)} → ${URL_}; vendors: ${caps.vendors.map((v) => {
+    const a = caps.accounts[v] ?? [];
+    return a.length > 1 || (a.length === 1 && a[0] !== MAIN) ? `${v} (${a.join(', ')})` : v;
+  }).join(', ') || 'none'}; ${caps.repos.length} repos`);
   for (;;) {
     try { await tick(); } catch (e: any) { console.error(`tick: ${e.message}`); }
     // Pick up deploys (repo-sync / git pull) only when idle, so running tasks are never cut off.

@@ -8,6 +8,7 @@ import { Store } from '../src/store.ts';
 import { Costs } from '../src/costs.ts';
 import { parseRateLimitEvent, parseStatusline } from '../src/readers/claude.ts';
 import { accountEnv, accountOfEnv, accountFolders, accountDir, syncAccount, okAccount, mcpFile } from '../src/accounts.ts';
+import { probeVendors } from '../src/worker.ts';
 
 const cfg = JSON.parse(readFileSync(new URL('../config/routing.json', import.meta.url), 'utf8'));
 const NOW = 1_800_000_000, H = 3600, D = 24 * H;
@@ -135,4 +136,31 @@ test('accounts: learned task costs follow the account the task ran on', () => {
   const after = [{ ...snap('claude', 'seven_day', 30, 3 * D), observedAt: NOW + 120 }, { ...snap('claude', 'seven_day', 54, 3 * D, 'work'), observedAt: NOW + 120 }];
   assert.equal(c.settle(after, NOW + 130), 1);
   assert.deepEqual(c.table().map((r) => [r.vendor, r.window, r.pct]), [['claude', 'seven_day', 4]]);
+});
+
+test('accounts: a vendor stays available when main is signed out as long as another account is signed in', async () => {
+  const synced: string[] = [];
+  const res = await probeVendors({
+    hasClaude: true,
+    hasCodex: true,
+    hasAgy: false,
+    folders: (v) => (v === 'claude' ? ['harvard', 'mao', 'second'] : ['work']),
+    sync: (v, name) => synced.push(`${v}/${name}`),
+    checkClaude: async (a) => a === 'harvard' || a === 'mao',
+    checkCodex: async (a) => a === 'work',
+  });
+  assert.deepEqual(res.vendors, ['claude', 'codex']);
+  assert.deepEqual(res.accounts, { claude: ['harvard', 'mao'], codex: ['work'] });
+  assert.deepEqual(synced, ['claude/harvard', 'claude/mao', 'claude/second', 'codex/work']);
+
+  // Only unavailable when neither main nor any extra account is signed in.
+  const none = await probeVendors({
+    hasClaude: true,
+    hasCodex: false,
+    hasAgy: false,
+    folders: () => ['harvard', 'mao'],
+    sync: () => {},
+    checkClaude: async () => false,
+  });
+  assert.deepEqual(none, { vendors: [], accounts: {} });
 });

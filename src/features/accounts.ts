@@ -23,7 +23,11 @@ const names = (x: any): string[] => (Array.isArray(x) ? x : []).map(String).filt
 
 const bad = (m: string) => Object.assign(new Error(m), { code: 400 });
 const here = (ctx: Ctx) => ctx.tasks.workers().filter((w: any) => ctx.now() - w.seenAt < 180);
-const has = (w: any, vendor: string, name: string) => name === MAIN || (w.accounts?.[vendor] ?? []).includes(name);
+const has = (w: any, vendor: string, name: string) => {
+  const a = Array.isArray(w.accounts?.[vendor]) && w.accounts[vendor].length ? w.accounts[vendor] : (w.vendors ?? []).includes(vendor) ? [MAIN] : [];
+  return a.includes(name);
+};
+const canUse = (w: any, vendor: string) => (w.vendors ?? []).includes(vendor) || (vendor === 'claude' && !!w.claudeCli);
 
 /** Sign-ins whose Mac never took them or went quiet end here, so a screen never waits for good. */
 function sweep(ctx: Ctx) {
@@ -37,7 +41,7 @@ function sweep(ctx: Ctx) {
 const view = (ctx: Ctx, j: Job) => ({
   id: j.id, host: j.host, vendor: j.vendor, name: j.name, state: j.state, url: j.url, userCode: j.userCode, message: j.message,
   // A shared sign-in is for all of these. Otherwise: the others that could use this account and aren't signed in to it yet.
-  shared: j.vendor === 'claude', reach: j.vendor === 'claude' ? here(ctx).filter((w: any) => (w.vendors ?? []).includes('claude')).map((w: any) => w.host) : [j.host],
+  shared: j.vendor === 'claude', reach: j.vendor === 'claude' ? here(ctx).filter((w: any) => canUse(w, 'claude')).map((w: any) => w.host) : [j.host],
   also: j.vendor === 'claude' ? [] : here(ctx).filter((w: any) => w.host !== j.host && (w.vendors ?? []).includes(j.vendor) && !has(w, j.vendor, j.name)).map((w: any) => w.host),
 });
 
@@ -67,7 +71,7 @@ export const accounts: Feature = {
       if (name === MAIN) throw bad('"main" is the login you already have; pick another name');
       if (!ACCOUNT_NAME.test(name)) throw bad('the name can have letters, digits, - and _ (24 at most)');
       if (vendor === 'claude' && !host) { // any machine will do: one that lacks it, the server first
-        const can = here(ctx).filter((x: any) => (x.vendors ?? []).includes(vendor)).sort((a: any, b: any) => Number(!!b.server) - Number(!!a.server));
+        const can = here(ctx).filter((x: any) => canUse(x, vendor)).sort((a: any, b: any) => Number(!!b.server) - Number(!!a.server));
         if (!can.length) throw bad('no machine with Claude Code is online');
         const to: any = can.find((x: any) => !has(x, vendor, name));
         if (!to) throw bad(`"${name}" is already signed in on ${can.map((x: any) => x.host).join(', ')}`);
@@ -75,7 +79,7 @@ export const accounts: Feature = {
       }
       const w: any = here(ctx).find((x: any) => x.host === host);
       if (!w) throw bad(`${host || 'that Mac'} is offline`);
-      if (!(w.vendors ?? []).includes(vendor)) throw bad(`${host} has no ${vendor === 'claude' ? 'Claude Code' : 'Codex'} login of its own yet; sign that in first`);
+      if (!canUse(w, vendor)) throw bad(`${host} has no ${vendor === 'claude' ? 'Claude Code' : 'Codex'} login of its own yet; sign that in first`);
       if (has(w, vendor, name)) throw bad(`"${name}" is already signed in on ${host}`);
       for (const j of jobs.values()) if (j.host === host && LIVE(j)) {
         if (!j.sent) { END(j, 'Replaced by a newer sign-in.'); continue; }
@@ -119,7 +123,7 @@ export const accounts: Feature = {
   onHeartbeat(ctx, host, body) {
     sweep(ctx);
     const out: Record<string, unknown> = {};
-    if (vault && body?.logins && (body.vendors ?? []).includes('claude')) {
+    if (vault && body?.logins && ((body.vendors ?? []).includes('claude') || body.claudeCli === true)) {
       const have = prints(body.logins), s = vault.sync(have, names(body.accounts?.claude).filter((n) => !have[n]), ctx.now());
       if (Object.keys(s.set).length || s.drop.length || s.want.length) out.logins = true;
     }

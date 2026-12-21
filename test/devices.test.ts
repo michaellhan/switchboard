@@ -140,10 +140,11 @@ after(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-async function heartbeat(host: string, opts: { platform?: string; role?: string; server?: boolean; vendors?: string[]; running?: number[]; load?: number; freeMemPct?: number } = {}) {
+async function heartbeat(host: string, opts: { platform?: string; role?: string; server?: boolean; vendors?: string[]; accounts?: Record<string, string[]>; running?: number[]; load?: number; freeMemPct?: number } = {}) {
   return api('POST', '/api/worker/heartbeat', {
     host,
     vendors: opts.vendors ?? ['claude', 'codex'],
+    accounts: opts.accounts,
     running: opts.running ?? [],
     load: opts.load ?? 0.5,
     maxRunning: 2,
@@ -172,6 +173,41 @@ test('daemon: quota lists saved and offline Claude accounts alongside the live p
     for (const host of ['quota-mac', 'offline-mac']) {
       assert.equal((await api('POST', `/api/devices/worker/${host}/remove`, {})).status, 200);
     }
+  }
+});
+
+test('daemon: routing uses signed-in non-main Claude accounts when main is signed out and exhausted', async () => {
+  const future = Math.floor(Date.now() / 1000) + 7200;
+  assert.equal((await api('POST', '/api/quota/snapshots', {
+    snaps: [
+      { vendor: 'claude', window: 'seven_day', usedPct: 100, resetsAt: future, durationMins: 10080, source: 'test' },
+      { vendor: 'claude', window: 'limit_hit', usedPct: 100, resetsAt: future, durationMins: null, source: 'test' },
+      { vendor: 'claude', window: 'seven_day_overage_included', usedPct: 15, resetsAt: future, durationMins: null, source: 'test', account: 'mao' },
+      { vendor: 'claude', window: 'seven_day_overage_included', usedPct: 59, resetsAt: future, durationMins: null, source: 'test', account: 'harvard' },
+    ],
+  })).status, 200);
+  assert.equal((await heartbeat('alt-mac', { vendors: ['claude'], accounts: { claude: ['harvard', 'mao'] } })).status, 200);
+  try {
+    const st = await api('GET', '/api/state');
+    assert.equal(st.status, 200);
+    assert.equal(st.body.vendors.claude.state, 'green');
+    assert.equal(st.body.vendors.claude.account, 'mao');
+    assert.equal(st.body.vendors.claude.out, false);
+    assert.deepEqual(st.body.accountHosts.claude, { harvard: ['alt-mac'], mao: ['alt-mac'] });
+    assert.equal(st.body.routes.feature.pick.vendor, 'claude');
+
+    const mods = await api('GET', '/api/models');
+    assert.equal(mods.status, 200);
+    assert.deepEqual(mods.body.vendors.find((v: any) => v.id === 'claude').accounts, ['harvard', 'mao']);
+
+    const t = await api('POST', '/api/tasks', { repo: 'ai/switchboard', prompt: 'use the free claude quota', mode: 'auto' });
+    assert.equal(t.status, 200);
+    const claim = await heartbeat('alt-mac', { vendors: ['claude'], accounts: { claude: ['harvard', 'mao'] } });
+    assert.equal(claim.body.task?.id, t.body.id);
+    assert.equal(claim.body.plan?.vendor, 'claude');
+    assert.equal(claim.body.plan?.account, 'mao');
+  } finally {
+    assert.equal((await api('POST', '/api/devices/worker/alt-mac/remove', {})).status, 200);
   }
 });
 

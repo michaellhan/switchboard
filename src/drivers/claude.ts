@@ -106,6 +106,7 @@ export const claudeDriver = (bin = 'claude'): Driver => ({
   run: (o) => new Promise<RunResult>((resolve) => {
     const env: NodeJS.ProcessEnv = { ...process.env };
     delete env.CLAUDE_CONFIG_DIR; // the account is chosen here, not by whatever started the worker
+    delete env.CLAUDE_CODE_OAUTH_TOKEN;
     if (o.billing !== 'api') { delete env.ANTHROPIC_API_KEY; Object.assign(env, accountEnv('claude', o.account)); } // subscription runs must not silently bill the API key
     const account = o.billing !== 'api' && o.account ? o.account : MAIN;
     const p = o.access ? accessSpawn(bin, claudeArgs(o), { cwd: o.cwd, env }) : spawn(bin, claudeArgs(o), { cwd: o.cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });

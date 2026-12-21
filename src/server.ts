@@ -62,7 +62,11 @@ const mark = (k: string, ok: boolean, msg: string) => { status[k] = { ok, at: no
 
 /** A vendor's accounts that count: the ones a given worker is signed in to, or every live worker's. */
 function accountsOf(vendor: string, w?: any): string[] {
-  const of = (x: any): string[] => { const a = (Array.isArray(x?.accounts?.[vendor]) ? x.accounts[vendor] : []).filter(okAccount); return a.length ? a : [MAIN]; };
+  const of = (x: any): string[] => {
+    if (Array.isArray(x?.vendors) && !x.vendors.includes(vendor)) return [];
+    const a = (Array.isArray(x?.accounts?.[vendor]) ? x.accounts[vendor] : []).filter(okAccount);
+    return a.length ? a : [MAIN];
+  };
   if (w) return of(w);
   const live = tasks.workers().filter((x) => now() - x.seenAt < 3600 && (x.vendors ?? []).includes(vendor));
   return live.length ? [...new Set(live.flatMap(of))] : [MAIN];
@@ -666,7 +670,7 @@ function heartbeat(b: any) {
     vendors: b.vendors ?? [], repos, remotes: cleanRemotes(b.remotes, repos), xcode: !!b.xcode, server: role === 'server', role, platform,
     arch: typeof b.arch === 'string' ? b.arch.slice(0, 24) : undefined, running: b.running ?? [],
     load: b.load, freeMemPct: b.freeMemPct, room: !!b.room, busy: BUSY[b.busy] ? b.busy : null, maxRunning: b.maxRunning, apiKey: !!b.apiKey,
-    models: cleanModels(b.models), accounts: cleanAccounts(b.accounts), connectors: (Array.isArray(b.connectors) ? b.connectors : []).slice(0, 50).map((x: any) => String(x).slice(0, 60)),
+    models: cleanModels(b.models), accounts: cleanAccounts(b.accounts), claudeCli: !!b.claudeCli, connectors: (Array.isArray(b.connectors) ? b.connectors : []).slice(0, 50).map((x: any) => String(x).slice(0, 60)),
   }, t);
   const running = new Set<number>((b.running ?? []).map(Number));
   for (const id of running) tasks.update(id, { heartbeat: t }, t);
