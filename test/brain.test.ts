@@ -1,11 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, appendFileSync, mkdirSync, rmSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, appendFileSync, mkdirSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir, homedir } from 'node:os';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
 import { Brain } from '../src/brain/db.ts';
-import { indexClaude, indexCodex, chatgptConversations, projectOf } from '../src/brain/sources.ts';
+import { indexClaude, indexCodex, chatgptConversations, projectOf, claudeRoots, codexRoots } from '../src/brain/sources.ts';
 
 const L = (o: any) => JSON.stringify(o) + '\n';
 
@@ -32,6 +32,24 @@ test('claude transcripts: text and commands indexed, tool results and noise skip
   assert.equal(await indexClaude(b, dir), 0);
   assert.equal(b.session('claude', 's1').length, 3); // prompt, reply+command, follow-up
   rmSync(dir, { recursive: true });
+});
+
+test('sessions run under switchboard accounts are indexed too, linked folders once', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'brain-home-'));
+  const acct = (n: string) => join(home, '.switchboard', 'accounts', 'claude', n);
+  mkdirSync(join(home, '.claude', 'projects', 'p'), { recursive: true });
+  mkdirSync(join(acct('mao'), 'projects', 'q'), { recursive: true });
+  mkdirSync(acct('linked'), { recursive: true });
+  symlinkSync(join(home, '.claude', 'projects'), join(acct('linked'), 'projects'));
+  writeFileSync(join(home, '.claude', 'projects', 'p', 'a.jsonl'), L({ type: 'user', sessionId: 'a', timestamp: '2026-12-01T10:00:00Z', message: { content: 'main login question' } }));
+  writeFileSync(join(acct('mao'), 'projects', 'q', 'b.jsonl'), L({ type: 'user', sessionId: 'b', timestamp: '2026-12-01T10:00:00Z', message: { content: 'pokerbot competition plan' } }));
+  const roots = claudeRoots(home);
+  assert.equal(roots.length, 2);
+  const b = new Brain(':memory:');
+  assert.equal(await indexClaude(b, roots), 2);
+  assert.equal(b.search('pokerbot')[0].session, 'b');
+  assert.equal(codexRoots(home).length, 2);
+  rmSync(home, { recursive: true });
 });
 
 test('codex sessions: messages and shell commands, injected instructions skipped', async () => {

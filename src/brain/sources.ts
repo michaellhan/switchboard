@@ -1,11 +1,12 @@
 // Readers that feed the brain index. Each is incremental: append-only JSONL is read from the last offset,
 // databases and exports are re-read only when they change.
-import { createReadStream, existsSync, readdirSync, statSync, readFileSync } from 'node:fs';
+import { createReadStream, existsSync, readdirSync, statSync, readFileSync, realpathSync } from 'node:fs';
 import { join, basename } from 'node:path';
 import { homedir } from 'node:os';
 import { execFileSync, spawn } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import { Brain, type Doc } from './db.ts';
+import { accountDir, accountFolders } from '../accounts.ts';
 
 const HOME = homedir();
 const MAX_LINE = 400_000; // longer lines are tool output or images
@@ -87,9 +88,20 @@ function claudeText(content: any): { text: string; tool: boolean } {
 
 const NOISE = /^(<command-|<local-command|<system-reminder>|<task-notification>|<ci-monitor-event>|<side-sessions-event>|This session is being continued|Caveat: The messages below|\[Request interrupted)/;
 
-export async function indexClaude(b: Brain, root = join(HOME, '.claude', 'projects'), only = ''): Promise<number> {
+// Switchboard runs extra logins from their own config folders (~/.switchboard/accounts/<vendor>/<name>), and each
+// writes its transcripts there, so those folders are read too or their sessions would never be searchable.
+// A folder linked to another is read once.
+const distinct = (dirs: string[]) => {
+  const seen = new Set<string>();
+  return dirs.filter((d) => { let r = d; try { r = realpathSync(d); } catch {} return !seen.has(r) && !!seen.add(r); });
+};
+export const claudeRoots = (home = HOME) => distinct([join(home, '.claude', 'projects'), ...accountFolders('claude', home).map((a) => join(accountDir('claude', a, home), 'projects'))]);
+export const codexRoots = (home = HOME) => distinct([join(home, '.codex'), ...accountFolders('codex', home).map((a) => accountDir('codex', a, home))]
+  .flatMap((d) => [join(d, 'sessions'), join(d, 'archived_sessions')]));
+
+export async function indexClaude(b: Brain, roots: string | string[] = claudeRoots(), only = ''): Promise<number> {
   let n = 0;
-  for (const f of walk(root, '.jsonl')) {
+  for (const root of [roots].flat()) for (const f of walk(root, '.jsonl')) {
     if (f.includes('/subagents/') || !basename(f).includes(only)) continue;
     n += await newLines(b, f, (line, meta) => {
       if (!line.includes('"type":"user"') && !line.includes('"type":"assistant"') && !line.includes('"type":"summary"')) return;
@@ -113,7 +125,7 @@ export async function indexClaude(b: Brain, root = join(HOME, '.claude', 'projec
 // --- Codex: ~/.codex/sessions/**/rollout-*.jsonl ------------------------------------------------------
 const CODEX_NOISE = /^(<user_instructions>|<environment_context>|# AGENTS\.md|<permissions instructions>|<INSTRUCTIONS>)/;
 
-export async function indexCodex(b: Brain, roots = [join(HOME, '.codex', 'sessions'), join(HOME, '.codex', 'archived_sessions')], only = ''): Promise<number> {
+export async function indexCodex(b: Brain, roots = codexRoots(), only = ''): Promise<number> {
   let n = 0;
   for (const root of roots) for (const f of walk(root, '.jsonl')) {
     if (!basename(f).includes(only)) continue;
