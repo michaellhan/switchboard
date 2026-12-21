@@ -315,6 +315,9 @@ struct AttachmentTray: View {
     @ObservedObject var uploads: Uploads
 
     var body: some View {
+        #if os(iOS)
+        FreshPhotoSuggestion(uploads: uploads)
+        #endif
         if !uploads.isEmpty || uploads.note != nil {
             VStack(alignment: .leading, spacing: 6) {
                 if !uploads.isEmpty {
@@ -418,14 +421,17 @@ private struct Ring: View {
     }
 }
 
-/// The paperclip in a composer. On a Mac it opens the file picker; on an iPhone a menu of the photo library,
-/// the camera, Files, and the image on the clipboard when there is one.
+/// The paperclip in a composer. On a Mac it opens the file picker; on an iPhone a sheet of the newest photos and
+/// screenshots, with the whole library, the camera, Files, and the image on the clipboard when there is one.
 struct AttachButton: View {
     @EnvironmentObject var store: Store
     @ObservedObject var uploads: Uploads
     @State private var picking = false
     @State private var over = false
     #if os(iOS)
+    @State private var sheet = false
+    /// The picker to open once the sheet has gone.
+    @State private var then: AttachSheet.Way?
     @State private var photos = false
     @State private var camera = false
     @State private var picked: [PhotosPickerItem] = []
@@ -460,21 +466,25 @@ struct AttachButton: View {
     }
     #else
     private var control: some View {
-        Menu {
-            Button { photos = true } label: { Label("Photo library", systemImage: "photo.on.rectangle") }
-            if UIImagePickerController.isSourceTypeAvailable(.camera) {
-                Button { camera = true } label: { Label("Take photo", systemImage: "camera") }
-            }
-            Button { picking = true } label: { Label("Choose files", systemImage: "folder") }
-            if clipboardHasImage {
-                Button { _ = uploads.paste(store: store) } label: { Label("Paste image", systemImage: "doc.on.clipboard") }
-            }
-        } label: {
-            face
-        }
-        .menuStyle(.button)
+        Button { sheet = true } label: { face }
         .buttonStyle(.plain)
-        .menuIndicator(.hidden)
+        .sheet(isPresented: $sheet, onDismiss: {
+            switch then {
+            case .library: photos = true
+            case .camera: camera = true
+            case .files: picking = true
+            case nil: break
+            }
+            then = nil
+        }) {
+            AttachSheet(uploads: uploads, canPaste: clipboardHasImage) { way in
+                then = way
+                sheet = false
+            }
+            .environmentObject(store)
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+        }
         .photosPicker(isPresented: $photos, selection: $picked, maxSelectionCount: Uploads.limit, matching: .images)
         .onChange(of: picked) {
             let items = picked

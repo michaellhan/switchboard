@@ -612,7 +612,6 @@ struct ReplyBox: View {
             ZStack {
                 Flow(spacing: 2, lineSpacing: 4) {
                     AttachButton(uploads: uploads)
-                    if sizeClass != .compact { MicButton(text: $draft, hearing: $hearing) }
                     if !replyToolsOpen { OptionsToggle(on: $more) }
                     if more || replyToolsOpen { PromptsChip(text: $draft, commands: commands) }
                     if more || replyToolsOpen || mode != "auto" { modeChip }
@@ -628,6 +627,15 @@ struct ReplyBox: View {
                 if hearing { DictationControls() }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            // Off a phone the microphone sits round beside the send button, where it is easy to find.
+            if sizeClass != .compact {
+                let hideMic = hearing && !dictation.holding
+                MicButton(text: $draft, hearing: $hearing, prominent: true, size: SendFace.size + 6)
+                    .frame(width: hideMic ? 0 : nil, height: hideMic ? 0 : nil)
+                    .clipped()
+                    .opacity(hideMic ? 0 : 1)
+                    .allowsHitTesting(!hideMic)
+            }
             Button { Task { if stops { await stop() } else { await send(now: false) } } } label: {
                 SendFace(ready: stops || canSend, busy: sending, stop: stops)
             }

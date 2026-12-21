@@ -567,8 +567,10 @@ struct MicButton: View {
     @Binding var hearing: Bool
     /// Beside the text rather than under it: it doesn't widen to say what the box says too.
     var brief = false
-    /// A dedicated action beside the New Task send button.
+    /// A dedicated round action beside a composer's send button.
     var prominent = false
+    /// The round button's width when prominent.
+    var size: CGFloat = 48
     @EnvironmentObject private var store: Store
     @ObservedObject private var dictation = Dictation.shared
     @State private var id = UUID()
@@ -591,12 +593,13 @@ struct MicButton: View {
                     if says != nil {
                         ProgressView().controlSize(.small)
                     } else {
-                        Image(systemName: holding && on ? "mic.fill" : "mic").font(.system(size: 19, weight: .semibold))
+                        Image(systemName: "mic.fill").font(.system(size: size * 0.4, weight: .semibold))
                     }
                 }
-                .foregroundStyle(Theme.text)
-                .frame(width: 48, height: 48)
-                .background(Theme.text.opacity(over || on || tidying ? 0.13 : 0.07), in: Circle())
+                .foregroundStyle(on ? Color.white : Theme.text)
+                .frame(width: size, height: size)
+                .background(on ? Theme.bad : Theme.text.opacity(over || tidying ? 0.17 : 0.11), in: Circle())
+                .overlay(Circle().strokeBorder(Theme.text.opacity(on ? 0 : over ? 0.35 : 0.22), lineWidth: 1))
                 .contentShape(Rectangle())
             } else {
                 HStack(spacing: 6) {
@@ -640,6 +643,17 @@ struct MicButton: View {
                 }
         )
         .background {
+            #if os(macOS)
+            // ⇧⌘D starts it from the keyboard, for the round one beside a send button.
+            if prominent && !on {
+                Button("Dictate") { toggle() }
+                    .keyboardShortcut("d", modifiers: [.command, .shift])
+                    .opacity(0)
+                    .accessibilityHidden(true)
+            }
+            #endif
+        }
+        .background {
             // Esc stops it while it listens.
             if on {
                 Button("Stop dictation") { dictation.stop() }
@@ -648,7 +662,7 @@ struct MicButton: View {
                     .accessibilityHidden(true)
             }
         }
-        .help(says ?? (on ? "The microphone is on. Click or press Esc to stop" : "Dictate (click, or hold while you talk)"))
+        .help(says ?? (on ? "The microphone is on. Click or press Esc to stop" : (prominent ? "Dictate: click, hold while you talk, or press ⇧⌘D" : "Dictate (click, or hold while you talk)")))
         .accessibilityLabel(says ?? (on ? "Listening. Stop dictation" : "Dictate"))
         .accessibilityAddTraits(on ? .isSelected : [])
         .onChange(of: text) { dictation.changed(text, for: id) }

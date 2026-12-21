@@ -48,6 +48,8 @@
 	<string>Switchboard talks to the Mac that runs your switchboard daemon.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Switchboard listens to the microphone while you dictate a task or a message. The audio stays on this device and isn't saved.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Switchboard shows your latest screenshots and photos so you can attach one to a task with a tap. Nothing is sent until you pick it.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>Switchboard turns what you dictate into text on this device.</string>
 	<key>NSSupportsLiveActivities</key>

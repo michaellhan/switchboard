@@ -58,6 +58,8 @@ targets:
         NSLocalNetworkUsageDescription: Switchboard talks to the Mac that runs your switchboard daemon.
         # "Take photo" in the composer's attach menu (iPhone).
         NSCameraUsageDescription: Switchboard uses the camera when you take a photo to send with a task.
+        # The newest photos and screenshots in the attach sheet, and "Add your screenshot" above a composer (iPhone).
+        NSPhotoLibraryUsageDescription: Switchboard shows your latest screenshots and photos so you can attach one to a task with a tap. Nothing is sent until you pick it.
         # The second signature the daemon's door wants for two rare things (Switchboard/Presence.swift).
         NSFaceIDUsageDescription: Switchboard asks for Face ID before it saves a command that runs on your Mac or signs a Mac in to another account.
         # The microphone button in the composers: dictation, recognised on the device.
