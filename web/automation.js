@@ -1,5 +1,5 @@
 // Automations: tasks that start by themselves. Schedules, chains ("when this finishes, do that") and watchers,
-// on a page of their own (#automations), plus "Then…" in a task's menu and a small marker on the tasks an
+// on a page of their own (/automations), plus "Then…" in a task's menu and a small marker on the tasks an
 // automation started. Everything comes from /api/automations; the sentences are written by the daemon so the
 // dashboard and the apps read the same.
 (() => {
@@ -10,7 +10,7 @@
     <symbol id="i-pause" viewBox="0 0 16 16"><path d="M5.5 3.5v9M10.5 3.5v9"/></symbol>
     <symbol id="i-plus" viewBox="0 0 16 16"><path d="M8 3v10M3 8h10"/></symbol>
   </svg>`);
-  $('newrow').insertAdjacentHTML('afterend', `<a class="row new" id="autorow" href="#automations">${ICON('auto')}Automations</a>`);
+  $('newrow').insertAdjacentHTML('afterend', `<a class="row new" id="autorow" href="/automations">${ICON('auto')}Automations</a>`);
   const page = document.createElement('section');
   page.id = 'p-automations';
   page.hidden = true;
@@ -20,7 +20,7 @@
   const post = (path, body) => api(path, { method: 'POST', body: JSON.stringify(body ?? {}) });
   const first = (s, n = 110) => String(s || '').trim().split('\n')[0].slice(0, n);
   const sentence = (s) => { const t = String(s || 'Something went wrong'); return t.charAt(0).toUpperCase() + t.slice(1) + (/[.!?]$/.test(t) ? '' : '.'); };
-  const shown = () => location.hash === '#automations';
+  const shown = () => nav.at() === '/automations';
 
   // ---- loading and the page --------------------------------------------------------------
   async function loadAuto() {
@@ -31,7 +31,7 @@
   }
 
   const runChip = (r) => {
-    if (r.taskId != null) return `<a href="#task/${r.taskId}" title="${esc(r.note || '')}">${r.status === 'deleted' ? lamp('var(--faint)') : taskLamp({ status: r.status })}#${r.taskId} ${r.status === 'deleted' ? 'deleted' : esc(STATUS[r.status] || r.status)} · ${esc(r.when)}</a>`;
+    if (r.taskId != null) return `<a href="/task/${r.taskId}" title="${esc(r.note || '')}">${r.status === 'deleted' ? lamp('var(--faint)') : taskLamp({ status: r.status })}#${r.taskId} ${r.status === 'deleted' ? 'deleted' : esc(STATUS[r.status] || r.status)} · ${esc(r.when)}</a>`;
     if (r.chainId != null) return `<span title="${esc(r.note || '')}">${lamp(r.status === 'chain_running' ? 'var(--ok)' : r.status === 'chain_stopped' ? 'var(--warn)' : 'var(--faint)', r.status === 'chain_running')}chain ${esc(String(r.status || '').replace('chain_', ''))} · ${esc(r.when)}</span>`;
     return `<span>${esc(r.when)}: ${esc(r.note)}</span>`;
   };
@@ -57,7 +57,7 @@
       const text = `${s.n}. ${esc(first(s.prompt, 90))}`;
       const st = s.taskId == null ? (s.state === 'dropped' ? 'not run' : s.state === 'stopped' ? 'not started' : 'waiting') : s.status === 'deleted' ? 'deleted' : (STATUS[s.status] || s.status);
       const l = s.taskId != null && s.status !== 'deleted' ? taskLamp({ status: s.status }) : lamp('var(--faint)');
-      return s.taskId != null && s.status !== 'deleted' ? `<a href="#task/${s.taskId}" class="${s.n - 1 === c.at ? 'now' : ''}">${l}<span>${text}</span><em class="dim" style="margin:0;font-style:normal;flex:none">#${s.taskId} · ${esc(st)}</em></a>`
+      return s.taskId != null && s.status !== 'deleted' ? `<a href="/task/${s.taskId}" class="${s.n - 1 === c.at ? 'now' : ''}">${l}<span>${text}</span><em class="dim" style="margin:0;font-style:normal;flex:none">#${s.taskId} · ${esc(st)}</em></a>`
         : `<div>${l}<span>${text}</span><em class="dim" style="margin:0;font-style:normal;flex:none">${esc(st)}</em></div>`;
     };
     return `<div class="autorow">${lamp(col, c.state === 'running')}
@@ -101,8 +101,8 @@
     const o = originOf(t.id);
     // A step is waiting on this task: say what comes next.
     const next = A.chains.map((c) => (c.state === 'running' || c.state === 'stopped') && c.steps[c.at] && c.steps[c.at].taskId === t.id && c.steps[c.at + 1] ? c.steps[c.at + 1] : null).find(Boolean);
-    const html = (o ? `<span class="sep">·</span><a class="autoorg" href="#automations" title="${esc(o.label)}">${ICON('auto')}${esc(o.kind)}: ${esc(o.name)}</a>` : '')
-      + (next ? `<span class="sep">·</span><a class="autoorg" href="#automations" title="Runs when this task finishes">${ICON('then')}then: ${esc(first(next.prompt, 40))}</a>` : '');
+    const html = (o ? `<span class="sep">·</span><a class="autoorg" href="/automations" title="${esc(o.label)}">${ICON('auto')}${esc(o.kind)}: ${esc(o.name)}</a>` : '')
+      + (next ? `<span class="sep">·</span><a class="autoorg" href="/automations" title="Runs when this task finishes">${ICON('then')}then: ${esc(first(next.prompt, 40))}</a>` : '');
     const old = sub.querySelector('.automark');
     if (old && old._h === html) return;
     if (old) old.remove();
@@ -339,10 +339,10 @@
     let list;
     try { list = (await api(`/api/automations/${kind}s/${x.id}/history`)).runs; } catch (e) { return oops(e); }
     const d = sheet(`${x.name}: history`, list.length ? `<div class="hist">${list.map((r) => `<div><time>${esc(r.when)}</time><span>${
-      r.taskId != null ? (r.status === 'deleted' ? `Task #${r.taskId} (deleted)` : `<a href="#task/${r.taskId}">${taskLamp({ status: r.status })} #${r.taskId} ${esc(STATUS[r.status] || r.status)}</a> ${esc(first(r.title, 70))}`)
+      r.taskId != null ? (r.status === 'deleted' ? `Task #${r.taskId} (deleted)` : `<a href="/task/${r.taskId}">${taskLamp({ status: r.status })} #${r.taskId} ${esc(STATUS[r.status] || r.status)}</a> ${esc(first(r.title, 70))}`)
         : r.chainId != null ? `Chain ${esc(String(r.status || '').replace('chain_', ''))}: ${esc(r.title)}` : ''}${r.note ? `<small>${esc(r.note)}</small>` : ''}</span></div>`).join('')}</div>`
       : '<p class="dim">Nothing has run yet.</p>');
-    d.addEventListener('click', (e) => { if (e.target.closest('a[href^="#task/"]')) d.close(); });
+    d.addEventListener('click', (e) => { if (e.target.closest('a[href^="/task/"]')) d.close(); });
   }
 
   // ---- buttons on the page -----------------------------------------------------------------
@@ -394,8 +394,8 @@
     }
   });
 
-  // ---- the pane: #automations ---------------------------------------------------------------
-  // The page's own router runs first and, not knowing this hash, shows the composer: put this page in its place.
+  // ---- the pane: /automations ---------------------------------------------------------------
+  // The page's own router runs first and, not knowing this address, shows the composer: put this page in its place.
   function route() {
     const on = shown();
     page.hidden = !on;
@@ -408,7 +408,7 @@
     if (A) draw(); else setHTML(page, '<h1>Automations</h1><p class="dim">Loading…</p>');
     loadAuto();
   }
-  addEventListener('hashchange', route);
+  addEventListener('turn', route);
   route();
   loadAuto();
   // The page keeps itself current while it is open; elsewhere the markers only need an occasional look.

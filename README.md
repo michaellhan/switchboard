@@ -201,6 +201,11 @@ vendors before it merges. Settings live in `config/routing.json` under `extra`.
 
 The dashboard and the apps share one set of features:
 
+- Every page of the dashboard has its own address: `/` (the task list), `/new`, `/task/12`, `/quota`, `/automations`,
+  `/usage`, `/memory` and `/memory/topic/project`. They open directly and in a new tab, survive a reload and work with
+  Back and Forward. The daemon answers each with the same page (`PAGE` in `src/server.ts`) and `web/nav.js` shows the right
+  part, so a new page goes in both. The old `#task/12` links still work and turn into the real address. Never add a page
+  address with a `#`; only `#pair=…` keeps one, since its code is a secret.
 - Attach files to a new task or a message: the paperclip, paste, or drag and drop. Images go to the model; other files
   are saved on the worker Mac and named to the agent. 25 MB a file, 10 a message.
 - Links in a prompt or a message are read for the agent before its turn (5 a message at most): the page is saved as

@@ -259,6 +259,6 @@
   addMic('new', $('task'));
   addMic('say', $('msg'));
   addEventListener('keydown', (e) => { if (e.key === 'Escape' && live && !live.stopping) { e.preventDefault(); e.stopPropagation(); stop(); } }, true);
-  addEventListener('hashchange', stop);
+  addEventListener('turn', stop);
   addEventListener('pagehide', stop);
 })();

@@ -6,10 +6,10 @@
   // ---- the service worker ----
   if (window.isSecureContext && 'serviceWorker' in navigator) {
     navigator.serviceWorker.register('/sw.js', { scope: '/' }).then((reg) => { window.sbWorker = reg; }, () => {});
-    // A tapped notification says which task to open.
+    // A tapped notification says which task to open; a service worker from before 2026-12-23 says #task/12.
     navigator.serviceWorker.addEventListener('message', (e) => {
-      const hash = e.data && e.data.sbOpen;
-      if (typeof hash === 'string' && /^#task\/\d+$/.test(hash)) location.hash = hash;
+      const m = /^[/#]task\/(\d+)$/.exec(e.data?.sbOpen);
+      if (m) nav.to(`/task/${m[1]}`);
     });
   }
 

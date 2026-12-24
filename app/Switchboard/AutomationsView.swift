@@ -21,7 +21,7 @@ enum AutoSheet: Identifiable {
 }
 
 /// Tasks that start by themselves: schedules, chains ("when this finishes, do that") and watchers.
-/// The same page as the dashboard's #automations; the sentences come from the daemon.
+/// The same page as the dashboard's /automations; the sentences come from the daemon.
 struct AutomationsView: View {
     @EnvironmentObject var store: Store
     @Environment(\.horizontalSizeClass) private var width

@@ -48,12 +48,12 @@ self.addEventListener('fetch', (e) => {
 self.addEventListener('notificationclick', (e) => {
   e.notification.close();
   const task = Number(e.notification.data && e.notification.data.task) || 0;
-  const hash = task ? `#task/${task}` : '';
+  const path = task ? `/task/${task}` : '/';
   e.waitUntil((async () => {
     const open = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
     const page = open.find((c) => c.focused) || open[0];
-    if (!page) return self.clients.openWindow(`/${hash}`);
-    page.postMessage({ sbOpen: hash });
+    if (!page) return self.clients.openWindow(path);
+    if (task) page.postMessage({ sbOpen: path });
     return page.focus().catch(() => {});
   })());
 });

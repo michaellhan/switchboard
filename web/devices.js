@@ -541,6 +541,6 @@
   };
 
   // Refresh device registry on load & whenever Quota is opened.
-  addEventListener('hashchange', () => { if (location.hash === '#quota') refreshDevices(); });
+  addEventListener('turn', () => { if (nav.at() === '/quota') refreshDevices(); });
   if (localStorage.sbToken) refreshDevices();
 })();

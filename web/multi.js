@@ -35,7 +35,7 @@
   window.multiRetry = (id, part) => post(id, 'retry', part ? { part } : {});
   // An attempt's Changes: its own conversation, with the diff open.
   let wantDiff = null;
-  window.multiChanges = (id) => { wantDiff = id; location.hash = `#task/${id}`; };
+  window.multiChanges = (id) => { wantDiff = id; nav.to(`/task/${id}`); };
 
   // ---- the composer: Race and Split switches ----
   const race = el('<button type="button" class="toggle" id="race" aria-pressed="false" title="Two agents each try it; a third picks the better result"><i></i>Race</button>');
@@ -92,7 +92,7 @@
     contender: (c) => `Attempt ${esc(c.slot)} in a race`, judge: () => 'The judge of a race', planner: () => 'The planning step of a split task',
     part: (c) => `Part ${esc(c.slot)} of a split task`, integrate: () => 'The step that puts a split task\'s parts together',
   };
-  const childNote = (c) => `<span>${(ROLE[c.role] || (() => 'A step of another task'))(c)}: ${esc(c.title)}</span><a class="ghost" href="#task/${c.parent}">${ICON('back')}<span>${c.kind === 'split' ? 'All the parts' : 'Both attempts'}</span></a>`;
+  const childNote = (c) => `<span>${(ROLE[c.role] || (() => 'A step of another task'))(c)}: ${esc(c.title)}</span><a class="ghost" href="/task/${c.parent}">${ICON('back')}<span>${c.kind === 'split' ? 'All the parts' : 'Both attempts'}</span></a>`;
 
   // How one attempt, part or step stands, in a few words.
   function stateOf(r, chosen) {
@@ -117,12 +117,12 @@
         <div class="mg-top"><span class="jack">${rowLamp(c)}<b>${name(c.vendor || 'agent')}</b>${c.model ? `<code>${esc(c.model)}</code>` : ''}</span><span class="mg-tag">${tag ? `${tag} · ` : ''}Attempt ${c.slot}</span></div>
         <div class="mg-state"><span title="${esc(c.why || '')}">${stateOf(c, mine)}</span>${pm(c.diffStat)}${tests(c.tests)}</div>
         ${c.summary ? `<p class="mg-sum">${esc(c.summary)}</p>` : c.why ? `<p class="mg-sum">${esc(c.why.replace(/^./, (x) => x.toUpperCase()))}.</p>` : ''}
-        <div class="mg-acts">${c.task ? `<a class="ghost" href="#task/${c.task}">${ICON('chat')}<span>Conversation</span></a>` : ''}${c.task && c.diffStat ? `<button type="button" class="ghost" onclick="multiChanges(${c.task})">${ICON('diff')}<span>Changes</span></button>` : ''}${use}</div>
+        <div class="mg-acts">${c.task ? `<a class="ghost" href="/task/${c.task}">${ICON('chat')}<span>Conversation</span></a>` : ''}${c.task && c.diffStat ? `<button type="button" class="ghost" onclick="multiChanges(${c.task})">${ICON('diff')}<span>Changes</span></button>` : ''}${use}</div>
       </div>`;
     };
     const j = v.judge, vd = v.verdict;
     const judge = !j && !v.note ? '' : `<div class="mg-verdict">
-      ${j ? `<div class="who">${lamp(vcolor(j.vendor || ''), j.state === 'working')}<b>The judge</b><span>${name(j.vendor || 'agent')}${j.model ? ` <code>${esc(j.model)}</code>` : ''}</span>${j.task ? `<a class="ghost" href="#task/${j.task}">${ICON('chat')}<span>Conversation</span></a>` : ''}</div>` : ''}
+      ${j ? `<div class="who">${lamp(vcolor(j.vendor || ''), j.state === 'working')}<b>The judge</b><span>${name(j.vendor || 'agent')}${j.model ? ` <code>${esc(j.model)}</code>` : ''}</span>${j.task ? `<a class="ghost" href="/task/${j.task}">${ICON('chat')}<span>Conversation</span></a>` : ''}</div>` : ''}
       ${vd ? `${vd.a ? `<p><b>Attempt A.</b> ${esc(vd.a)}</p>` : ''}${vd.b ? `<p><b>Attempt B.</b> ${esc(vd.b)}</p>` : ''}
         <p><b>${vd.winner === 'neither' ? 'Neither is good enough.' : `Its pick: attempt ${vd.winner}.`}</b> ${esc(vd.why || '')}</p>${vd.risk ? `<p><b>Worth knowing.</b> ${esc(vd.risk)}</p>` : ''}`
       : j && j.state === 'working' ? '<p class="dim">Reading both results…</p>' : j && j.state === 'gone' ? `<p class="dim">The judge did not finish${j.why ? `: ${esc(j.why)}` : ''}.</p>` : ''}
@@ -139,7 +139,7 @@
   function splitCard(t, v) {
     const n = v.parts.length, line = (r, title, sub, extra = '') => {
       const inner = `${rowLamp(r)}<span class="mg-t"><b>${title}</b><small>${sub}</small></span>${pm(r.diffStat)}`;
-      return `<div class="mg-row" style="${r.vendor ? `--c:${vcolor(r.vendor)}` : ''}">${r.task ? `<a href="#task/${r.task}">${inner}</a>` : `<span class="mg-a">${inner}</span>`}${extra}</div>`;
+      return `<div class="mg-row" style="${r.vendor ? `--c:${vcolor(r.vendor)}` : ''}">${r.task ? `<a href="/task/${r.task}">${inner}</a>` : `<span class="mg-a">${inner}</span>`}${extra}</div>`;
     };
     const by = (r) => (r.task && r.vendor ? `${name(r.vendor)}${r.host ? ` on ${esc(r.host)}` : ''} · ` : '');
     const part = (p) => line(p, `${p.n}. ${esc(p.title)}`,
@@ -187,7 +187,7 @@
     if (!d) return;
     for (const t of d.tasks) {
       if (!t.group) continue;
-      const a = document.querySelector(`#tasks a.row[href="#task/${t.id}"]`);
+      const a = document.querySelector(`#tasks a.row[href="/task/${t.id}"]`);
       if (!a) continue;
       const liveNow = LIVE.includes(t.status), v = data(t.id);
       pull(t.id, shown.has(t.id) || liveNow ? 4000 : 600000);
@@ -205,7 +205,7 @@
       if (!unfolded) continue;
       let after = a;
       for (const [r, label] of v ? steps(v) : []) {
-        const row = el(`<a class="row mg-sub${r.task === open ? ' on' : ''}" data-of="${t.id}" href="#task/${r.task}">${rowLamp(r)}<span><b>${esc(label)}</b><small>${[r.vendor && name(r.vendor), stateOf(r, v.chosen && r.slot === v.chosen)].filter(Boolean).join(' · ')}</small></span></a>`);
+        const row = el(`<a class="row mg-sub${r.task === open ? ' on' : ''}" data-of="${t.id}" href="/task/${r.task}">${rowLamp(r)}<span><b>${esc(label)}</b><small>${[r.vendor && name(r.vendor), stateOf(r, v.chosen && r.slot === v.chosen)].filter(Boolean).join(' · ')}</small></span></a>`);
         after.after(row); after = row;
       }
     }

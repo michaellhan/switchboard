@@ -113,7 +113,7 @@ function questionCard(q) {
     x.multi ? '' : `<button type="button" class="send" aria-label="${last ? 'Send' : 'Next question'}" onclick="qNext(${q.id},this)">${ARROW}</button>`}</label>`;
   const back = i ? `<button type="button" class="ghost" onclick="qBack(${q.id},this)">Back</button>` : '';
   const next = x.multi ? `<button type="button" class="ink" onclick="qNext(${q.id},this)">${last ? 'Send' : 'Next'}</button>` : '';
-  return `<div class="card approval qcard" data-card="${q.id}"><div class="dim qhead"><span>${lamp('var(--warn)', true)} ${q.vendor ? name(q.vendor) : 'The agent'} asks · <a href="#task/${q.task_id}">#${q.task_id}</a></span>${
+  return `<div class="card approval qcard" data-card="${q.id}"><div class="dim qhead"><span>${lamp('var(--warn)', true)} ${q.vendor ? name(q.vendor) : 'The agent'} asks · <a href="/task/${q.task_id}">#${q.task_id}</a></span>${
     n > 1 ? `<span class="qcount" aria-label="Question ${i + 1} of ${n}">${i + 1} of ${n}</span>` : ''}</div>
     <div class="qq">${x.header ? `<div class="label">${esc(x.header)}</div>` : ''}<div class="sum">${esc(x.question)}</div>${x.multi ? '<div class="dim">Pick any that apply.</div>' : ''}
       <div class="qopts">${opts}${other}</div></div>${back || next ? `<div class="actions">${next}${back}</div>` : ''}</div>`;
@@ -223,7 +223,7 @@ announce = function (before, after) {
   announce0(before, after);
   if (!before || !document.hidden || !bellState()) return;
   const had = new Set((before.questions || []).map((q) => q.id));
-  for (const q of after.questions || []) if (!had.has(q.id)) new Notification(`${NAMES[q.vendor] || 'The agent'} has a question, on #${q.task_id}`, { body: (q.questions[0] || {}).question || '', tag: `sb-q-${q.id}` }).onclick = () => { focus(); location.hash = `#task/${q.task_id}`; };
+  for (const q of after.questions || []) if (!had.has(q.id)) new Notification(`${NAMES[q.vendor] || 'The agent'} has a question, on #${q.task_id}`, { body: (q.questions[0] || {}).question || '', tag: `sb-q-${q.id}` }).onclick = () => { focus(); nav.to(`/task/${q.task_id}`); };
 };
 
 loadModels();

@@ -278,7 +278,7 @@ test('insight redact: keys, tokens, headers and .env lines are hidden', () => {
 });
 
 test('insight redact: this network and this Mac do not show', () => {
-  const r = redact('Open http://localhost:7788/#task/4 or http://100.101.102.103:7788/x, ssh mini, host mac-mini.tail1234.ts.net, files in /Users/someone/projects/sites/website/a.html on Studio; also 192.168.1.20:8080, printer.local, and token live-token-123.', { secrets: ['live-token-123'], hosts: ['Studio', 'mini'] });
+  const r = redact('Open http://localhost:7788/task/4 or http://100.101.102.103:7788/x, ssh mini, host mac-mini.tail1234.ts.net, files in /Users/someone/projects/sites/website/a.html on Studio; also 192.168.1.20:8080, printer.local, and token live-token-123.', { secrets: ['live-token-123'], hosts: ['Studio', 'mini'] });
   for (const gone of ['localhost', '7788', '100.101', 'ts.net', 'someone', 'Studio', '192.168', 'printer', 'live-token', ' mini']) assert.equal(r.text.includes(gone), false, `${gone}: ${r.text}`);
   assert.match(r.text, /files in ~\/projects\/sites\/website\/a\.html on \[a Mac\]/);
   assert.ok(r.count >= 8);

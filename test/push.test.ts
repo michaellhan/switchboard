@@ -469,10 +469,25 @@ test('dashboard: the service worker answers a failed page load with a notice and
   // A tapped notification opens its task: in the open dashboard if there is one, else in a new window.
   const tap = async (task?: number) => { let w: any; on.notificationclick({ notification: { close() {}, data: task ? { task } : undefined }, waitUntil: (p: any) => { w = p; } }); await w; };
   await tap(12);
-  assert.equal(opened, '/#task/12');
+  assert.equal(opened, '/task/12');
   pages = [page];
   await tap(13);
-  assert.equal(JSON.stringify(posted), JSON.stringify([{ sbOpen: '#task/13' }]));
+  assert.equal(JSON.stringify(posted), JSON.stringify([{ sbOpen: '/task/13' }]));
+  await tap(); // no task in it: only brought forward
+  assert.equal(posted.length, 1);
+  pages = [];
+  await tap();
+  assert.equal(opened, '/');
+});
+
+test('dashboard: push.js opens the task a tapped notification names, in the old form too', () => {
+  const went: string[] = [];
+  let hear: (e: any) => void = () => {};
+  const navigator = { onLine: true, serviceWorker: { register: async () => ({}), addEventListener: (_k: string, f: any) => { hear = f; } } };
+  runInNewContext(web('push.js'), { window: { isSecureContext: true }, navigator, nav: { to: (p: string) => went.push(p) }, addEventListener() {},
+    document: { createElement: () => ({ setAttribute() {} }), body: { append() {} } } });
+  for (const data of [{ sbOpen: '/task/13' }, { sbOpen: '#task/12' }, { sbOpen: '' }, { sbOpen: 'https://evil.example/task/1' }, { sbOpen: '/task/1/../../x' }, {}, null]) hear({ data });
+  assert.deepEqual(went, ['/task/13', '/task/12']);
 });
 
 test('dashboard: push.js registers the worker only on a secure origin and shows the notice when calls fail', async () => {

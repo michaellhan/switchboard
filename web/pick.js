@@ -184,7 +184,7 @@
   addEventListener('resize', place);
   visualViewport.addEventListener('resize', place);
   visualViewport.addEventListener('scroll', place);
-  addEventListener('hashchange', () => shut());
+  addEventListener('turn', () => shut());
 
   // ---- the button it opens from: the element itself, so `hidden`, classes, a title and focus work on it as before ----
   class Pick extends HTMLElement {

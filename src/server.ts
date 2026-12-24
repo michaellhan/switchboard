@@ -1461,6 +1461,10 @@ function readBytes(req: IncomingMessage, limit: number): Promise<Buffer> {
   });
 }
 
+// The dashboard's own addresses: one page answers them all and shows the right part of itself (web/nav.js, which has the
+// same list). Anything else that isn't there stays a 404.
+const PAGE = /^\/(?:index\.html|(?:new|quota|automations|usage|memory(?:\/.+)?|task\/\d+)\/?)?$/;
+
 async function handle(req: IncomingMessage, res: ServerResponse) {
   const url = new URL(req.url ?? '/', 'http://x');
   const p = url.pathname;
@@ -1473,7 +1477,7 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     if (await handleTasks(req, res, p, url)) return;
   }
 
-  if (req.method === 'GET' && (p === '/' || p === '/index.html')) {
+  if (req.method === 'GET' && PAGE.test(p)) {
     return send(res, 200, readFileSync(join(ROOT, 'web', 'index.html'), 'utf8'), 'text/html; charset=utf-8');
   }
   if (req.method === 'GET' && p === '/manifest.webmanifest') {

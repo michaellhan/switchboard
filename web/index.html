@@ -609,7 +609,7 @@
 </svg>
 <div class="app">
   <aside class="side">
-    <div class="brand"><svg class="mark"><use href="#mark"/></svg>Switchboard<time id="updated"></time><a class="qdots" id="qdots" href="#quota" aria-label="Quota and routing"></a></div>
+    <div class="brand"><svg class="mark"><use href="#mark"/></svg>Switchboard<time id="updated"></time><a class="qdots" id="qdots" href="/quota" aria-label="Quota and routing"></a></div>
     <div class="find">
       <input id="q" type="search" placeholder="Search tasks" aria-label="Search tasks" autocomplete="off" spellcheck="false">
       <button type="button" class="ghost sq" id="bell" hidden aria-pressed="false" title="Tell me when a task finishes or needs me" aria-label="Notifications"><svg class="ic"><use href="#i-bell"/></svg></button>
@@ -617,17 +617,17 @@
     </div>
     <div class="mfilters" id="mfilters" role="tablist" aria-label="Filter tasks"></div>
     <nav class="list">
-      <a class="row new" id="newrow" href="#new">
+      <a class="row new" id="newrow" href="/new">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-6"/><path d="M18.5 2.5a2.1 2.1 0 0 1 3 3L12 15l-4 1 1-4z"/></svg>
         New task</a>
       <div id="approvals"></div>
       <div id="tasks"><p class="dim pad">Loading…</p></div>
     </nav>
-    <a class="strip" id="strip" href="#quota" aria-label="Quota and routing"></a>
+    <a class="strip" id="strip" href="/quota" aria-label="Quota and routing"></a>
   </aside>
 
   <main class="pane" id="pane">
-    <a class="back" href="#"><svg class="ic"><use href="#i-back"/></svg><span>Tasks</span></a>
+    <a class="back" href="/"><svg class="ic"><use href="#i-back"/></svg><span>Tasks</span></a>
     <section id="p-new">
       <div class="status-pill" id="new-status" hidden></div>
       <h1 class="ask"><svg class="mark"><use href="#mark"/></svg>What should get done?</h1>
@@ -706,13 +706,14 @@
 <div class="menu" id="menu" hidden role="menu"></div>
 <div class="lightbox" id="lightbox" hidden onclick="this.hidden = true"><img alt=""></div>
 <div class="toast" id="toast" role="status"></div>
-<a class="fab" href="#new" aria-label="New task"><svg class="ic"><use href="#i-plus2"/></svg><span>New task</span></a>
+<a class="fab" href="/new" aria-label="New task"><svg class="ic"><use href="#i-plus2"/></svg><span>New task</span></a>
 <nav class="tabbar" id="tabbar" aria-label="Primary navigation">
-  <a href="#" data-tab="tasks"><svg class="ic"><use href="#i-tasks"/></svg><span>Tasks</span><em class="tbadge" id="tbadge"></em></a>
-  <a href="#automations" data-tab="automations"><svg class="ic"><use href="#i-clock"/></svg><span>Automations</span></a>
-  <a href="#quota" data-tab="quota"><svg class="ic"><use href="#i-gauge"/></svg><span>Quota</span></a>
-  <a href="#usage" data-tab="usage"><svg class="ic"><use href="#i-chart"/></svg><span>Usage</span></a>
+  <a href="/" data-tab="tasks"><svg class="ic"><use href="#i-tasks"/></svg><span>Tasks</span><em class="tbadge" id="tbadge"></em></a>
+  <a href="/automations" data-tab="automations"><svg class="ic"><use href="#i-clock"/></svg><span>Automations</span></a>
+  <a href="/quota" data-tab="quota"><svg class="ic"><use href="#i-gauge"/></svg><span>Quota</span></a>
+  <a href="/usage" data-tab="usage"><svg class="ic"><use href="#i-chart"/></svg><span>Usage</span></a>
 </nav>
+<script src="/web/nav.js"></script>
 <script src="/web/pick.js"></script>
 <script src="/web/guess.js"></script>
 <script src="/web/turns.js"></script>
@@ -771,7 +772,7 @@ function askToken(wrong) {
     <div class="actions"><button class="ink">Save</button></div></form>`);
 }
 // Errors from a button: a missing token opens the token form, anything else is shown.
-function oops(e) { if (e.needToken) { askToken(!!localStorage.sbToken); location.hash = ''; } else tell(e.message); }
+function oops(e) { if (e.needToken) { askToken(!!localStorage.sbToken); nav.to('/'); } else tell(e.message); }
 function saveToken(e) {
   e.preventDefault();
   localStorage.sbToken = $('tok').value.trim();
@@ -1055,7 +1056,7 @@ $('ask').onsubmit = async (e) => {
     $('task').value = ''; $('newname').value = ''; $('repo').value = ''; $('newname').hidden = true;
     preview();
     await loadTasks();
-    location.hash = `#task/${t.id}`;
+    nav.to(`/task/${t.id}`);
   } catch (err) { oops(err); $('send').disabled = false; }
 };
 
@@ -1116,7 +1117,7 @@ function drawList() {
     const place = t.repoMode === 'ask' ? 'which project?' : t.repoMode === 'folder' ? `all of ${t.repo}` : t.repo ? placeOf(t) : 'no repo';
     const shortRepo = t.repo ? placeOf(t, true) : '';
     const unread = t.unread && t.id !== open;
-    return `<a class="row${t.id === open ? ' on' : ''}${t.archived ? ' gone' : ''}${needs ? ' needs' : ''}${unread ? ' unread' : ''}" href="#task/${t.id}">${needs ? lamp('var(--warn)', true) : taskLamp(t)}<span><div class="rtop"><b>${esc(titleOf(t))}</b>${unread ? '<i class="udot" role="img" aria-label="Unread" title="Finished since you last looked"></i>' : ''}<time class="rtime">${shortAgo(t.updatedAt, d.now)}</time></div>
+    return `<a class="row${t.id === open ? ' on' : ''}${t.archived ? ' gone' : ''}${needs ? ' needs' : ''}${unread ? ' unread' : ''}" href="/task/${t.id}">${needs ? lamp('var(--warn)', true) : taskLamp(t)}<span><div class="rtop"><b>${esc(titleOf(t))}</b>${unread ? '<i class="udot" role="img" aria-label="Unread" title="Finished since you last looked"></i>' : ''}<time class="rtime">${shortAgo(t.updatedAt, d.now)}</time></div>
       <small class="rdesk">${esc(sw)} · ${esc(place)} · ${ago(t.updatedAt, d.now)}${t.archived ? ' · archived' : ''}</small>
       <div class="rmeta"><span class="spill" style="--c:${sc}">${lamp(sc, isLive)}${esc(sw)}</span>${t.vendor ? `<span class="rvend"><i style="--c:${vcolor(t.vendor)}"></i>${name(t.vendor)}</span>` : ''}${shortRepo ? `<span>${esc(shortRepo)}</span>` : ''}</div></span>${
       t.pinned ? '<svg class="ic pinm" aria-label="Pinned"><use href="#i-pin"/></svg>' : ''}<button type="button" class="ghost dots" aria-label="Task actions" onclick="taskMenu(event, ${t.id})">${ICON('more')}</button></a>`;
@@ -1508,7 +1509,7 @@ function drawHead(t, messages) {
   const device = t.status === 'queued' ? t.hostPin || t.host : t.host;
   const bits = [t.effort && `${esc(t.effort)} effort`, t.repoMode === 'ask' ? 'which project? (waiting for you)' : t.repoMode === 'folder' ? `all of ${esc(t.repo)}` : t.repo ? esc(placeOf(t)) : (t.repoMode === 'none' ? 'no repo' : ''), device && esc(device), t.branch && esc(t.branch), t.mode !== 'auto' && MODE_NAME[t.mode],
     (t.tools || []).length && `uses ${esc(t.tools.map((c) => c.replace(/^Google /, '')).join(', '))}`, ...usageBits(t.usage), `#${t.id}`].filter(Boolean);
-  setHTML($('thead'), `<a class="ghost backb" href="#" aria-label="Back to tasks">${ICON('back')}</a><div class="tt"><h1 title="${esc(title)}">${esc(title)}</h1>
+  setHTML($('thead'), `<a class="ghost backb" href="/" aria-label="Back to tasks">${ICON('back')}</a><div class="tt"><h1 title="${esc(title)}">${esc(title)}</h1>
     <div class="tsub">${taskLamp(t)}<b>${STATUS[t.status] || esc(t.status)}</b>${t.vendor ? `<span class="sep">·</span><span>${name(t.vendor)} <code>${esc(t.model || '')}</code>${t.account && t.account !== 'main' ? ` as ${esc(t.account)}` : ''}</span>` : ''}${bits.map((b) => `<span class="sep">·</span><span>${b}</span>`).join('')}</div></div>
     <div class="tacts">${t.url && /^https?:/.test(t.url) ? `<a class="ghost" href="${esc(t.url)}" target="_blank" rel="noopener">${ICON('out')}<span>Open</span></a>` : ''}
     ${['held', 'failed', 'cancelled', 'no_changes'].includes(t.status) ? `<button type="button" class="ghost" onclick="act(${t.id},'retry')">${ICON('retry')}<span>Retry</span></button>` : ''}
@@ -1579,7 +1580,7 @@ function toEnd(smooth) { $('pane').scrollTo({ top: $('pane').scrollHeight, behav
 function onScroll() {
   const p = $('pane'), gap = p.scrollHeight - p.scrollTop - p.clientHeight;
   $('jump').classList.toggle('show', !!open && gap > 240);
-  if (logReady && location.hash === `#task/${open}`) sessionScroll.set(open, gap <= 1 ? null : p.scrollTop);
+  if (logReady && nav.at() === `/task/${open}`) sessionScroll.set(open, gap <= 1 ? null : p.scrollTop);
 }
 $('pane').addEventListener('scroll', onScroll, { passive: true });
 
@@ -2035,7 +2036,7 @@ function taskMenu(e, id) {
   showMenu(anchor, [
     { label: t.pinned ? 'Unpin' : 'Pin to the top', icon: 'pin', run: () => tact(id, 'pin', { on: !t.pinned }) },
     { label: 'Rename…', icon: 'edit', run: async () => { const v = await askFor('Name this task', { note: 'Leave it empty to go back to the automatic name.', value: titleOf(t) }); if (v !== null) tact(id, 'rename', { title: v.trim() }); } },
-    { label: 'Run again as a new task', icon: 'retry', run: async () => { try { const n = await api(`/api/tasks/${id}/fork`, { method: 'POST', body: '{}' }); await loadTasks(); location.hash = `#task/${n.id}`; } catch (err) { oops(err); } } },
+    { label: 'Run again as a new task', icon: 'retry', run: async () => { try { const n = await api(`/api/tasks/${id}/fork`, { method: 'POST', body: '{}' }); await loadTasks(); nav.to(`/task/${n.id}`); } catch (err) { oops(err); } } },
     { label: 'Edit as a new task', icon: 'note', run: () => editAsNew(t) },
     null,
     { label: 'Copy the conversation', icon: 'copy', run: async () => { try { const all = menuExport ?? await text; toast((await copyRich(all, all)) ? 'Conversation copied' : 'Couldn\'t copy'); } catch (err) { oops(err); } } },
@@ -2049,7 +2050,7 @@ function taskMenu(e, id) {
     { label: t.archived ? 'Unarchive' : 'Archive', icon: 'box', run: () => tact(id, 'archive', { on: !t.archived }) },
     { label: 'Delete…', icon: 'x', bad: true, run: async () => {
       if (!await sure(`Delete task #${id} and its conversation?`, { note: 'This can\'t be undone. Anything it already merged stays merged.', yes: 'Delete', bad: true })) return;
-      try { await api(`/api/tasks/${id}/delete`, { method: 'POST', body: '{}' }); if (open === id) location.hash = ''; } catch (err) { oops(err); }
+      try { await api(`/api/tasks/${id}/delete`, { method: 'POST', body: '{}' }); if (open === id) nav.to('/'); } catch (err) { oops(err); }
       loadTasks();
     } },
   ]);
@@ -2067,7 +2068,7 @@ function editAsNew(t) {
   $('newname').value = several ? placeOf(t) : '';
   $('repo').dispatchEvent(new Event('change'));
   $('mode').value = t.modeAuto ? 'smart' : t.mode;
-  location.hash = '#new';
+  nav.to('/new');
   preview();
   $('task').focus();
 }
@@ -2143,7 +2144,7 @@ function announce(before, after) {
 // (web/push.js registers it); a desktop tab without one makes its own.
 function notifyTask(title, body, tag, task) {
   if (window.sbWorker) return void window.sbWorker.showNotification(title, { body, tag, data: { task }, icon: '/web/icon-192.png' }).catch(() => {});
-  try { new Notification(title, { body, tag }).onclick = () => { focus(); location.hash = `#task/${task}`; }; } catch {}
+  try { new Notification(title, { body, tag }).onclick = () => { focus(); nav.to(`/task/${task}`); }; } catch {}
 }
 
 // ---- the keyboard goes to the message box ----
@@ -2151,8 +2152,8 @@ function notifyTask(title, body, tag, task) {
 // the keyboard would cover half of it, and never away from another field or from text being selected.
 let walking = false; // j and k are going down the list: the next press has to reach them, not the box
 function typeHere() {
-  const a = document.activeElement, h = location.hash.slice(1), ta = $(open ? 'msg' : 'task');
-  if (!FINE.matches || (!open && h && h !== 'new')) return;
+  const a = document.activeElement, at = nav.at(), ta = $(open ? 'msg' : 'task');
+  if (!FINE.matches || (!open && at !== '/' && at !== '/new')) return;
   if (a && a !== ta && a.offsetParent && a.matches('input, textarea, pick-list, [contenteditable]')) return;
   if (!getSelection().isCollapsed) return;
   ta.focus({ preventScroll: true });
@@ -2162,7 +2163,7 @@ addEventListener('focus', typeHere);
 // ---- keys: ⌘K or / searches, c starts a task, j and k walk the list, Esc closes whatever is open ----
 addEventListener('keydown', (e) => {
   const el = document.activeElement, typing = el && el.matches('input, textarea, pick-list');
-  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); if (matchMedia('(max-width: 760px)').matches) location.hash = ''; $('q').focus(); $('q').select(); return; }
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); if (matchMedia('(max-width: 760px)').matches) nav.to('/'); $('q').focus(); $('q').select(); return; }
   if (e.key === 'Escape') {
     if (!$('menu').hidden) return hideMenu();
     if (!$('lightbox').hidden) { $('lightbox').hidden = true; return; }
@@ -2174,12 +2175,12 @@ addEventListener('keydown', (e) => {
     return;
   }
   if (typing || e.metaKey || e.ctrlKey || e.altKey || e.isComposing) return;
-  if (e.key === 'c') { e.preventDefault(); location.hash = '#new'; $('task').focus(); }
+  if (e.key === 'c') { e.preventDefault(); nav.to('/new'); $('task').focus(); }
   else if (e.key === '/') { e.preventDefault(); $('q').focus(); }
   else if ((e.key === 'j' || e.key === 'k') && listOrder.length) {
     const i = listOrder.indexOf(open), n = i < 0 ? 0 : Math.min(listOrder.length - 1, Math.max(0, i + (e.key === 'j' ? 1 : -1)));
     walking = listOrder[n] !== open;
-    location.hash = `#task/${listOrder[n]}`;
+    nav.to(`/task/${listOrder[n]}`);
   }
 });
 
@@ -2210,15 +2211,14 @@ async function loadTasks() {
   await loadDetail();
 }
 function syncTabs() {
-  const h = location.hash.slice(1);
-  const cur = h === 'automations' ? 'automations' : h === 'quota' ? 'quota' : (h === 'usage' || h.startsWith('memory')) ? 'usage' : 'tasks';
+  const at = nav.at();
+  const cur = at === '/automations' ? 'automations' : at === '/quota' ? 'quota' : at === '/usage' || at.startsWith('/memory') ? 'usage' : 'tasks';
   for (const a of document.querySelectorAll('#tabbar a')) a.classList.toggle('on', a.dataset.tab === cur);
 }
-addEventListener('hashchange', syncTabs);
-// #new, #task/12 and #quota pick the pane. On a phone an empty hash is the task list.
+// /new, /task/12 and /quota pick the pane (web/nav.js). On a phone / is the task list.
 function route() {
-  const h = location.hash.slice(1), m = h.match(/^task\/(\d+)$/);
-  const pane = m ? 'task' : h === 'quota' ? 'quota' : h === 'new' ? 'new' : '';
+  const at = nav.at(), m = at.match(/^\/task\/(\d+)$/);
+  const pane = m ? 'task' : at === '/quota' ? 'quota' : at === '/new' ? 'new' : '';
   const id = m ? Number(m[1]) : null;
   if (id !== open) {
     open = id; boxFor = null; openAfter = 0; openLog = []; openLive = false; logReady = false; lastMessages = []; openWork = new Set(); unclipped = new Set(); lastTask = null; raw.clear();
@@ -2254,7 +2254,7 @@ async function redeemHashPair() {
   }
 }
 history.scrollRestoration = 'manual';
-addEventListener('hashchange', route);
+addEventListener('turn', route);
 $('result').innerHTML = HINT;
 $('task').value = localStorage.sbDraftNew || '';
 preview();
@@ -2267,7 +2267,7 @@ preview();
 })();
 setInterval(load, 60000);
 setInterval(() => { if (!document.hidden) loadTasks(); }, 4000);
-setInterval(() => { if (!document.hidden && location.hash === '#quota' && window.refreshDevices) refreshDevices(); }, 10000);
+setInterval(() => { if (!document.hidden && nav.at() === '/quota' && window.refreshDevices) refreshDevices(); }, 10000);
 // A running task is followed more closely than the list.
 setInterval(() => { if (!document.hidden && open && openLive) loadDetail(); }, 1500);
 </script>

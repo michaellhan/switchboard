@@ -1,6 +1,6 @@
 // Usage, Memory and Share for the dashboard (the daemon side is src/features/insight.ts).
 // Loaded after the page's own script, so its helpers (api, $, esc, setHTML, ICON, toast, name, vcolor, …) are
-// here to use. Three panes of its own (#usage, #memory, #memory/<project>), a Share… entry in a task's menu, a
+// here to use. Three panes of its own (/usage, /memory, /memory/<project>), a Share… entry in a task's menu, a
 // Shared marker in a task's header, and links from the sidebar and the Quota pane.
 (() => {
   const pane = document.createElement('section');
@@ -21,7 +21,7 @@
   const links = document.createElement('nav');
   links.className = 'ins-links';
   links.setAttribute('aria-label', 'More');
-  links.innerHTML = '<a href="#usage">Usage</a><a href="#memory">Memory</a>';
+  links.innerHTML = '<a href="/usage">Usage</a><a href="/memory">Memory</a>';
   $('strip').before(links);
 
   let shares = { list: [], byTask: new Map(), mode: 'dry', dryRun: true, where: '' };
@@ -39,12 +39,12 @@
     if (!host || !host.firstChild) return;
     let box = host.querySelector('.ins-quota');
     if (!box) { box = document.createElement('div'); box.className = 'ins-quota'; host.append(box); }
-    const rows = shares.list.map((s) => `<div><div class="body">${s.task != null ? `<a href="#task/${s.task}">${esc(s.title || `Task #${s.task}`)}</a>` : `<span>${esc(s.title || 'A deleted task')} <small style="display:inline">(its task was deleted)</small></span>`}<code>${s.dryRun ? 'Test mode, not on the web' : esc(s.url)}</code></div>
+    const rows = shares.list.map((s) => `<div><div class="body">${s.task != null ? `<a href="/task/${s.task}">${esc(s.title || `Task #${s.task}`)}</a>` : `<span>${esc(s.title || 'A deleted task')} <small style="display:inline">(its task was deleted)</small></span>`}<code>${s.dryRun ? 'Test mode, not on the web' : esc(s.url)}</code></div>
       ${s.dryRun ? '' : `<button type="button" class="ghost" data-ins="copy" data-url="${esc(s.url)}">${ICON('copy')}<span>Copy link</span></button>`}
       <button type="button" class="quiet bad" data-ins="unshare" data-slug="${esc(s.slug)}">Unshare</button></div>`).join('');
     setHTML(box, `<div class="label">History and memory</div>
-      <div class="rows ins-projects"><div><a href="#usage"><span>Usage history<small> · tasks, time and cost by day, agent and project</small></span><span>›</span></a></div>
-      <div><a href="#memory"><span>Project memory<small> · what agents are told when a task starts</small></span><span>›</span></a></div></div>
+      <div class="rows ins-projects"><div><a href="/usage"><span>Usage history<small> · tasks, time and cost by day, agent and project</small></span><span>›</span></a></div>
+      <div><a href="/memory"><span>Project memory<small> · what agents are told when a task starts</small></span><span>›</span></a></div></div>
       <div class="label">Shared pages</div>
       ${rows ? `<div class="rows ins-shares">${rows}</div>` : '<p class="dim" style="margin:0 9px">Nothing is shared. Share… in a task\'s menu makes a read-only page of that one conversation.</p>'}
       ${shares.dryRun ? `<p class="dim" style="margin:8px 9px 0">${esc(shares.where)} To publish for real, set the mode in config/share.json.</p>` : ''}`);
@@ -58,7 +58,7 @@
     if (!sub) return;
     if (t.repo && !sub.querySelector('.ins-repo')) {
       const span = [...sub.children].find((n) => n.tagName === 'SPAN' && !n.firstElementChild && n.textContent === t.repo);
-      if (span) span.innerHTML = `<a class="ins-repo" href="#memory/${encodeURIComponent(t.repo)}" title="What agents remember about this project">${esc(t.repo)}</a>`;
+      if (span) span.innerHTML = `<a class="ins-repo" href="${nav.memory(t.repo)}" title="What agents remember about this project">${esc(t.repo)}</a>`;
     }
     const s = shares.byTask.get(t.id), mark = sub.querySelector('.ins-shared');
     if (s && !mark) sub.insertAdjacentHTML('beforeend', `<span class="sep ins-sep">·</span><button type="button" class="ins-shared" data-ins="sheet" data-task="${t.id}" title="This conversation has a public page">Shared</button>`);
@@ -208,7 +208,7 @@
       <p class="dim" style="margin:8px 9px 0">${u.since ? `Time and tokens are counted per agent since ${new Date(u.since * 1000).toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' })}. Before that a task kept one total for everyone who worked on it, shown as not split.` : 'Time and tokens per agent start being counted with the next task. Until now a task kept one total for everyone who worked on it, shown as not split.'} Finished well means merged, deployed or answered; held, failed, cancelled and failed deploys count against. Open PRs and unfinished tasks are left out.</p>` : '';
     const projects = u.projects.length ? `<div class="label">By project</div><div class="ins-table"><table>
       <tr><th>Project</th><th>Tasks</th><th>Finished well</th><th>Typical time</th><th>Agent time</th><th>Tokens</th><th>Paid</th></tr>
-      ${u.projects.map((p) => `<tr><td>${p.repo ? `<a href="#memory/${encodeURIComponent(p.repo)}" style="text-decoration:none">${esc(p.repo)}</a>` : 'No project'}</td><td>${p.tasks}</td><td>${pct(p.rate)}</td><td>${took(p.medianSecs)}</td><td>${p.secs ? hours(p.secs) : '–'}</td><td>${p.tokensIn + p.tokensOut ? kTok(p.tokensIn + p.tokensOut) : '–'}</td><td>${money(p.usd)}</td></tr>`).join('')}
+      ${u.projects.map((p) => `<tr><td>${p.repo ? `<a href="${nav.memory(p.repo)}" style="text-decoration:none">${esc(p.repo)}</a>` : 'No project'}</td><td>${p.tasks}</td><td>${pct(p.rate)}</td><td>${took(p.medianSecs)}</td><td>${p.secs ? hours(p.secs) : '–'}</td><td>${p.tokensIn + p.tokensOut ? kTok(p.tokensIn + p.tokensOut) : '–'}</td><td>${money(p.usd)}</td></tr>`).join('')}
       </table></div>` : '';
     const cols = u.vendors.filter((v) => u.best.some((b) => b.rows.some((r) => r.vendor === v.vendor)));
     const best = u.best.length && cols.length ? `<div class="label">Who is best at what</div>
@@ -231,7 +231,7 @@
   // ---- Memory ----
   let mem = null, memRepo = null, editing = null;
   const noteRow = (n, now) => {
-    const from = n.sourceTask ? (n.sourceTitle != null ? `From <a href="#task/${n.sourceTask}">task #${n.sourceTask}</a>: ${esc(n.sourceTitle)}` : `From task #${n.sourceTask} (deleted since)`) : 'Written by you';
+    const from = n.sourceTask ? (n.sourceTitle != null ? `From <a href="/task/${n.sourceTask}">task #${n.sourceTask}</a>: ${esc(n.sourceTitle)}` : `From task #${n.sourceTask} (deleted since)`) : 'Written by you';
     if (editing === n.id) {
       return `<div><div class="body"><textarea class="ins-field" id="ins-edit" maxlength="500">${esc(n.text)}</textarea>
         <div class="row2" style="display:flex;gap:8px;justify-content:flex-end;margin-top:8px"><button type="button" class="quiet" data-ins="edit-cancel">Cancel</button><button type="button" class="ink" data-ins="edit-save" data-id="${n.id}">Save</button></div></div></div>`;
@@ -256,15 +256,15 @@
       return setHTML(pane, `<div class="head"><h1>Memory</h1></div>${intro}
         <div class="label">Everywhere</div>${noteList(mem.global, now, 'No notes yet. A note here is given to every task, whatever the project.')}${addBox('')}
         <div class="label">Projects</div>
-        ${known.length ? `<div class="rows ins-projects">${known.map((r) => `<div><a href="#memory/${encodeURIComponent(r)}"><span>${esc(r)}</span><small>${have.has(r) ? `${plural(have.get(r).active, 'note')}${have.get(r).notes > have.get(r).active ? `, ${have.get(r).notes - have.get(r).active} turned off` : ''} ›` : 'No notes ›'}</small></a></div>`).join('')}</div>` : '<p class="dim" style="margin:0 9px">No projects yet.</p>'}`);
+        ${known.length ? `<div class="rows ins-projects">${known.map((r) => `<div><a href="${nav.memory(r)}"><span>${esc(r)}</span><small>${have.has(r) ? `${plural(have.get(r).active, 'note')}${have.get(r).notes > have.get(r).active ? `, ${have.get(r).notes - have.get(r).active} turned off` : ''} ›` : 'No notes ›'}</small></a></div>`).join('')}</div>` : '<p class="dim" style="margin:0 9px">No projects yet.</p>'}`);
     }
     const active = mem.notes.filter((n) => !n.disabled).length;
-    setHTML(pane, `<div class="head"><h1>${repoName(memRepo)}</h1><a class="quiet" href="#memory">All memory</a></div>${intro}
+    setHTML(pane, `<div class="head"><h1>${repoName(memRepo)}</h1><a class="quiet" href="/memory">All memory</a></div>${intro}
       <div class="label">What agents are told about this project${active ? ` · ${active} of ${mem.cap}` : ''}</div>
       ${noteList(mem.notes, now, 'No notes yet. Agents add up to three when they finish a task here, and you can write your own.')}${addBox(memRepo)}
       ${active >= mem.cap ? `<p class="dim" style="margin:8px 9px 0">A project keeps ${mem.cap} notes in use. When a new one arrives, the one that has gone longest without coming up again drops off. Pinned notes stay.</p>` : ''}
       <div class="label">Told to every task, whatever the project</div>${noteList(mem.global, now, 'Nothing yet.')}
-      <p class="dim" style="margin:8px 9px 0"><a href="#memory">Edit the notes for every project</a></p>`);
+      <p class="dim" style="margin:8px 9px 0"><a href="/memory">Edit the notes for every project</a></p>`);
   }
   async function loadMemory() {
     const repo = memRepo;
@@ -308,11 +308,10 @@
   // ---- which pane ----
   let view = '';
   function route() {
-    const h = location.hash.slice(1);
-    const m = h.match(/^memory(?:\/(.*))?$/);
-    view = h === 'usage' ? 'usage' : m ? 'memory' : '';
+    const at = nav.at(), m = at.match(/^\/memory(?:\/(.+))?$/);
+    view = at === '/usage' ? 'usage' : m ? 'memory' : '';
     pane.hidden = !view;
-    for (const a of links.children) a.classList.toggle('on', a.getAttribute('href') === `#${view}`);
+    for (const a of links.children) a.classList.toggle('on', a.getAttribute('href') === `/${view}`);
     if (!view) return;
     for (const p of ['new', 'task', 'quota']) $('p-' + p).hidden = true;
     document.body.dataset.pane = 'insight';
@@ -328,7 +327,7 @@
       loadMemory();
     }
   }
-  addEventListener('hashchange', route);
+  addEventListener('turn', route);
   route();
   loadShares();
   setInterval(() => { if (!document.hidden) loadShares(); }, 60000);

@@ -28,6 +28,7 @@ the task, and keeps the three agents' rules in step. Research behind every choic
 | `bin/brain-sync` | both Macs | `~/.claude/CLAUDE.md` → `~/.codex/AGENTS.md`, `~/.gemini/GEMINI.md` |
 | `bin/install-client` | both Macs | Installs the status-line hook, chaining whatever was there |
 | `web/index.html` | | Phone/desktop dashboard: quota gauges with a pace marker, "who should do this?", routing table |
+| `web/nav.js` | | The dashboard's page addresses (`/`, `/new`, `/task/12`, `/quota`, `/automations`, `/usage`, `/memory/…`): moving between them without a reload, and old `#` links |
 
 ## Scoring quota
 

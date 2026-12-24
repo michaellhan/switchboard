@@ -44,12 +44,12 @@
     ta.setSelectionRange(text.length, text.length);
   }
   const optionsOf = (id) => [...$(id).options].map((o) => ({ value: o.value, label: o.text }));
-  const go = (hash) => () => { location.hash = hash; };
+  const go = (path) => () => nav.to(path);
   const PANES = [
-    { name: 'quota', also: ['limits'], says: 'Open Quota and routing', run: go('#quota') },
-    { name: 'usage', says: 'Open the usage history', run: go('#usage') },
-    { name: 'automations', also: ['schedule'], says: 'Open schedules and watchers', run: go('#automations') },
-    { name: 'memory', says: 'Open what is remembered about each project', run: go('#memory') },
+    { name: 'quota', also: ['limits'], says: 'Open Quota and routing', run: go('/quota') },
+    { name: 'usage', says: 'Open the usage history', run: go('/usage') },
+    { name: 'automations', also: ['schedule'], says: 'Open schedules and watchers', run: go('/automations') },
+    { name: 'memory', says: 'Open what is remembered about each project', run: go('/memory') },
   ];
   const MODE = {
     plan: 'Plan only: it reads, changes nothing and ends with a plan',
@@ -70,7 +70,7 @@
     { name: 'model', says: 'The model for the next turn', takes: 'name', must: true, when: () => !$('tmdl').hidden, choices: () => optionsOf('tmdl'), run: (v) => set('tmdl', v) },
     { name: 'effort', says: 'How hard it thinks from the next turn on', takes: 'level', must: true, when: () => !$('teff').hidden, choices: () => optionsOf('teff'), run: (v) => set('teff', v) },
     { name: 'retry', says: 'Run it again from here', when: () => lastTask && ['held', 'failed', 'cancelled', 'no_changes'].includes(lastTask.status), run: () => act(open, 'retry') },
-    { name: 'new', also: ['clear'], says: 'Start a new task', takes: 'request', run: (text) => { location.hash = '#new'; fill('new', [$('task').value.trim(), text].filter(Boolean).join('\n\n')); } },
+    { name: 'new', also: ['clear'], says: 'Start a new task', takes: 'request', run: (text) => { nav.to('/new'); fill('new', [$('task').value.trim(), text].filter(Boolean).join('\n\n')); } },
     { name: 'rename', says: 'Name this task', takes: 'name', must: true, run: (title) => tact(open, 'rename', { title }) },
     { name: 'copy', says: 'Copy the conversation', run: async () => { try { const all = await tokenFetch(`/api/tasks/${open}/export`).then((r) => r.text()); toast((await copyRich(all, all)) ? 'Conversation copied' : 'Couldn\'t copy'); } catch (e) { oops(e); } } },
     { name: 'archive', says: 'Put it away, or back in the list', run: () => { const on = !lastTask.archived; tact(open, 'archive', { on }); toast(on ? 'Archived' : 'Back in the list'); } },
