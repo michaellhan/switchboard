@@ -1,5 +1,5 @@
 #!/bin/bash
-# Claude Code hook (Stop and SessionStart, asyncRewake): sleeps while the session is idle and wakes it with
+# Claude Code hook (Stop, asyncRewake): sleeps while the session is idle and wakes it with
 # exit code 2 when another agent sends it a message. Sleeps on a pipe, so it uses no CPU; one per session.
 case "$CLAUDE_CODE_ENTRYPOINT" in cli|claude-desktop|claude-vscode) ;; *) exit 0 ;; esac # claude -p ends with its turn
 s="$CLAUDE_CODE_SESSION_ID"

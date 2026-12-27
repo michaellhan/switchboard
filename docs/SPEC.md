@@ -354,7 +354,8 @@ message, 30 an hour per sender (two agents can't talk each other into a loop), u
 - **Hooks** (`bin/sb-mail-hook`) hand messages over after a tool call, at the end of a turn and at the next
   prompt. They run on every tool call: with no mail that is one look at a folder, without starting node.
 - **Idle Claude Code**: `bin/sb-mail-wait`, an `asyncRewake` hook, sleeps on a named pipe and exits 2 when mail
-  comes. One per open session; a new turn ends it. `claude -p` runs have none.
+  comes. One per open session, from the end of its first turn; a new turn ends it. `claude -p` runs have none. Not a
+  SessionStart hook: Claude Code sometimes ran it in the foreground there and held up the start.
 - **Idle Antigravity**: `bin/sb-mail-agy` runs as an Antigravity sidecar, the only place that has `agentapi`, and
   sends messages in as an agent's, never with `--as-user`.
 - **Idle Codex**: nothing reaches it from outside except as if the user had typed it, so it waits for the next turn.

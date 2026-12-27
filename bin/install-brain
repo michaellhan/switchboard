@@ -87,8 +87,9 @@ def hook(command, timeout, **more):
     return {"type": "command", "command": command, "timeout": timeout, **more}
 
 WAIT = lambda: hook(sh("sb-mail-wait"), 604800, asyncRewake=True)  # sleeps until a message comes, for up to a week
+# Not at SessionStart: Claude Code sometimes runs it in the foreground there, and the session waits on it.
 CLAUDE = lambda: {
-    "SessionStart": [{"hooks": [hook(sh("sb-mail-hook", "claude"), 10), WAIT()]}],
+    "SessionStart": [{"hooks": [hook(sh("sb-mail-hook", "claude"), 10)]}],
     "UserPromptSubmit": [{"hooks": [hook(sh("sb-mail-hook", "claude", "prompt"), 10)]}],
     "PostToolUse": [{"matcher": "*", "hooks": [hook(sh("sb-mail-hook", "claude"), 10)]}],
     "Stop": [{"hooks": [hook(sh("sb-mail-hook", "claude"), 10), WAIT()]}],

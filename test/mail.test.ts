@@ -213,6 +213,7 @@ test('the installer adds the hooks once, behind the ones of others, and takes on
   assert.equal(s.hooks.Stop.length, 2);
   assert.equal(s.hooks.Stop[0].hooks[0].command, 'mine.sh');
   assert.equal(s.hooks.Stop[1].hooks[1].asyncRewake, true);
+  assert.doesNotMatch(JSON.stringify(s.hooks.SessionStart), /sb-mail-wait/); // it can hold up the start of a session
   assert.deepEqual(Object.keys(read('.codex', 'hooks.json').hooks), ['SessionStart', 'UserPromptSubmit', 'PostToolUse', 'Stop']);
   assert.ok(read('.gemini', 'config', 'hooks.json')['switchboard-mail'].PreInvocation);
   const side = read('.gemini', 'config', 'sidecars', 'switchboard-mail', 'sidecar.json');
