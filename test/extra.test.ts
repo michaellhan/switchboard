@@ -81,6 +81,9 @@ test('the shipped config names the extra sources and keeps no key in the repo', 
   assert.ok(ex.ou.key_file!.startsWith('~/.switchboard/'));
   assert.equal(ex.local.max_running, 1);
   assert.equal(ex.local.monthly_cap_usd, undefined);
+  // The rented GPU: reached only through the forwarder on the same machine, which holds the key and the monthly cap.
+  assert.match(ex.gpu.base_url, /^http:\/\/127\.0\.0\.1:/);
+  assert.ok(ex.gpu.uncensored && !ex.gpu.key_file && !real.extra.uncensored_default.some((k: string) => k.startsWith('gpu/')));
   // Local: only the prepared models are offered, each with a context window Codex fits in, and the picker's top names exist.
   const own = [...ex.local.install!, ...ex.local.planned!];
   assert.ok(own.every((m) => m.num_ctx >= 16384 && m.from.includes(':') && m.size_gb > 0));

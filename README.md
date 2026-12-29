@@ -178,7 +178,7 @@ Model names in `config/routing.json` are checked against what each worker's Code
 
 switchboard learns how much of each quota window a task of each class uses on each vendor (from readings before and after tasks that ran alone on that vendor; the median of the last 15, once there are 3). The router then skips a vendor a task would likely run out of midway, unless you pinned that vendor. The dashboard lists the learned figures under Current routing.
 
-## Extra models (OpenUncensored, local Ollama)
+## Extra models (OpenUncensored, own GPU, local Ollama)
 
 Beyond Claude, Codex and Antigravity, a task can run on a model you pick yourself: choose the source in the
 vendor menu on the dashboard, then the model. The router never picks these on its own. They run through the
@@ -192,6 +192,9 @@ vendors before it merges. Settings live in `config/routing.json` under `extra`.
 - **OpenRouter (hosted, pay per token).** The original (not uncensored) DeepSeek, GLM, Kimi, Qwen and Inkling
   models, usually at a fraction of the uncensored builds' price. Key file: `~/.switchboard/openrouter.key`.
   It shares the one $25 monthly budget with OpenUncensored.
+- **Own GPU (Modal, paid by the hour).** Qwen3.8-27B, abliterated, on a GPU that switches off after 5 idle minutes. The
+  mini's forwarder (`~/projects/ai/heretic`, port 8027) lists the model without starting the GPU, holds a request
+  while it starts, and stops at its own $25 a month, apart from the budget above.
 - **Local (Ollama, free).** Run `bin/local-models.sh` on the Mac that should run them (the mini). It pulls the
   `install` models and saves each under a `sb-` name with a context window Codex fits in. One local task runs
   at a time. `planned` lists larger models for a Mac with more memory: `bin/local-models.sh sb-qwen3.5:27b`

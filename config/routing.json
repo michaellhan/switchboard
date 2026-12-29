@@ -216,7 +216,7 @@
     "enabled": false
   },
   "extra": {
-    "_doc": "Extra model sources, used only when you pick one for a task on the dashboard. They run through the Codex CLI's sandbox. ou and openrouter are paid per token: put each API key in its key_file yourself; monthly_cap_usd is one budget shared by both. ou sells uncensored builds; openrouter sells the original models for much less (checked 2026-12-11: DeepSeek V4.1 Flash 1017 $0.045/$0.25 per million tokens there vs $0.28/$1.00 uncensored on ou; ou was cheaper than Venice and NanoGPT for the uncensored builds). local: Ollama models prepared by bin/local-models.sh on the Mac that should run them ('install' by default; a 'planned' one by name once the Mac has the memory it needs). Sources marked uncensored feed the composer's one-tap Uncensored switch; uncensored_default lists its default model in order of preference (source/model), and the first one available is used.",
+    "_doc": "Extra model sources, used only when you pick one for a task on the dashboard. They run through the Codex CLI's sandbox. ou and openrouter are paid per token: put each API key in its key_file yourself; monthly_cap_usd is one budget shared by both. ou sells uncensored builds; openrouter sells the original models for much less (checked 2026-12-11: DeepSeek V4.1 Flash 1017 $0.045/$0.25 per million tokens there vs $0.28/$1.00 uncensored on ou; ou was cheaper than Venice and NanoGPT for the uncensored builds). local: Ollama models prepared by bin/local-models.sh on the Mac that should run them ('install' by default; a 'planned' one by name once the Mac has the memory it needs). gpu: Qwen3.8-27B abliterated on a Modal GPU that is off when idle, through the forwarder on the mini (~/projects/ai/heretic), which waits for the GPU to start and keeps its own $25 monthly cap; it is paid by the hour, not per token, so it has no monthly_cap_usd here. Sources marked uncensored feed the composer's one-tap Uncensored switch; uncensored_default lists its default model in order of preference (source/model), and the first one available is used.",
     "ou": {
       "name": "OpenUncensored",
       "base_url": "https://api.openuncensored.com/v1",
@@ -251,6 +251,13 @@
         "z-ai/glm-5.3",
         "amazon/ergo-1.0"
       ]
+    },
+    "gpu": {
+      "name": "Own GPU (Modal)",
+      "base_url": "http://127.0.0.1:8027/v1",
+      "max_running": 2,
+      "top": ["qwen3.8-27b-abliterated"],
+      "uncensored": true
     },
     "local": {
       "name": "Local (Ollama)",
