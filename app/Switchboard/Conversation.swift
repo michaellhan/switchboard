@@ -467,7 +467,8 @@ struct ReplyBox: View {
     @State private var modePick: String?
     /// The Options button, shared with the new-task composer.
     @AppStorage("composeMore") private var more = false
-    @State private var replyToolsOpen = false
+    /// The options sheet, which has the choices on a phone.
+    @State private var options = false
     /// The files picked for this message.
     @StateObject private var uploads = Uploads()
     @StateObject private var suggest = Suggester()
@@ -487,10 +488,9 @@ struct ReplyBox: View {
     private var canSend: Bool { (!trimmed.isEmpty || !uploads.ids.isEmpty) && uploads.settled }
 
     private var mode: String { modePick ?? task.mode }
-    private var compactIdle: Bool {
+    private var collapsed: Bool {
         sizeClass == .compact && !live && !typing && !hearing && !dropping && draft.isEmpty && uploads.isEmpty
     }
-    private var collapsed: Bool { compactIdle && !replyToolsOpen }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -530,7 +530,7 @@ struct ReplyBox: View {
                             .opacity(hideMic ? 0 : 1)
                             .allowsHitTesting(!hideMic)
                     }
-                    if !hearing && (compactIdle || replyToolsOpen) { replyToolsButton }
+                    if collapsed { replyToolsButton }
                 }
                 if !collapsed { replyActions }
             }
@@ -544,13 +544,16 @@ struct ReplyBox: View {
             .onChange(of: beside) { if !beside { typing = true } }
             #else
             .toolbar {
-                ToolbarItemGroup(placement: .keyboard) {
-                    Spacer()
-                    Button { typing = false } label: {
-                        Image(systemName: "keyboard.chevron.compact.down")
-                            .font(.ui(15, weight: .medium))
+                // Not on a phone, where it floats over the send button: swiping the conversation down hides the keyboard.
+                if sizeClass != .compact {
+                    ToolbarItemGroup(placement: .keyboard) {
+                        Spacer()
+                        Button { typing = false } label: {
+                            Image(systemName: "keyboard.chevron.compact.down")
+                                .font(.ui(15, weight: .medium))
+                        }
+                        .accessibilityLabel("Hide keyboard")
                     }
-                    .accessibilityLabel("Hide keyboard")
                 }
             }
             #endif
@@ -569,6 +572,14 @@ struct ReplyBox: View {
         .padding(.top, collapsed ? 8 : 22)
         .padding(.bottom, collapsed ? 6 : 12)
         .frame(maxWidth: .infinity)
+        .sheet(isPresented: $options) {
+            OptionsSheet {
+                modeChip
+                NextTurnChips(task: task, run: run)
+            } lead: { PromptsChip(text: $draft, commands: commands) }
+                .environmentObject(store)
+        }
+        .onChange(of: draft) { options = false }
         .draft($draft, key: Drafts.task(task.id))
         .onChange(of: returned) {
             guard let m = returned else { return }
@@ -595,28 +606,47 @@ struct ReplyBox: View {
     }
 
     private var replyToolsButton: some View {
-        Button { replyToolsOpen.toggle() } label: {
-            Image(systemName: replyToolsOpen ? "xmark" : mode == "bypass" ? "exclamationmark.shield" : "slider.horizontal.3")
+        Button { options = true } label: {
+            Image(systemName: mode == "bypass" ? "exclamationmark.shield" : "slider.horizontal.3")
                 .font(.ui(.callout))
-                .foregroundStyle(mode == "bypass" && !replyToolsOpen ? Theme.warn : Theme.muted)
+                .foregroundStyle(mode == "bypass" ? Theme.warn : Theme.muted)
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(replyToolsOpen ? "Hide reply tools" : "Show reply tools")
+        .accessibilityLabel("Options")
         .accessibilityValue(Modes.label[mode] ?? mode)
+    }
+
+    /// What was changed from its default, for the phone's Options button.
+    private var changed: [String] {
+        var out: [String] = []
+        if mode != "auto" { out.append(mode == "bypass" ? "Bypass" : Modes.label[mode] ?? mode) }
+        if let m = task.modelPin, !m.isEmpty { out.append(m) }
+        if let e = task.effort, !e.isEmpty { out.append(Efforts.name(e)) }
+        return out
     }
 
     private var replyActions: some View {
         HStack(alignment: .bottom, spacing: 8) {
             ZStack {
+                Group {
+                    if sizeClass == .compact {
+                        HStack(spacing: 2) {
+                            AttachButton(uploads: uploads)
+                            OptionsButton(changed: changed, warn: mode == "bypass") { typing = false; options = true }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    } else {
                 Flow(spacing: 2, lineSpacing: 4) {
                     AttachButton(uploads: uploads)
-                    if !replyToolsOpen { OptionsToggle(on: $more) }
-                    if more || replyToolsOpen { PromptsChip(text: $draft, commands: commands) }
-                    if more || replyToolsOpen || mode != "auto" { modeChip }
-                    if more || replyToolsOpen || task.accountPin != nil || !(task.modelPin ?? "").isEmpty || !(task.effort ?? "").isEmpty {
+                    OptionsToggle(on: $more)
+                    if more { PromptsChip(text: $draft, commands: commands) }
+                    if more || mode != "auto" { modeChip }
+                    if more || task.accountPin != nil || !(task.modelPin ?? "").isEmpty || !(task.effort ?? "").isEmpty {
                         NextTurnChips(task: task, run: run)
+                    }
+                }
                     }
                 }
                 .frame(height: hearing ? 0 : nil)
@@ -659,7 +689,7 @@ struct ReplyBox: View {
     }
 
     private var modeChip: some View {
-        ChipMenu(icon: Modes.icon[mode] ?? "hand.raised", text: Modes.label[mode] ?? mode, tint: mode == "bypass" ? Theme.warn : Theme.text,
+        ChipMenu("Permissions", icon: Modes.icon[mode] ?? "hand.raised", text: Modes.label[mode] ?? mode, tint: mode == "bypass" ? Theme.warn : Theme.text,
                         selection: Binding(get: { mode }, set: { setMode($0, from: mode) })) {
             ForEach(Modes.all, id: \.self) { Text(Modes.label[$0] ?? $0).tag($0) }
         }
@@ -714,7 +744,6 @@ struct ReplyBox: View {
         if trimmed == text { draft = "" }
         Drafts.set(draft, for: Drafts.task(task.id))
         uploads.clear()
-        replyToolsOpen = false
         if !(await post(text, now && live ? "now" : "queue", mode, files)) { putBack(text, files) }
     }
 

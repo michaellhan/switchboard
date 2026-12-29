@@ -47,6 +47,9 @@ struct ComposeView: View {
     @State private var raceAsk = false
     /// The Options button: every choice on show, or only the ones changed from their defaults.
     @AppStorage("composeMore") private var more = false
+    /// The options sheet, which has the choices on a phone: they don't fit above the keyboard.
+    /// `-startOptions YES` on the command line opens it first; used when checking the UI.
+    @State private var options = UserDefaults.standard.bool(forKey: "startOptions")
     /// Both need a project to change: not for no repo or a plan-only task.
     private var multiOk: Bool { repo != "none" && !repo.hasPrefix("folder:") && mode != "plan" }
     private var multiPick: String { multiOk ? multi : "" }
@@ -132,9 +135,9 @@ struct ComposeView: View {
     private var deviceMenu: some View {
         let selected = workers.first { $0.host == host }
         let now = store.tasks?.now ?? Date().timeIntervalSince1970
-        return menu("desktopcomputer", host.isEmpty ? "Auto device" : selected?.displayName ?? host, selection: $host) {
+        return menu("Device", "desktopcomputer", host.isEmpty ? "Auto device" : selected?.displayName ?? host, selection: $host) {
             Text("Auto device").tag("")
-            Divider()
+            MenuDivider()
             ForEach(workers) { worker in
                 let name = worker.displayName == worker.host ? worker.host : "\(worker.displayName) (\(worker.host))"
                 let status = worker.paused == true ? "Paused" : now - worker.seenAt < 120 ? "Online" : "Offline"
@@ -183,18 +186,27 @@ struct ComposeView: View {
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItemGroup(placement: .keyboard) {
-                Spacer()
-                Button { typing = false } label: {
-                    Image(systemName: "keyboard.chevron.compact.down")
-                        .font(.ui(15, weight: .medium))
+            // Not on a phone, where it floats over the send button: a tap or a swipe above the box hides the keyboard.
+            if !compact {
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button { typing = false } label: {
+                        Image(systemName: "keyboard.chevron.compact.down")
+                            .font(.ui(15, weight: .medium))
+                    }
+                    .accessibilityLabel("Hide keyboard")
                 }
-                .accessibilityLabel("Hide keyboard")
             }
         }
         #else
         .keyboardHome($typing)
         #endif
+        .sheet(isPresented: $options) {
+            OptionsSheet(reset: changed.isEmpty ? nil : reset) { choices(all: true) } lead: { PromptsChip(text: $prompt, commands: commands) }
+                .environmentObject(store)
+        }
+        // A saved prompt or a command picked in the sheet lands in the box.
+        .onChange(of: prompt) { options = false }
         .draft($prompt, key: Drafts.new)
         .onChange(of: prompt) { suggest.update(prompt, repo: mentionRepo, commands: commands, store: store) }
         .onChange(of: vendor) {
@@ -249,14 +261,14 @@ struct ComposeView: View {
     private var phoneBody: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                statusBanner
+                if onlineWorkerCount == 0 { statusBanner }
                 if !quickRepos.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
                         SectionLabel("Project")
                         quickRepoStrip
                     }
                 }
-                previewBlock
+                if !trimmed.isEmpty || problem != nil || uploads.failed { previewBlock }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 16)
@@ -264,6 +276,7 @@ struct ComposeView: View {
             .padding(.bottom, 20)
         }
         .scrollDismissesKeyboard(.interactively)
+        .onTapGesture { typing = false }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 0) {
                 composer
@@ -380,86 +393,25 @@ struct ComposeView: View {
                     if let item = suggest.picked { take(item) } else { submit() }
                 }
                 #endif
+            if compact, repo == "new" { nameField }
             HStack(alignment: .bottom, spacing: 8) {
                 // The chips wrap onto a second row rather than run out of the box.
                 ZStack {
-                    Flow(spacing: 2, lineSpacing: 4) {
-                        AttachButton(uploads: uploads)
-                        OptionsToggle(on: $more)
-                        if more { PromptsChip(text: $prompt, commands: commands) }
-                        if more || !repo.isEmpty {
-                        menu(repoIcon, repoLabel, selection: $repo) {
-                            Text("Auto project").tag("")
-                            Text("No repo").tag("none")
-                            Text("New project…").tag("new")
-                            Divider()
-                            ForEach(folders, id: \.self) { Text("All of \($0)").tag("folder:\($0)") }
-                            Divider()
-                            ForEach(store.tasks?.repos ?? [], id: \.self) { Text($0).tag($0) }
-                        }
-                        }
-                        if repo == "new" {
-                            TextField("topic/name", text: $newName)
-                                .textFieldStyle(.plain)
-                                .font(.ui(.callout))
-                                .autocorrectionDisabled()
-                                #if os(iOS)
-                                .textInputAutocapitalization(.never)
-                                #endif
-                                .frame(width: 170)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, Theme.tap)
-                                .background(Theme.inset, in: Capsule())
-                                .overlay(Capsule().stroke(!newClean.isEmpty && !newOk ? Theme.bad : Theme.rule))
-                                .accessibilityLabel("New project folder, as topic/name")
-                        }
-                        if more || !host.isEmpty { deviceMenu }
-                        if more || !cls.isEmpty {
-                        menu("square.grid.2x2", cls.isEmpty ? "Auto kind" : pretty(cls), selection: $cls) {
-                            Text("Auto kind").tag("")
-                            ForEach((store.state?.routes ?? [:]).keys.sorted(), id: \.self) { Text(pretty($0)).tag($0) }
-                        }
-                        }
-                        if uncOn {
-                            menu("cpu", uncAuto ? "Auto by kind" : uncChoice?.model ?? "Choose model", selection: Binding(get: { uncAuto ? "auto" : uncChoice?.key ?? "" }, set: { uncPick = $0 })) {
-                                Text("Auto by kind").tag("auto")
-                                Divider()
-                                ForEach(uncModels, id: \.key) { Text($0.vendor == "local" ? "\($0.model) (this Mac)" : $0.model).tag($0.key) }
+                    Group {
+                        if compact {
+                            HStack(spacing: 2) {
+                                AttachButton(uploads: uploads)
+                                OptionsButton(changed: changed, warn: modeNow == "bypass") { typing = false; options = true }
                             }
-                        } else if more || !vendor.isEmpty || !effort.isEmpty {
-                            if more || !vendor.isEmpty {
-                            menu("arrow.triangle.branch", vendor.isEmpty ? "Auto by quota" : Names.vendor(vendor, store.state), selection: $vendor) {
-                                Text("Auto by quota").tag("")
-                                ForEach(["claude", "codex", "agy"], id: \.self) { Text(Names.vendors[$0] ?? $0).tag($0) }
-                                ForEach(extras, id: \.id) { Text($0.source.name).tag($0.id) }
-                            }
-                            if let extra {
-                                menu("cpu", model.isEmpty ? "Choose model" : model, selection: $model) {
-                                    ForEach(extra.ordered, id: \.self) { Text($0).tag($0) }
-                                }
-                            } else if let v = catalog.vendor(vendor), !v.models.isEmpty {
-                                ModelChip(vendor: v, model: $model)
-                            }
-                            }
-                            if !efforts.isEmpty, more || !effort.isEmpty { EffortChip(efforts: efforts, effort: $effort) }
-                        }
-                        if more || mode != "smart" || modeNow == "bypass" {
-                        menu(Modes.icon[modeNow] ?? "hand.raised", modeLabel, tint: modeNow == "bypass" ? Theme.warn : Theme.text, selection: Binding(get: { mode }, set: { savedMode = $0 })) {
-                            ForEach(Modes.asked, id: \.self) { Text(Modes.askedLabel($0)).tag($0) }
-                        }
-                        .help("How much it may do without asking")
-                        }
-                        if !connectors.isEmpty, more || toolsPick != nil {
-                            menu("puzzlepiece.extension", toolsLabel, selection: Binding(get: { toolsPick == nil ? "auto" : tools }, set: { tools = $0 })) {
-                                Text("Auto tools").tag("auto")
-                                Text("No tools").tag("none")
-                                ForEach(connectors.filter { !Connectors.drive.contains($0) }, id: \.self) { Text(Connectors.short($0)).tag($0) }
-                                if !driveFamily.isEmpty { Text("Drive and Docs").tag("drive") }
-                                Text("All connected").tag("all")
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        } else {
+                            Flow(spacing: 2, lineSpacing: 4) {
+                                AttachButton(uploads: uploads)
+                                OptionsToggle(on: $more)
+                                if more { PromptsChip(text: $prompt, commands: commands) }
+                                choices(all: more)
                             }
                         }
-                        if !uncModels.isEmpty, more || uncOn { uncSwitch }
-                        if multiOk, more || !multi.isEmpty { MultiChips(pick: $multi, ask: $raceAsk) }
                     }
                     .frame(height: hearing ? 0 : nil)
                     .clipped()
@@ -489,6 +441,106 @@ struct ComposeView: View {
         .takesAttachments(uploads, store: store, focused: typing, targeted: $dropping)
     }
 
+    /// The task's choices: chips in the box, or rows in the options sheet on a phone. Without `all`, only the ones changed.
+    @ViewBuilder private func choices(all: Bool) -> some View {
+        if all || !repo.isEmpty {
+        menu("Project", repoIcon, repoLabel, selection: $repo) {
+            Text("Auto project").tag("")
+            Text("No repo").tag("none")
+            Text("New project…").tag("new")
+            MenuDivider()
+            ForEach(folders, id: \.self) { Text("All of \($0)").tag("folder:\($0)") }
+            MenuDivider()
+            ForEach(store.tasks?.repos ?? [], id: \.self) { Text($0).tag($0) }
+        }
+        }
+        if repo == "new" {
+            nameField
+        }
+        if all || !host.isEmpty { deviceMenu }
+        if all || !cls.isEmpty {
+        menu("Kind", "square.grid.2x2", cls.isEmpty ? "Auto kind" : pretty(cls), selection: $cls) {
+            Text("Auto kind").tag("")
+            ForEach((store.state?.routes ?? [:]).keys.sorted(), id: \.self) { Text(pretty($0)).tag($0) }
+        }
+        }
+        if uncOn {
+            menu("Model", "cpu", uncAuto ? "Auto by kind" : uncChoice?.model ?? "Choose model", selection: Binding(get: { uncAuto ? "auto" : uncChoice?.key ?? "" }, set: { uncPick = $0 })) {
+                Text("Auto by kind").tag("auto")
+                MenuDivider()
+                ForEach(uncModels, id: \.key) { Text($0.vendor == "local" ? "\($0.model) (this Mac)" : $0.model).tag($0.key) }
+            }
+        } else if all || !vendor.isEmpty || !effort.isEmpty {
+            if all || !vendor.isEmpty {
+            menu("Agent", "arrow.triangle.branch", vendor.isEmpty ? "Auto by quota" : Names.vendor(vendor, store.state), selection: $vendor) {
+                Text("Auto by quota").tag("")
+                ForEach(["claude", "codex", "agy"], id: \.self) { Text(Names.vendors[$0] ?? $0).tag($0) }
+                ForEach(extras, id: \.id) { Text($0.source.name).tag($0.id) }
+            }
+            if let extra {
+                menu("Model", "cpu", model.isEmpty ? "Choose model" : model, selection: $model) {
+                    ForEach(extra.ordered, id: \.self) { Text($0).tag($0) }
+                }
+            } else if let v = catalog.vendor(vendor), !v.models.isEmpty {
+                ModelChip(vendor: v, model: $model)
+            }
+            }
+            if !efforts.isEmpty, all || !effort.isEmpty { EffortChip(efforts: efforts, effort: $effort) }
+        }
+        if all || mode != "smart" || modeNow == "bypass" {
+        menu("Permissions", Modes.icon[modeNow] ?? "hand.raised", modeLabel, tint: modeNow == "bypass" ? Theme.warn : Theme.text, selection: Binding(get: { mode }, set: { savedMode = $0 })) {
+            ForEach(Modes.asked, id: \.self) { Text(Modes.askedLabel($0)).tag($0) }
+        }
+        .help("How much it may do without asking")
+        }
+        if !connectors.isEmpty, all || toolsPick != nil {
+            menu("Tools", "puzzlepiece.extension", toolsLabel, selection: Binding(get: { toolsPick == nil ? "auto" : tools }, set: { tools = $0 })) {
+                Text("Auto tools").tag("auto")
+                Text("No tools").tag("none")
+                ForEach(connectors.filter { !Connectors.drive.contains($0) }, id: \.self) { Text(Connectors.short($0)).tag($0) }
+                if !driveFamily.isEmpty { Text("Drive and Docs").tag("drive") }
+                Text("All connected").tag("all")
+            }
+        }
+        if !uncModels.isEmpty, all || uncOn { uncSwitch }
+        if multiOk, all || !multi.isEmpty { MultiChips(pick: $multi, ask: $raceAsk) }
+    }
+
+    private var nameField: some View {
+        TextField("topic/name", text: $newName)
+            .textFieldStyle(.plain)
+            .font(.ui(.callout))
+            .autocorrectionDisabled()
+            #if os(iOS)
+            .textInputAutocapitalization(.never)
+            #endif
+            .frame(width: 170)
+            .padding(.horizontal, 12)
+            .padding(.vertical, Theme.tap)
+            .background(Theme.inset, in: Capsule())
+            .overlay(Capsule().stroke(!newClean.isEmpty && !newOk ? Theme.bad : Theme.rule))
+            .accessibilityLabel("New project folder, as topic/name")
+    }
+
+    /// What was changed from its default, for the phone's Options button.
+    private var changed: [String] {
+        var out: [String] = []
+        if !repo.isEmpty { out.append(repo.hasPrefix("folder:") ? repoLabel : repoLabel.split(separator: "/").last.map(String.init) ?? repoLabel) }
+        if uncOn { out.append("Uncensored") } else if !vendor.isEmpty { out.append(Names.vendor(vendor, store.state)) }
+        if !uncOn, !effort.isEmpty { out.append(Efforts.name(effort)) }
+        if modeNow == "bypass" { out.append("Bypass") } else if mode != "smart" { out.append(Modes.askedLabel(mode)) }
+        if !multiPick.isEmpty { out.append(multiPick.capitalized) }
+        if !host.isEmpty { out.append(workers.first { $0.host == host }?.displayName ?? host) }
+        if !cls.isEmpty { out.append(pretty(cls).capitalized) }
+        if toolsPick != nil { out.append(toolsLabel) }
+        return out
+    }
+
+    private func reset() {
+        repo = ""; host = ""; cls = ""; vendor = ""; effort = ""; tools = "auto"; multi = ""; raceAsk = false
+        savedMode = "smart"; unc = false
+    }
+
     /// Starts spacious on Mac and compact on iPhone so the bottom-pinned box leaves room above the keyboard.
     #if os(macOS)
     private static let lines = 6...16
@@ -497,7 +549,15 @@ struct ComposeView: View {
     #endif
 
     /// One tap to run on an abliterated model instead of the router's pick.
-    private var uncSwitch: some View {
+    @ViewBuilder private var uncSwitch: some View {
+        if options {
+            SwitchRow(title: "Uncensored", note: "Runs on an abliterated model", on: Binding(get: { uncOn }, set: { unc = $0 }))
+        } else {
+            uncChip
+        }
+    }
+
+    private var uncChip: some View {
         Button { unc.toggle() } label: {
             HStack(spacing: 6) {
                 Circle()
@@ -583,8 +643,8 @@ struct ComposeView: View {
         }
     }
 
-    private func menu<V: View>(_ icon: String, _ text: String, tint: Color = Theme.text, selection: Binding<String>, @ViewBuilder options: () -> V) -> some View {
-        ChipMenu(icon: icon, text: text, tint: tint, selection: selection, options: options)
+    private func menu<V: View>(_ title: String, _ icon: String, _ text: String, tint: Color = Theme.text, selection: Binding<String>, @ViewBuilder options: () -> V) -> some View {
+        ChipMenu(title, icon: icon, text: text, tint: tint, selection: selection, options: options)
     }
 
     private func pretty(_ cls: String) -> String { cls.replacingOccurrences(of: "_", with: " ") }

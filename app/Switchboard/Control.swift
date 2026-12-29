@@ -442,7 +442,7 @@ struct ModelChip: View {
     @Binding var model: String
 
     var body: some View {
-        ChipMenu(icon: "cpu", text: model.isEmpty ? "Auto model" : model, selection: $model) {
+        ChipMenu("Model", icon: "cpu", text: model.isEmpty ? "Auto model" : model, selection: $model) {
             Text("Auto model").tag("")
             ForEach(vendor.models, id: \.id) { Text($0.label).tag($0.id) }
         }
@@ -456,7 +456,7 @@ struct EffortChip: View {
     @Binding var effort: String
 
     var body: some View {
-        ChipMenu(icon: Efforts.icon(effort), text: Efforts.name(effort), selection: $effort) {
+        ChipMenu("Effort", icon: Efforts.icon(effort), text: Efforts.name(effort), selection: $effort) {
             Text("Auto effort").tag("")
             ForEach(efforts, id: \.self) { Text(Efforts.name($0)).tag($0) }
         }
@@ -487,7 +487,7 @@ struct NextTurnChips: View {
         let agents = catalog.agents(for: task), agent = agentPick ?? catalog.agent(of: task)
         Group {
             if !agents.isEmpty {
-                ChipMenu(icon: "arrow.triangle.branch", text: agents.first { $0.id == agent }?.name ?? agent, selection: Binding(get: { agent }, set: { setAgent($0, from: agent) })) {
+                ChipMenu("Agent", icon: "arrow.triangle.branch", text: agents.first { $0.id == agent }?.name ?? agent, selection: Binding(get: { agent }, set: { setAgent($0, from: agent) })) {
                     ForEach(agents) { Text($0.name).tag($0.id) }
                 }
                 .help("Who carries on from the next turn")
@@ -497,7 +497,7 @@ struct NextTurnChips: View {
                 // A model picked by hand that the vendor doesn't list (an alias, say) stays in the menu.
                 let ids = (model.isEmpty || vendor.models.contains { $0.id == model } ? [] : [model]) + vendor.models.map(\.id)
                 if !ids.isEmpty {
-                    ChipMenu(icon: "cpu", text: model.isEmpty ? "Auto model" : model, selection: Binding(get: { model }, set: { setModel($0, from: model) })) {
+                    ChipMenu("Model", icon: "cpu", text: model.isEmpty ? "Auto model" : model, selection: Binding(get: { model }, set: { setModel($0, from: model) })) {
                         if !vendor.extra { Text("Auto model").tag("") }
                         ForEach(ids, id: \.self) { Text($0).tag($0) }
                     }
@@ -506,7 +506,7 @@ struct NextTurnChips: View {
                 }
             }
             if !efforts.isEmpty {
-                ChipMenu(icon: Efforts.icon(effort), text: Efforts.name(effort), selection: Binding(get: { effort }, set: { setEffort($0, from: effort) })) {
+                ChipMenu("Effort", icon: Efforts.icon(effort), text: Efforts.name(effort), selection: Binding(get: { effort }, set: { setEffort($0, from: effort) })) {
                     Text("Auto effort").tag("")
                     ForEach(efforts, id: \.self) { Text(Efforts.name($0)).tag($0) }
                 }

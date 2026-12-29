@@ -325,6 +325,8 @@ struct OptionsToggle: View {
 
 /// A chip that opens a menu of choices: the composer's pickers, and the reply box's.
 struct ChipMenu<Options: View>: View {
+    @Environment(\.chipRows) private var rows
+    let title: String
     let icon: String
     let text: String
     var tint: Color = Theme.text
@@ -333,7 +335,9 @@ struct ChipMenu<Options: View>: View {
     // The fill sits behind the menu, not in its label: a menu's label doesn't hear the pointer.
     @State private var over = false
 
-    init(icon: String, text: String, tint: Color = Theme.text, selection: Binding<String>, @ViewBuilder options: () -> Options) {
+    /// `title` names the choice where it is a row of the options sheet; a chip shows only what is picked.
+    init(_ title: String = "", icon: String, text: String, tint: Color = Theme.text, selection: Binding<String>, @ViewBuilder options: () -> Options) {
+        self.title = title
         self.icon = icon
         self.text = text
         self.tint = tint
@@ -342,6 +346,24 @@ struct ChipMenu<Options: View>: View {
     }
 
     var body: some View {
+        if rows { row } else { chip }
+    }
+
+    private var row: some View {
+        NavigationLink {
+            ChoiceList(title: title.isEmpty ? text : title, selection: $selection) { options }
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: icon).foregroundStyle(tint == Theme.text ? Theme.muted : tint).frame(width: 24)
+                Text(title.isEmpty ? text : title).foregroundStyle(Theme.text).layoutPriority(1)
+                Spacer(minLength: 12)
+                if !title.isEmpty { Text(text).foregroundStyle(tint == Theme.text ? Theme.muted : tint).lineLimit(1).truncationMode(.middle) }
+            }
+            .frame(minHeight: 32)
+        }
+    }
+
+    private var chip: some View {
         Menu {
             Picker(text, selection: $selection) { options }.pickerStyle(.inline).labelsHidden()
         } label: {

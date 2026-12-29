@@ -270,7 +270,7 @@ struct MultiChips: View {
     var body: some View {
         MultiSwitch(text: "Race", on: pick == "race", help: "Two agents each try it; a third picks the better result") { pick = pick == "race" ? "" : "race" }
         if pick == "race" {
-            ChipMenu(icon: "arrow.triangle.merge", text: ask ? "Ask me first" : "Winner merges", selection: Binding(get: { ask ? "ask" : "merge" }, set: { ask = $0 == "ask" })) {
+            ChipMenu("After the race", icon: "arrow.triangle.merge", text: ask ? "Ask me first" : "Winner merges", selection: Binding(get: { ask ? "ask" : "merge" }, set: { ask = $0 == "ask" })) {
                 Text("Winner merges").tag("merge")
                 Text("Ask me first").tag("ask")
             }
@@ -286,9 +286,14 @@ private struct MultiSwitch: View {
     let on: Bool
     let help: String
     let flip: () -> Void
+    @Environment(\.chipRows) private var rows
     @State private var over = false
 
     var body: some View {
+        if rows { SwitchRow(title: text, note: help, on: Binding(get: { on }, set: { _ in flip() })) } else { chip }
+    }
+
+    private var chip: some View {
         Button(action: flip) {
             HStack(spacing: 6) {
                 Circle()
